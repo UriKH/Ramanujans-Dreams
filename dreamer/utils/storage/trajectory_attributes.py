@@ -1863,6 +1863,11 @@ class TrajectoryAttributesHandler:
             if r.reason == pl.Reason.IDENTIFIED and self._searchable is not None:
                 self._searchable.cache.append((tuple(sp.Integer(x) for x in r.form[0]),
                                                tuple(sp.Integer(x) for x in r.form[1])))
+            if r.form is None and r.vanishing_entries:
+                # Item 8 (user): entries are never dropped; alert so the case can be examined (hidden structure?).
+                Logger(f'Not identified with a vanishing column entry (entries {r.vanishing_entries} of column '
+                       f'{self._projection_column} tend to 0; dependences {r.dependences}; reason {r.reason.value}). '
+                       f'{self._trajectory_repr()}', Logger.Levels.warning).log()
             elif r.reason not in (pl.Reason.IDENTIFIED, pl.Reason.NO_FORM):
                 Logger(f'Not identified: {r.reason.value} (best form {r.best_digits} digits). '
                        f'{self._trajectory_repr()}', Logger.Levels.debug).log()
