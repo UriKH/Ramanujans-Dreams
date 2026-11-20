@@ -115,3 +115,34 @@ def test_negated_constant_has_the_same_delta():
     plus, minus = _handler(), _handler(constant=-sp.log(2))
     assert plus.identified() and minus.identified()
     assert minus.delta() == pytest.approx(plus.delta(), abs=1e-12)
+
+
+class TestVanishingEntryAlert:
+    """Item 8 (user): never drop a vanishing column entry; when identification still fails, alert with the trajectory
+    so the user can decide (there may be a hidden structure)."""
+
+    def test_alert_names_the_trajectory_and_entries(self, monkeypatch):
+        """Gompertz G^{0,2}_{2,1}(1) off-plane ray, start (1,1,0), direction (−1,0,−1): an entry of the column tends to 0 (the ray converges
+        to a rational, validation finding) — not identified, and a warning names the trajectory and the entry."""
+        from ramanujantools.cmf.meijer_g import MeijerG
+        from dreamer.utils.storage import trajectory_attributes as ta
+        records = []
+
+        class _Log:
+            Levels = ta.Logger.Levels
+
+            def __init__(self, msg, level=None):
+                self.msg, self.level = msg, level
+
+            def log(self, *a, **k):
+                records.append((self.msg, self.level))
+
+        monkeypatch.setattr(ta, "Logger", _Log)
+        cmf = MeijerG(0, 2, 2, 1, 1)
+        keys = list(cmf.matrices.keys())
+        h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (-1, 0, -1)))),
+                                                 Position(dict(zip(keys, (1, 1, 0)))), constant=-sp.E * sp.Ei(-1),
+                                                 walk_type=1)
+        assert not h.identified()
+        alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
+        assert alerts and "direction" in alerts[0] and "entr" in alerts[0]
