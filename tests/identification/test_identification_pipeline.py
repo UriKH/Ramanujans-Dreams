@@ -157,3 +157,17 @@ class TestTunedForms:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.digits_delta > r.digits_fit >= 1000             # gains on the held-out column
         assert max(abs(int(c)) for c in r.form[0] + r.form[1]) < 10 ** 50
+
+    def test_ranking_by_digits_picks_a_tuned_form(self):
+        """Documents why ``ranking="excess"`` is the default: by fit digits, a tuned member (large coefficients) wins
+        and the δ is worse."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((1, 1, sp.Rational(1, 2), 1, 1), (1, 1, 0, 0, 0), cmf=rt_pFq(3, 2, 4))
+        by_digits = pl.identify(src, self.L2CHI, pl.IdentifySettings(ranking="digits"))
+        by_excess = pl.identify(src, self.L2CHI, pl.IdentifySettings())
+        assert max(abs(int(c)) for c in by_digits.form[0] + by_digits.form[1]) > 10 ** 50
+        assert by_excess.delta > by_digits.delta
+
+    def test_unknown_ranking_raises(self, src_a):
+        with pytest.raises(ValueError):
+            pl.identify(src_a, sp.log(2), pl.IdentifySettings(ranking="bogus"))

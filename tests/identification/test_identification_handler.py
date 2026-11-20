@@ -1,4 +1,4 @@
-"""Integration: the trajectory handler identifies with the LLL pipeline (``search.IDENTIFY_ENGINE = "lll"``, default).
+"""Integration: the trajectory handler identifies with the LLL pipeline (``identification.ENGINE = "lll"``, default).
 
 LIReC stays available behind the flag (``"lirec"``) for comparison until the user decides to remove it.  Stored rows
 carry the identification reason, the δ depth and the code version (commit, dirty flag, ramanujantools version) so a
@@ -40,7 +40,23 @@ def _canon(form):
 
 
 def test_default_engine_is_lll():
-    assert config.search.IDENTIFY_ENGINE == "lll"
+    assert config.identification.ENGINE == "lll"
+
+
+def test_identification_section_holds_every_lll_knob():
+    """All LLL knobs live in their own config section (user, 2026-11-20), and identification follows them."""
+    sec = config.identification
+    for knob in ("ENGINE", "REQUIRED_DIGITS", "DEPTH_LADDER", "DELTA_DEPTH_FACTOR", "LADDER_WEIGHTS",
+                 "WINDOW_MARGIN", "MAX_WINDOW_STEPS", "ALPHA", "MAX_LATTICES", "RANKING"):
+        assert hasattr(sec, knob) and sec.get_configuration_descriptions()[knob]
+    assert "identification" in config.SECTION_ORDER
+    assert sec.RANKING == "excess"
+
+
+def test_handler_follows_the_section(monkeypatch):
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 2000)
+    h = _handler()
+    assert h.identified() and h.delta_depth() == 2500
 
 
 class TestLLLEngine:
@@ -67,7 +83,7 @@ class TestLLLEngine:
 
 def test_lirec_engine_behind_the_flag(monkeypatch):
     """The old path (LIReC@1000 → the weak form, δ ≈ −0.77 at depth 1000) is still selectable."""
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+    monkeypatch.setattr(config.identification, "ENGINE", "lirec")
     h = _handler()
     assert h.identified() and h.delta() == pytest.approx(-0.7717, abs=1e-3)
 
@@ -89,8 +105,8 @@ class TestStoredRow:
         from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META, TIER1
         meta = ATTRIBUTE_META[TIER1]
         assert meta.version >= 5
-        for knob in ("search.IDENTIFY_ENGINE", "search.IDENTIFY_REQUIRED_DIGITS", "search.IDENTIFY_DEPTH_LADDER",
-                     "search.IDENTIFY_DELTA_DEPTH_FACTOR", "search.IDENTIFY_ALPHA", "search.IDENTIFY_MAX_LATTICES"):
+        for knob in ("identification.ENGINE", "identification.REQUIRED_DIGITS", "identification.DEPTH_LADDER",
+                     "identification.DELTA_DEPTH_FACTOR", "identification.ALPHA", "identification.MAX_LATTICES"):
             assert knob in meta.config
 
 

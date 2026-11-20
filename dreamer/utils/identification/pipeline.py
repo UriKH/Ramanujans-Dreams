@@ -19,11 +19,13 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
    source continues the walk).  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted
    → unidentified with reason "low precision identification" and no p, q or δ.
-7. **Held-out choice and δ** at N_δ = 1.25·N (the forms were fitted on N only): every accepted candidate holding the
-   required digits is scored there; it must gain digits and hold significantly for one fixed vector.  The candidate
-   with the most held-out digits wins — a form tuned to N (free coefficients along a column dependence, e.g. row #24
-   as a type-1 ray) holds more at N but less at N_δ.  δ is computed at N_δ (deeper δ is less noisy) at a precision
-   above the form's accuracy.
+7. **Choice, held-out check and δ.**  Candidates are ranked (``ranking``, default by excess E: digits beyond a chance
+   relation of the same coefficient size).  Along a column dependence the lattice holds a family of same-rate forms
+   (the genuine one plus multiples along the dependence, larger coefficients) whose larger members are tuned to the
+   fit depth N: they hold up to hundreds of digits more at N only, and have a worse δ elsewhere (row #24 as a type-1
+   ray).  Excess picks the genuine member.  The chosen form must hold ``required_digits`` at N (else deeper); it is
+   then scored at N_δ = 1.25·N, a column it was not fitted to: it must gain digits and hold significantly for one fixed
+   vector.  δ is computed at N_δ (deeper δ is less noisy) at a precision above the form's accuracy.
 
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
@@ -68,6 +70,8 @@ class IdentifySettings:
     max_window_steps: int = 10
     alpha: float = 1e-6
     lattices: int = 10 ** 8
+    #: How accepted candidates are compared: "excess" | "digits" (fit depth) | "held_out_digits" | "delta".
+    ranking: str = "excess"
     convergence_fractions: Tuple[float, ...] = (0.9, 0.95)
     limit_diff_bound: sp.Rational = sp.Rational(1, 10 ** 10)
 
@@ -281,16 +285,26 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         if best is None:
             return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
                                   best_digits=best_seen)
-        best_seen = max(c.digits for c in search.seen.values())
-        ready = [c for c in search.seen.values() if c.digits >= settings.required_digits]
+        held_ranking = settings.ranking in ("held_out_digits", "delta")
+        if settings.ranking not in ("excess", "digits", "held_out_digits", "delta"):
+            raise ValueError(f"unknown ranking {settings.ranking!r}")
+        fit_key = (lambda c: c.excess) if settings.ranking == "excess" else (lambda c: c.digits)
+        ranked = sorted(search.seen.values(), key=fit_key, reverse=True)
+        winner = ranked[0]
+        best_seen = winner.digits
+        # Choose the form first, then check its accuracy: a candidate tuned to the fit depth may hold the required
+        # digits there while the genuine form does not yet (then the walk goes deeper, issue 8).
+        if held_ranking:
+            ready = [c for c in ranked if c.digits >= settings.required_digits]
+        else:
+            ready = [c for c in ranked if c.digits >= settings.required_digits] if winner.digits >= \
+                settings.required_digits else []
         if not ready:
-            start = [best.form]                   # next rung: continue from this form (P4)
+            start = [winner.form]                 # next rung: continue from this form (P4)
             continue
 
-        # Held-out choice: the fit column could tune coefficients (free directions along a column dependence or a
-        # vanishing entry), so every accepted candidate is scored on the deeper column it was not fitted to; a
-        # candidate must gain digits there and hold significantly for one fixed vector (no look-elsewhere).  The
-        # one with the most held-out digits wins; δ is read there.
+        # Held-out check: every candidate in rank order is scored on the deeper column it was not fitted to; it
+        # must gain digits there and hold significantly for one fixed vector (no look-elsewhere).  δ is read there.
         d_depth = round(settings.delta_depth_factor * depth)
         held = source([d_depth]).get(d_depth)
         if held is None:
@@ -305,10 +319,17 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
             P = int(s.digits) + 100
             if sg.excess(ic_held, c.form, worker_cache().lint(constant, P), P) > fixed_bar:
                 passed.append((s, c))
+                if not held_ranking:
+                    break                         # rank order decided on the fit column: first that passes
         if not passed:
             return Identification(Reason.HELD_OUT_FAILED, lattices=lattices, dependences=deps,
                                   vanishing_entries=vanishing, best_digits=best_seen)
-        s, best = max(passed, key=lambda t: t[0].digits)
+        if settings.ranking == "held_out_digits":
+            s, best = max(passed, key=lambda t: t[0].digits)
+        elif settings.ranking == "delta":
+            s, best = max(passed, key=lambda t: -math.inf if t[0].delta is None else t[0].delta)
+        else:
+            s, best = passed[0]
         return Identification(Reason.IDENTIFIED, form=best.form, delta=s.delta, fit_depth=depth, delta_depth=d_depth,
                               digits_fit=best.digits, digits_delta=s.digits, excess=best.excess,
                               best_digits=best.digits, from_cache=best.form in [c.form for c in cached],

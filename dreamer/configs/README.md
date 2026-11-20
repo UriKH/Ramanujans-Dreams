@@ -49,6 +49,7 @@ summary of the knobs you are most likely to touch, not an exhaustive dump.
 | `config.extraction` | `extraction.py` | shard-extraction strategy + trajectory sampling |
 | `config.analysis` | `analysis.py` | shard filtering / prioritisation |
 | `config.search` | `search.py` | deep search + Tier-2 attributes (largest category) |
+| `config.identification` | `identification.py` | identification of p/q forms by LLL (the pipeline's every knob) |
 | `config.post_process` | `post_process.py` | Tier-3 attributes |
 | `config.graph` | `graph.py` | post-process graphing |
 | `config.logging` | `logging.py` | logging / profiling / watchdogs |
@@ -82,7 +83,7 @@ Mostly **where things go** and **how many cores to use**.
 | `STAGE_POOL_WORKERS` | Cap for the per-stage trajectory pools (analysis, hedgehog search, Tier-3). `None`/`0` ⇒ full core budget; `1` ⇒ serial in-process. |
 | `STAGE_POOL_CHUNKSIZE` | Trajectories handed to a stage-pool worker at a time (default `1` = full dynamic load balancing). |
 | `CONSTANTS` | Default constants to search when `run()` is given none. |
-| `OPTIMIZATION_OBJECTIVE` | The numeric trajectory attribute the **whole pipeline** optimises for — both the analysis-stage shard ranking and the search-stage optimisers. `'delta'` (default) reproduces the historical behaviour exactly. Must be a registered objective (see below); each objective knows whether its optimum is the highest or lowest value, so "smaller is better" metrics work without inverting the search. Identification (LIReC) is always required regardless of the objective. |
+| `OPTIMIZATION_OBJECTIVE` | The numeric trajectory attribute the **whole pipeline** optimises for — both the analysis-stage shard ranking and the search-stage optimisers. `'delta'` (default) reproduces the historical behaviour exactly. Must be a registered objective (see below); each objective knows whether its optimum is the highest or lowest value, so "smaller is better" metrics work without inverting the search. Identification (see `identification`) is always required regardless of the objective. |
 
 **Optimisation objectives.** `OPTIMIZATION_OBJECTIVE` must name an entry in
 `dreamer.utils.storage.optimization_objectives.OBJECTIVES` — the registry that
@@ -154,6 +155,27 @@ The largest category. Shared knobs plus one block per optimiser
 | `ANNEAL_*` | Simulated-Annealing knobs. `ANNEAL_LOOKAHEAD` (`auto`/`on`/`off`) speculatively pre-walks the next step's candidate neighbourhoods on idle eval workers — same search path and rows; fills both the workers a step does not use and those idle while the step waits for its slowest walk (`auto` = the pool may run more than d_flat workers). |
 | `GRAD_*` | Gradient-Ascent knobs. |
 | `SPSA_*` | Hybrid SPSA + Adam knobs. |
+
+## `identification`
+
+Identification of the integer form (p, q) with p·v / q·v → L, and its δ, by LLL
+(`dreamer/utils/identification/`). Flow: refuse rational targets → walk once to the fit depth with the
+convergence depths (0.9N, 0.95N, N−1, N) → stop if the column does not converge or is frozen → column dependences →
+shard cache forms (each followed by window steps) or an LLL ladder, then window steps → accept a candidate only if
+it is not a rational-limit form and is significant against chance → rank → the chosen form must hold
+`REQUIRED_DIGITS` at the fit depth (else the next depth) → held-out check and δ at `DELTA_DEPTH_FACTOR` × the fit
+depth. Rows store the reason (`identify_reason`), `delta_depth`, `identify_digits`, `identify_excess` and the code
+version.
+
+| Field | Meaning |
+|-------|---------|
+| `ENGINE` | `'lll'` (default) or `'lirec'` (the previous LIReC path, kept for comparison). |
+| `REQUIRED_DIGITS` | The identified form must hold at least this many digits (default 1000); no p, q or δ is stored from a less accurate approximation — reason `low precision identification`. |
+| `DEPTH_LADDER` | Fit depths tried in order (default 1000, 2000, 4000); a deeper rung continues the same walk. |
+| `DELTA_DEPTH_FACTOR` | δ is computed at this multiple of the fit depth (default 1.25), on a column the form was not fitted to. |
+| `LADDER_WEIGHTS` / `WINDOW_MARGIN` / `MAX_WINDOW_STEPS` | LLL search: weights (decimal exponents) until a first accepted form, then window steps at weight = best digits + margin. Speed only — acceptance is the significance rule. |
+| `ALPHA` / `MAX_LATTICES` | Significance: accept iff K·cap·M·10^−E < α, E = digits beyond a chance relation of the same coefficient size; M a fixed bound on a run's LLL lattices (default 10^8; each ×10 adds one digit to the bar). |
+| `RANKING` | How candidates are compared: `'excess'` (default; a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
 
 ## `post_process`
 

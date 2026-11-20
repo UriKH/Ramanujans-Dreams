@@ -160,10 +160,10 @@ _evalf = lambda expr, digits: sp.sympify(expr).evalf(int(digits))
 
 @pytest.fixture
 def lirec_engine(monkeypatch):
-    """The δ-escalation / legacy-comparison tests cover the LIReC path (``search.IDENTIFY_ENGINE = "lirec"``); the
+    """The δ-escalation / legacy-comparison tests cover the LIReC path (``identification.ENGINE = "lirec"``); the
     LLL engine's δ precision is tested in ``tests/identification`` and in ``test_lll_delta_equals_true_delta``."""
     from dreamer.configs import config
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+    monkeypatch.setattr(config.identification, "ENGINE", "lirec")
 
 
 @pytest.mark.timeout(300)

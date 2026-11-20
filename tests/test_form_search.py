@@ -21,8 +21,8 @@ from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHand
 
 @pytest.fixture(autouse=True)
 def lirec_engine(monkeypatch):
-    """These tests cover the LIReC identification path (kept behind ``search.IDENTIFY_ENGINE = "lirec"``)."""
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+    """These tests cover the LIReC identification path (kept behind ``identification.ENGINE = "lirec"``)."""
+    monkeypatch.setattr(config.identification, "ENGINE", "lirec")
 
 
 LOG2 = sp.log(2)

@@ -182,7 +182,7 @@ def test_tier1_and_tier2_identical(monkeypatch, shard, walk_type, direction, dep
 
 @pytest.mark.parametrize("depth, expected_calls", [(1000, 1), (1200, 2)])
 def test_identified_trajectory_walks_depth_steps_once(monkeypatch, shard, depth, expected_calls):
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")      # LIReC path
+    monkeypatch.setattr(config.identification, "ENGINE", "lirec")      # LIReC path
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = LOG2.value_sympy
@@ -198,7 +198,7 @@ def test_unidentified_trajectory_never_walks_more_than_before(monkeypatch, shard
     (the low-precision LIReC retry's digit estimate).  New: D steps in total (the
     retry continues from the first walk, the 0.9× columns are stored on the way);
     old: one walk from 0 per requested depth.  No convergence/δ walk either way."""
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")      # LIReC path
+    monkeypatch.setattr(config.identification, "ENGINE", "lirec")      # LIReC path
     from ramanujantools import Matrix
 
     def run(raw_walks=None):
@@ -225,7 +225,7 @@ def test_unidentified_trajectory_never_walks_more_than_before(monkeypatch, shard
 def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, shard, depth):
     """LLL engine: one walk to the fit depth (1000, with the convergence depths on the way), then one continuation
     to the δ depth 1.25·1000 — never a re-walk.  The handler's own walk depth does not change the fit depth."""
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lll")
+    monkeypatch.setattr(config.identification, "ENGINE", "lll")
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = LOG2.value_sympy
@@ -237,7 +237,7 @@ def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, sh
 @pytest.mark.parametrize("depth", [1000, 1200])
 def test_lll_unidentified_trajectory_walks_only_the_fit_depth(monkeypatch, shard, depth):
     """LLL engine: no form at the fit depth → stop (no deeper walk, no δ walk)."""
-    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lll")
+    monkeypatch.setattr(config.identification, "ENGINE", "lll")
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = R.pi.value_sympy                # not this shard's constant

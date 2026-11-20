@@ -7,6 +7,7 @@ from .graph import graph_config
 from .extraction import extraction_config
 from .logging import logging_config
 from .monitor import monitor_config
+from .identification import identification_config
 from .config_manager import ConfigManager
 
 
@@ -24,4 +25,5 @@ __all__ = [
     'graph_config',
     'logging_config',
     'monitor_config',
+    'identification_config',
 ]

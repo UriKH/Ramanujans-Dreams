@@ -1,0 +1,70 @@
+"""
+Identification of p/q forms by LLL (``dreamer/utils/identification/``): every knob of the pipeline in one place,
+so a user can tune identification for their CMF without touching the search configuration.
+"""
+from dataclasses import dataclass, field
+from typing import Tuple
+
+from .configurable import Configurable
+
+
+@dataclass
+class IdentificationConfig(Configurable):
+    ENGINE: str = field(
+        default="lll",
+        metadata={"description": "Identification engine for p/q forms. 'lll' (default): LLL-only pipeline "
+                  "(dreamer/utils/identification/pipeline.py) — convergence first, LLL ladder + window search, "
+                  "significance + rank safeguard + held-out checks, depth ladder, delta at the held-out depth. "
+                  "'lirec': the previous LIReC path (kept for comparison)."},
+    )
+    REQUIRED_DIGITS: int = field(
+        default=1000,
+        metadata={"description": "the identified form must hold at least this many digits at the fit "
+                  "depth; otherwise the walk goes deeper (DEPTH_LADDER). No p, q or delta is stored from a "
+                  "less accurate approximation (reason 'low precision identification')."},
+    )
+    DEPTH_LADDER: Tuple[int, ...] = field(
+        default=(1000, 2000, 4000),
+        metadata={"description": "fit depths tried in order until the form holds "
+                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk)."},
+    )
+    DELTA_DEPTH_FACTOR: float = field(
+        default=1.25,
+        metadata={"description": "delta is computed at this multiple of the fit depth, on a column "
+                  "the form was not fitted to (held-out check; deeper delta is less noisy)."},
+    )
+    LADDER_WEIGHTS: Tuple[int, ...] = field(
+        default=(100, 300, 1000),
+        metadata={"description": "LLL weights (decimal exponents) tried until a first accepted form."},
+    )
+    WINDOW_MARGIN: int = field(
+        default=30,
+        metadata={"description": "window steps search at weight = best form's digits + this margin "
+                  "(search efficiency only; acceptance is decided by the significance rule)."},
+    )
+    MAX_WINDOW_STEPS: int = field(
+        default=10,
+        metadata={"description": "most window steps (one LLL reduction each)."},
+    )
+    ALPHA: float = field(
+        default=1e-6,
+        metadata={"description": "accepted probability of one false identification among "
+                  "MAX_LATTICES lattices (significance rule K·cap·M·10^-E < alpha)."},
+    )
+    MAX_LATTICES: int = field(
+        default=10 ** 8,
+        metadata={"description": "M, a fixed conservative bound on the LLL lattices of a run "
+                  "(≈ 10^7 trajectories × ≤ 10 lattices each). Each factor 10 adds one digit to the bar."},
+    )
+    RANKING: str = field(
+        default="excess",
+        metadata={"description": "How accepted candidate forms are compared (shard cache and LLL candidates alike): "
+                  "'excess' (default) — digits beyond a chance relation of the same coefficient size, so a form tuned "
+                  "to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
+                  "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
+                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS at the fit "
+                  "depth, otherwise the next depth of DEPTH_LADDER is tried."},
+    )
+
+
+identification_config: IdentificationConfig = IdentificationConfig()

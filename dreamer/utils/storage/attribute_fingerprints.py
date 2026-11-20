@@ -115,15 +115,16 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "search.FORM_SEARCH_SIGNIFICANCE_DIGITS",
             "search.FORM_SEARCH_EQUAL_RATE_TOP",
             # LLL-only identification (added 2026-11-20, R2): engine and its knobs.
-            "search.IDENTIFY_ENGINE",
-            "search.IDENTIFY_REQUIRED_DIGITS",
-            "search.IDENTIFY_DEPTH_LADDER",
-            "search.IDENTIFY_DELTA_DEPTH_FACTOR",
-            "search.IDENTIFY_LADDER_WEIGHTS",
-            "search.IDENTIFY_WINDOW_MARGIN",
-            "search.IDENTIFY_MAX_WINDOW_STEPS",
-            "search.IDENTIFY_ALPHA",
-            "search.IDENTIFY_MAX_LATTICES",
+            "identification.ENGINE",
+            "identification.REQUIRED_DIGITS",
+            "identification.DEPTH_LADDER",
+            "identification.DELTA_DEPTH_FACTOR",
+            "identification.LADDER_WEIGHTS",
+            "identification.WINDOW_MARGIN",
+            "identification.MAX_WINDOW_STEPS",
+            "identification.ALPHA",
+            "identification.MAX_LATTICES",
+            "identification.RANKING",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
             "search.JOINT_RECOGNITION_DEPTH",
@@ -207,9 +208,9 @@ def _canonical(value) -> object:
 
 
 def _all_knobs() -> Tuple[str, ...]:
-    """Every search/system knob — the conservative dependency set of an undeclared attribute."""
+    """Every search/identification/system knob — the conservative dependency set of an undeclared attribute."""
     out = []
-    for section in ("search", "system"):
+    for section in ("search", "identification", "system"):
         sec = getattr(config, section)
         out.extend(f"{section}.{k}" for k in vars(sec) if k.isupper())
     return tuple(sorted(out))

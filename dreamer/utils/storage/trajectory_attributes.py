@@ -19,6 +19,7 @@ from dreamer.utils.schemes.searchable import Searchable
 from dreamer.configs import config
 
 search_config = config.search
+identification_config = config.identification
 
 if TYPE_CHECKING:
     from dreamer.utils.storage.dtos import TrajectoryDTO
@@ -1264,7 +1265,7 @@ class TrajectoryAttributesHandler:
         if is_joint_value(self._constant):
             return float('-inf')   # a joint target is scored by joint_delta, never by LIReC
         def compute() -> float:
-            if search_config.IDENTIFY_ENGINE == "lll" and depth == self._depth and "seeded_identification" \
+            if identification_config.ENGINE == "lll" and depth == self._depth and "seeded_identification" \
                     not in self._utility_cache:
                 # The pipeline checked convergence, digits and the held-out column itself; its δ is at the
                 # held-out depth (deeper, less noisy).
@@ -1790,7 +1791,7 @@ class TrajectoryAttributesHandler:
                 # ``constant=None`` handler the analyzer builds before injecting
                 # constants via ``compute_for_constant``).
                 return None, None
-            if search_config.IDENTIFY_ENGINE == "lll":
+            if identification_config.ENGINE == "lll":
                 r = self._lll_identification()
                 if r.form is None:
                     return None, None
@@ -1821,14 +1822,15 @@ class TrajectoryAttributesHandler:
         def compute():
             from dreamer.utils.identification import pipeline as pl
             settings = pl.IdentifySettings(
-                required_digits=int(search_config.IDENTIFY_REQUIRED_DIGITS),
-                depth_ladder=tuple(int(d) for d in search_config.IDENTIFY_DEPTH_LADDER),
-                delta_depth_factor=float(search_config.IDENTIFY_DELTA_DEPTH_FACTOR),
-                ladder_weights=tuple(int(w) for w in search_config.IDENTIFY_LADDER_WEIGHTS),
-                window_margin=int(search_config.IDENTIFY_WINDOW_MARGIN),
-                max_window_steps=int(search_config.IDENTIFY_MAX_WINDOW_STEPS),
-                alpha=float(search_config.IDENTIFY_ALPHA),
-                lattices=int(search_config.IDENTIFY_MAX_LATTICES),
+                required_digits=int(identification_config.REQUIRED_DIGITS),
+                depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
+                delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
+                ladder_weights=tuple(int(w) for w in identification_config.LADDER_WEIGHTS),
+                window_margin=int(identification_config.WINDOW_MARGIN),
+                max_window_steps=int(identification_config.MAX_WINDOW_STEPS),
+                alpha=float(identification_config.ALPHA),
+                lattices=int(identification_config.MAX_LATTICES),
+                ranking=str(identification_config.RANKING),
                 limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
             )
 
@@ -1869,7 +1871,7 @@ class TrajectoryAttributesHandler:
             return dict(seeded)
         if self._constant is None or is_joint_value(self._constant):
             return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None}
-        if search_config.IDENTIFY_ENGINE != "lll":
+        if identification_config.ENGINE != "lll":
             ided = self.identified()
             return {"identify_reason": "identified" if ided else "not identified",
                     "delta_depth": int(self._depth) if ided else None,

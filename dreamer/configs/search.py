@@ -120,52 +120,6 @@ class SearchConfig(Configurable):
                   "reproduces the constant to at least this fraction of the walk's estimated correct "
                   "digits (i.e. on digits LIReC never saw), and gains digits from depth 0.9N to N."},
     )
-    IDENTIFY_ENGINE: str = field(
-        default="lll",
-        metadata={"description": "Identification engine for p/q forms. 'lll' (default): LLL-only pipeline "
-                  "(dreamer/utils/identification/pipeline.py) — convergence first, LLL ladder + window search, "
-                  "significance + rank safeguard + held-out checks, depth ladder, delta at the held-out depth. "
-                  "'lirec': the previous LIReC path (kept for comparison)."},
-    )
-    IDENTIFY_REQUIRED_DIGITS: int = field(
-        default=1000,
-        metadata={"description": "LLL engine: the identified form must hold at least this many digits at the fit "
-                  "depth; otherwise the walk goes deeper (IDENTIFY_DEPTH_LADDER). No p, q or delta is stored from a "
-                  "less accurate approximation (reason 'low precision identification')."},
-    )
-    IDENTIFY_DEPTH_LADDER: Tuple[int, ...] = field(
-        default=(1000, 2000, 4000),
-        metadata={"description": "LLL engine: fit depths tried in order until the form holds "
-                  "IDENTIFY_REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk)."},
-    )
-    IDENTIFY_DELTA_DEPTH_FACTOR: float = field(
-        default=1.25,
-        metadata={"description": "LLL engine: delta is computed at this multiple of the fit depth, on a column "
-                  "the form was not fitted to (held-out check; deeper delta is less noisy)."},
-    )
-    IDENTIFY_LADDER_WEIGHTS: Tuple[int, ...] = field(
-        default=(100, 300, 1000),
-        metadata={"description": "LLL engine: LLL weights (decimal exponents) tried until a first accepted form."},
-    )
-    IDENTIFY_WINDOW_MARGIN: int = field(
-        default=30,
-        metadata={"description": "LLL engine: window steps search at weight = best form's digits + this margin "
-                  "(search efficiency only; acceptance is decided by the significance rule)."},
-    )
-    IDENTIFY_MAX_WINDOW_STEPS: int = field(
-        default=10,
-        metadata={"description": "LLL engine: most window steps (one LLL reduction each)."},
-    )
-    IDENTIFY_ALPHA: float = field(
-        default=1e-6,
-        metadata={"description": "LLL engine: accepted probability of one false identification among "
-                  "IDENTIFY_MAX_LATTICES lattices (significance rule K·cap·M·10^-E < alpha)."},
-    )
-    IDENTIFY_MAX_LATTICES: int = field(
-        default=10 ** 8,
-        metadata={"description": "LLL engine: M, a fixed conservative bound on the LLL lattices of a run "
-                  "(≈ 10^7 trajectories × ≤ 10 lattices each). Each factor 10 adds one digit to the bar."},
-    )
     IDENTIFY_FORM_SEARCH: bool = field(
         default=False,
         metadata={"description": "Refine the identified p/q form to the fastest-converging form of the walk column "
