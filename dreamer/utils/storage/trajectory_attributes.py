@@ -260,6 +260,26 @@ def attributes_patch(
     return patch
 
 
+@lru_cache(maxsize=1)
+def _code_version_cached() -> tuple:
+    from dreamer.utils.run_environment import code_version, package_versions
+    info = dict(code_version())
+    info = {k: info.get(k) for k in ("commit", "dirty") if k in info}
+    rt = package_versions().get("ramanujantools")
+    if rt is not None:
+        info["ramanujantools"] = rt
+    return tuple(sorted(info.items()))
+
+
+def result_code_version() -> dict:
+    """Code version stored with every result row: RD git commit + dirty flag, ramanujantools version.
+
+    Read once per process (git is not called per row).  Fields that cannot be read are left out.
+    :return: ``{"commit", "dirty", "ramanujantools"}`` (subset).
+    """
+    return dict(_code_version_cached())
+
+
 def build_trajectory_dtos(
     handler: "TrajectoryAttributesHandler",
     *,
@@ -344,8 +364,9 @@ def build_trajectory_dtos(
             # A joint row must carry its frozen forms (reproducibility) and its
             # joint δ, whatever the active objective.
             row_attrs += tuple(a for a in ("joint_forms", "joint_delta") if a not in row_attrs)
+        info: dict = {}
         delta, p, q, ided, extra = handler.compute_for_constant(
-            c_sympy, sync_attributes=row_attrs,
+            c_sympy, sync_attributes=row_attrs, info=info,
         )
         if extra:
             extra["fingerprints"] = computed_fingerprints(extra, walk_depth)
@@ -367,6 +388,11 @@ def build_trajectory_dtos(
             projection_column=handler.projection_column(),
             recurrence_relation=recurrence_relation,
             recurrence_order=recurrence_order,
+            identify_reason=info.get("identify_reason"),
+            delta_depth=info.get("delta_depth"),
+            identify_digits=info.get("identify_digits"),
+            identify_excess=info.get("identify_excess"),
+            code_version=result_code_version(),
             extra=extra,
         ))
     return dtos
@@ -1238,6 +1264,16 @@ class TrajectoryAttributesHandler:
         if is_joint_value(self._constant):
             return float('-inf')   # a joint target is scored by joint_delta, never by LIReC
         def compute() -> float:
+            if search_config.IDENTIFY_ENGINE == "lll" and depth == self._depth and "seeded_identification" \
+                    not in self._utility_cache:
+                # The pipeline checked convergence, digits and the held-out column itself; its δ is at the
+                # held-out depth (deeper, less noisy).
+                try:
+                    r = self._lll_identification()
+                except Exception as e:
+                    Logger(f'LLL identification failed: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
+                    return float('-inf')
+                return float(r.delta) if r.form is not None and r.delta is not None else float('-inf')
             try:
                 converges, _ = self._convergence_sanity_check(depth)
                 if not converges:
@@ -1754,6 +1790,12 @@ class TrajectoryAttributesHandler:
                 # ``constant=None`` handler the analyzer builds before injecting
                 # constants via ``compute_for_constant``).
                 return None, None
+            if search_config.IDENTIFY_ENGINE == "lll":
+                r = self._lll_identification()
+                if r.form is None:
+                    return None, None
+                col, _ = self._effective_walk_values(r.fit_depth)
+                return ([sp.Integer(x) for x in r.form[0]], [sp.Integer(x) for x in r.form[1]]), col
             id_depth = min(int(search_config.IDENTIFY_DEPTH), int(self._depth))
             vectors, walk_values = self._identify_at(id_depth)
             if vectors is None and self._depth > id_depth:
@@ -1765,6 +1807,84 @@ class TrajectoryAttributesHandler:
             return vectors, walk_values
 
         return self.__get_utility("pq_vector", compute)
+
+    def _lll_identification(self):
+        """The LLL pipeline's identification of this trajectory (``dreamer.utils.identification.pipeline``).
+
+        The column source walks every requested depth in one pass and continues from the deepest stored product
+        (walk checkpoints), so the convergence depths come with the fit depth's walk and the held-out depth (δ)
+        only extends it — and only for trajectories that found a form.  The shard's cached forms are the start of
+        the search (P4), never a shortcut; a new form is added to the cache.
+
+        :return: :class:`~dreamer.utils.identification.pipeline.Identification`.
+        """
+        def compute():
+            from dreamer.utils.identification import pipeline as pl
+            settings = pl.IdentifySettings(
+                required_digits=int(search_config.IDENTIFY_REQUIRED_DIGITS),
+                depth_ladder=tuple(int(d) for d in search_config.IDENTIFY_DEPTH_LADDER),
+                delta_depth_factor=float(search_config.IDENTIFY_DELTA_DEPTH_FACTOR),
+                ladder_weights=tuple(int(w) for w in search_config.IDENTIFY_LADDER_WEIGHTS),
+                window_margin=int(search_config.IDENTIFY_WINDOW_MARGIN),
+                max_window_steps=int(search_config.IDENTIFY_MAX_WINDOW_STEPS),
+                alpha=float(search_config.IDENTIFY_ALPHA),
+                lattices=int(search_config.IDENTIFY_MAX_LATTICES),
+                limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
+            )
+
+            def source(depths):
+                try:
+                    self._raw_walks(depths)          # one pass; later depths continue from a checkpoint
+                except Exception as e:
+                    Logger(f'Walk failed at depths {list(depths)}: {e} {self._trajectory_repr()}',
+                           Logger.Levels.warning).log()
+                    return {d: None for d in depths}
+                out = {}
+                for d in depths:
+                    col, _ = self._effective_walk_values(d)
+                    out[d] = None if col is None else [sp.Rational(c) for c in col]
+                return out
+
+            cached = []
+            if self._searchable is not None and getattr(self._searchable, "cache", None) is not None:
+                values = self._searchable.cache.values() if hasattr(self._searchable.cache, "values") else []
+                cached = [f for f in values if isinstance(f, (tuple, list)) and len(f) == 2]
+            r = pl.identify(source, self.constant(), settings, cached_forms=cached)
+            if r.reason == pl.Reason.IDENTIFIED and self._searchable is not None:
+                self._searchable.cache.append((tuple(sp.Integer(x) for x in r.form[0]),
+                                               tuple(sp.Integer(x) for x in r.form[1])))
+            elif r.reason not in (pl.Reason.IDENTIFIED, pl.Reason.NO_FORM):
+                Logger(f'Not identified: {r.reason.value} (best form {r.best_digits} digits). '
+                       f'{self._trajectory_repr()}', Logger.Levels.debug).log()
+            return r
+        return self.__get_utility("lll_identification", compute)
+
+    def identification_info(self) -> dict:
+        """Provenance of the identification: reason, δ depth, the form's digits and excess (LLL engine).
+
+        :return: ``{"identify_reason", "delta_depth", "identify_digits", "identify_excess"}`` (values may be None).
+        """
+        seeded = self._utility_cache.get("seeded_identification")
+        if seeded is not None:
+            return dict(seeded)
+        if self._constant is None or is_joint_value(self._constant):
+            return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None}
+        if search_config.IDENTIFY_ENGINE != "lll":
+            ided = self.identified()
+            return {"identify_reason": "identified" if ided else "not identified",
+                    "delta_depth": int(self._depth) if ided else None,
+                    "identify_digits": None, "identify_excess": None}
+        r = self._lll_identification()
+        return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
+                "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess}
+
+    def identification_reason(self) -> Optional[str]:
+        """:return: Why the trajectory is (not) identified (see :meth:`identification_info`)."""
+        return self.identification_info()["identify_reason"]
+
+    def delta_depth(self) -> Optional[int]:
+        """:return: The depth δ is computed at (LLL engine: the held-out depth; None when not identified)."""
+        return self.identification_info()["delta_depth"]
 
     def _search_form(self, vectors):
         """Refine an identified (p, q) to the fastest-converging form of the walk column (``form_search``).
@@ -2088,6 +2208,8 @@ class TrajectoryAttributesHandler:
         into the next.
         """
         self._utility_cache.pop("pq_vector", None)
+        self._utility_cache.pop("lll_identification", None)
+        self._utility_cache.pop("seeded_identification", None)
         # The high-precision value (and its escalated resolution) belongs to the
         # previous constant — δ for the next one must not compare against it.
         self._high_res_constant = None
@@ -2123,6 +2245,8 @@ class TrajectoryAttributesHandler:
             self._utility_cache["pq_vector"] = (None, None)
         if record.get("projection_column") is not None:
             self._projection_column = int(record["projection_column"])
+        self._utility_cache["seeded_identification"] = {
+            k: record.get(k) for k in ("identify_reason", "delta_depth", "identify_digits", "identify_excess")}
         if is_joint_value(self._constant):
             from dreamer.utils.joint.recognition import JointForms
             raw = record.get("joint_forms")
@@ -2136,6 +2260,7 @@ class TrajectoryAttributesHandler:
         sync_attributes: tuple = (),
         seed: Optional[dict] = None,
         context: Optional[dict] = None,
+        info: Optional[dict] = None,
     ) -> tuple:
         """Evaluate delta / p / q / identified (+ optional extra metrics) for *constant*.
 
@@ -2160,6 +2285,7 @@ class TrajectoryAttributesHandler:
             never called; only what *sync_attributes* genuinely need is computed.
         :param context: Optional predicate context forwarded to
             :func:`compute_attributes` (shard-level gates).
+        :param info: Optional dict, filled with :meth:`identification_info` for *constant* (provenance of the row).
         """
         if seed is None:
             # Ensure the walk is cached before swapping the constant (walk is
@@ -2177,6 +2303,8 @@ class TrajectoryAttributesHandler:
             p = self.p_vector()
             q = self.q_vector()
             ided = self.identified()
+            if info is not None:
+                info.update(self.identification_info())
             extra: dict = {}
             if sync_attributes:
                 # Local import avoids a module-load cycle with attribute_registry.

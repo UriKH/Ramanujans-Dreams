@@ -62,7 +62,7 @@ class TestLLLEngine:
         shard = _Shard([tuple(map(tuple, WEAK_A))])
         h = _handler(searchable=shard)
         assert _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
-        assert any(_canon(f) == _canon(STRONG_A) for f in shard.cache)
+        assert any(_canon(f) == _canon(STRONG_A) for f in shard.cache.values())
 
 
 def test_lirec_engine_behind_the_flag(monkeypatch):

@@ -177,6 +177,17 @@ class TrajectoryDTO:
     recurrence_relation: Optional[str] = None
     recurrence_order: Optional[int] = None
 
+    # Identification provenance (LLL engine, added 2026-11-20).  ``identify_reason``: why the row is (not)
+    # identified (e.g. "identified", "no form", "low precision identification", "not converging");
+    # ``delta_depth``: the depth δ was computed at; ``identify_digits``: the form's correct digits at the fit depth;
+    # ``identify_excess``: its digits beyond a chance relation (significance); ``code_version``: commit, dirty flag
+    # and ramanujantools version, so the result can be reproduced exactly.
+    identify_reason: Optional[str] = None
+    delta_depth: Optional[int] = None
+    identify_digits: Optional[float] = None
+    identify_excess: Optional[float] = None
+    code_version: Optional[Dict[str, Any]] = None
+
     # Open, flat extension: registry-computed metrics (gcd_slope, delta_prediction,
     # convergence_rate, eigenvalues, ...) keyed by attribute name.  Serialised at
     # top level (not nested) so each is its own column; mutated in place by workers.
@@ -190,6 +201,7 @@ class TrajectoryDTO:
         "identified", "delta", "p_vector", "q_vector",
         "walk_type", "walk_depth", "config_fingerprint", "projection_column",
         "recurrence_relation", "recurrence_order",
+        "identify_reason", "delta_depth", "identify_digits", "identify_excess", "code_version",
     )
 
     def to_json_line(self) -> str:
@@ -226,5 +238,10 @@ class TrajectoryDTO:
             projection_column=d.get("projection_column"),
             recurrence_relation=d.get("recurrence_relation"),
             recurrence_order=d.get("recurrence_order"),
+            identify_reason=d.get("identify_reason"),
+            delta_depth=d.get("delta_depth"),
+            identify_digits=d.get("identify_digits"),
+            identify_excess=d.get("identify_excess"),
+            code_version=d.get("code_version"),
             extra=extra,
         )

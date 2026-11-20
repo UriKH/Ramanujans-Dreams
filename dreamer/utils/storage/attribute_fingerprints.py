@@ -114,6 +114,16 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "search.FORM_SEARCH_MAX_STEPS",
             "search.FORM_SEARCH_SIGNIFICANCE_DIGITS",
             "search.FORM_SEARCH_EQUAL_RATE_TOP",
+            # LLL-only identification (added 2026-11-20, R2): engine and its knobs.
+            "search.IDENTIFY_ENGINE",
+            "search.IDENTIFY_REQUIRED_DIGITS",
+            "search.IDENTIFY_DEPTH_LADDER",
+            "search.IDENTIFY_DELTA_DEPTH_FACTOR",
+            "search.IDENTIFY_LADDER_WEIGHTS",
+            "search.IDENTIFY_WINDOW_MARGIN",
+            "search.IDENTIFY_MAX_WINDOW_STEPS",
+            "search.IDENTIFY_ALPHA",
+            "search.IDENTIFY_MAX_LATTICES",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
             "search.JOINT_RECOGNITION_DEPTH",
@@ -137,7 +147,10 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # unchanged, so they stay valid; stored Tier-1 values of a NEGATIVE
         # constant written before this change (δ ≈ −1) are outdated — recompute
         # them with REUSE_POLICY="recompute".
-        version=4,
+        # v5 (2026-11-20, R2): identification by the LLL pipeline (default engine): the strongest form, held to
+        # ≥ IDENTIFY_REQUIRED_DIGITS at the fit depth, δ at IDENTIFY_DELTA_DEPTH_FACTOR × that depth.  Stored δ /
+        # p / q change (LIReC often returned a weaker form) → rows of v4 are outdated and recomputed.
+        version=5,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
     "traj_size": AttributeMeta(),
