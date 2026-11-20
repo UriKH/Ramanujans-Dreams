@@ -146,3 +146,64 @@ class TestVanishingEntryAlert:
         assert not h.identified()
         alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
         assert alerts and "direction" in alerts[0] and "entr" in alerts[0]
+
+
+class TestEigenSwitch:
+    """``identification.EIGEN``: 'auto' (default) uses eigenvalues only for CMFs with a specialised function (pFq);
+    'off' never; 'force' computes them for any CMF (generic exact path)."""
+
+    @staticmethod
+    def _count(monkeypatch):
+        from dreamer.utils.identification import eigen
+        calls = {"pfq": 0, "generic": 0}
+        real_pfq, real_gen = eigen.poincare_polynomial, eigen.poincare_polynomial_from_matrix
+
+        def pfq(*a, **k):
+            calls["pfq"] += 1
+            return real_pfq(*a, **k)
+
+        def gen(*a, **k):
+            calls["generic"] += 1
+            return real_gen(*a, **k)
+
+        monkeypatch.setattr(eigen, "poincare_polynomial", pfq)
+        monkeypatch.setattr(eigen, "poincare_polynomial_from_matrix", gen)
+        return calls
+
+    @staticmethod
+    def _gompertz():
+        from ramanujantools.cmf.meijer_g import MeijerG
+        cmf = MeijerG(0, 2, 2, 1, 1)
+        keys = list(cmf.matrices.keys())
+        return TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (1, 1, 0)))),
+                                                    Position(dict(zip(keys, (1, 1, 0)))),
+                                                    constant=-sp.E * sp.Ei(-1), walk_type=1)
+
+    def test_auto_uses_pfq_only(self, monkeypatch):
+        calls = self._count(monkeypatch)
+        assert config.identification.EIGEN == "auto"
+        _handler().identified()
+        assert calls["pfq"] == 1
+        self._gompertz().identified()
+        assert calls["generic"] == 0
+
+    def test_off(self, monkeypatch):
+        calls = self._count(monkeypatch)
+        monkeypatch.setattr(config.identification, "EIGEN", "off")
+        _handler().identified()
+        assert calls == {"pfq": 0, "generic": 0}
+
+    def test_force_runs_for_meijer_g(self, monkeypatch):
+        """Gompertz (1,1,0)/(1,1,0) has an exact eigenvalue tie: forced, it is stopped as not converging before LLL."""
+        calls = self._count(monkeypatch)
+        monkeypatch.setattr(config.identification, "EIGEN", "force")
+        h = self._gompertz()
+        assert not h.identified() and calls["generic"] == 1
+        assert h.identification_reason() == "not converging"
+
+    def test_rd_eigenvalues_are_exact_on_a_zero_component_direction(self):
+        """Issue 5: on case A (direction with a zero component) RD's coboundary limit gave moduli (1, 0.355, 0.045);
+        the exact Poincaré polynomial gives (1, 8/27, 1/64)."""
+        h = _handler()
+        mods = [float(sp.Abs(e).evalf(30)) for e in h.sorted_eigenvalues()]
+        assert [m / mods[0] for m in mods] == pytest.approx([1, 8 / 27, 1 / 64], rel=1e-12)

@@ -219,3 +219,37 @@ class TestValidationFindings:
         src = source_for((1, 1, 0), (1, 1, 0), cmf=MeijerG(0, 2, 2, 1, 1))
         r = pl.identify(src, -sp.E * sp.Ei(-1), pl.IdentifySettings())
         assert r.reason == pl.Reason.LOW_PRECISION and r.best_digits is not None and r.best_digits > 40
+
+
+class TestEigenLevels:
+    """pFq only (user: eigenvalues only where a specialised fast function exists): the exact Poincaré polynomial gives
+    an exact tie test and the digit levels N·log10|λ1/λk| (``identification.eigen``)."""
+
+    @staticmethod
+    def _info(start, direction, cmf=None):
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.identification import eigen
+        cmf = cmf or rt_pFq(3, 2, sp.Rational(1, 2))
+        P = eigen.poincare_polynomial(cmf, start, direction, 1)
+        return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+
+    def test_exact_tie_stops_before_any_lll(self, src_a):
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=pl.EigenInfo(top_tie=True, unit_levels=()))
+        assert r.reason == pl.Reason.NOT_CONVERGING and r.lattices == 0
+
+    def test_early_stop_at_the_top_level(self, src_a):
+        """Case A: the top level 1806 at depth 1000 predicts the strong form (1814): once it is reached the window
+        search stops (one LLL reduction fewer), same form and δ."""
+        info = self._info(START_A, DIR_A)
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        fast = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
+        assert _canon(fast.form) == _canon(cold.form) and fast.delta == pytest.approx(cold.delta, abs=1e-12)
+        assert fast.lattices < cold.lattices
+
+    def test_eigen_rungs_find_a_form_beyond_the_ladder(self):
+        """3F2(½) row 128 (start (1,−3,1,−1,−4), direction (0,−2,2,−2,−7)): levels 2672 / 3889 at depth 1000; its form
+        holds ≈ 2679 digits (lower level), beyond the ladder's 1000 — found only by a step at 0.9 × that level."""
+        start, direction = (1, -3, 1, -1, -4), (0, -2, 2, -2, -7)
+        src = source_for(start, direction)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction))
+        assert r.reason == pl.Reason.IDENTIFIED and r.digits_fit > 2000

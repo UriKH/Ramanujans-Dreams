@@ -237,16 +237,16 @@ class TestKnownCases:
         P = eigen.poincare_polynomial(c, SH6_START, SH6_DIR, walk_type)
         assert poly_moduli(P) == pytest.approx(rd_mod, rel=1e-12)
 
-    def test_rd_numeric_path_is_wrong_on_case_a(self):
-        """Documents the bug being fixed: on case A (zero component) RD's coboundary limit gives moduli
-        (1, 0.355, 0.045) while M(10^30) and the exact path give (1, 0.296, 0.0156)."""
+    def test_rd_eigenvalues_now_exact_on_case_a(self):
+        """Issue 5, fixed: on case A (zero component) RD's coboundary limit gave moduli (1, 0.355, 0.045) while
+        M(10^30) and the exact path give (1, 0.296, 0.0156); RD now uses the exact path."""
         c = f32()
         h = TrajectoryAttributesHandler.from_cmf(c, position(c, DIR_A), position(c, START_A),
                                                  constant=sp.log(2), walk_type=1)
         rd = [float(sp.Abs(e).evalf(30)) for e in h.sorted_eigenvalues()]
         exact = poly_moduli(eigen.poincare_polynomial(c, START_A, DIR_A, 1))
         assert exact == pytest.approx([1, 8 / 27, 1 / 64], rel=1e-12)
-        assert rd[1] / rd[0] != pytest.approx(exact[1], rel=1e-3)
+        assert [m / rd[0] for m in rd] == pytest.approx(exact, rel=1e-12)
 
 
 # ---------------------------------------------------------------------------------------------------- digit_levels
