@@ -706,7 +706,15 @@ class TrajectoryAttributesHandler:
         def compute():
             try:
                 walked = self._raw_walks([depth])[depth]
-                return walked if self.walk_type() == 2 else walked.inv().T
+                if self.walk_type() == 2:
+                    return walked
+                numeric = self._checkpoints.get(depth)
+                if numeric is not None:
+                    # Exact FLINT inverse transpose (fmpq), then one conversion — sympy's inverse of the huge
+                    # rational product cost more than the walk itself.
+                    from ramanujantools.flint_core import NumericMatrix
+                    return NumericMatrix(numeric.inv().transpose()).to_rt()
+                return walked.inv().T
             except Exception as e:
                 Logger(
                     f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}',
