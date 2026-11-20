@@ -1,0 +1,141 @@
+"""Pipeline: LLL-only identification of one trajectory (``dreamer.utils.identification.pipeline``).
+
+Decisions (user, 2026-11-20; ``context/investigations/identify_lll/TODO.md``):
+* fit at depth N (first of the depth ladder 1000 → 2000 → 4000) and require the form to hold ≥ 1000 digits there;
+  δ is computed at the held-out depth 1.25·N (deeper δ is less noisy), which also verifies the form on a column it
+  was not fitted to;
+* no p, q or δ from an approximation below the required digits: deeper, else "low precision identification";
+* walk once, check convergence first (0.9N, 0.95N, N−1, N), stop early when the walk does not converge or no form
+  exists (the ladder never rescued a trajectory without a form at 1000);
+* checks in this order: structural (q·v ≠ 0, p ∦ q) → rank safeguard (reject only rational-limit forms) →
+  significance (K·cap·M·10^−E < α) → held-out gain; ranking by digits;
+* shard cache (P4): the cached form with the most digits, then ONE window-LLL step above it;
+* rational targets are refused.
+"""
+import pytest
+import sympy as sp
+
+from dreamer.utils.identification import pipeline as pl
+from identification_cases import DIR_A, START_A, STRONG_A, WEAK_A, walk_column
+
+
+def source_for(start, direction, **kw):
+    """A column source over a real ramanujantools walk (one walk per requested depth; fine for tests)."""
+    cache = {}
+
+    def source(depths):
+        out = {}
+        for d in depths:
+            if d not in cache:
+                cache[d] = walk_column(start, direction, d, **kw)
+            out[d] = cache[d]
+        return out
+    source.calls = cache
+    return source
+
+
+@pytest.fixture(scope="module")
+def src_a():
+    return source_for(START_A, DIR_A)
+
+
+def _canon(form):
+    p, q = (tuple(int(x) for x in f) for f in form)
+    s = 1 if next(x for x in p + q if x) > 0 else -1
+    return tuple(s * x for x in p), tuple(s * x for x in q)
+
+
+class TestIdentifies:
+    def test_strong_form_and_delta_at_held_out_depth(self, src_a):
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(STRONG_A)
+        assert r.fit_depth == 1000 and r.delta_depth == 1250
+        assert r.digits_fit >= 1000 and r.digits_delta > r.digits_fit
+        assert r.excess > 1000
+        assert r.delta == pytest.approx(-0.2252, abs=3e-3)   # δ of the strong form (≈ stable with depth)
+
+    def test_never_returns_the_weak_form(self, src_a):
+        """The weak form (535 digits, from the column near-dependence) is below the 1000-digit requirement."""
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        assert _canon(r.form) != _canon(WEAK_A)
+
+
+class TestEarlyStops:
+    def test_wrong_constant_has_no_form(self, src_a):
+        r = pl.identify(src_a, sp.log(3), pl.IdentifySettings())
+        assert r.reason == pl.Reason.NO_FORM and r.form is None and r.delta is None
+
+    def test_no_form_does_not_walk_deeper(self):
+        src = source_for(START_A, DIR_A)
+        pl.identify(src, sp.log(3), pl.IdentifySettings())
+        assert max(src.calls) <= 1000
+
+    def test_rational_target_is_refused(self, src_a):
+        r = pl.identify(src_a, sp.Rational(1, 3), pl.IdentifySettings())
+        assert r.reason == pl.Reason.RATIONAL_TARGET and r.form is None
+
+    def test_non_converging_column(self):
+        """A column that rotates (period 2: depths of both parities disagree) is stopped before any LLL."""
+        def source(depths):
+            return {d: [sp.Integer(1), sp.Integer(1 if d % 2 else -1), sp.Rational(1, 3)] for d in depths}
+        r = pl.identify(source, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.NOT_CONVERGING and r.lattices == 0
+
+    def test_frozen_column(self):
+        def source(depths):
+            return {d: [sp.Integer(1), sp.Rational(51, 110), sp.Rational(-1, 10)] for d in depths}
+        r = pl.identify(source, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.FROZEN_WALK
+
+    def test_walk_failure(self):
+        r = pl.identify(lambda depths: {d: None for d in depths}, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.WALK_FAILED
+
+
+class TestDepthLadder:
+    def test_goes_deeper_until_the_required_digits(self):
+        """Requiring 2000 digits: the strong form holds ≈ 1814 at 1000, so the fit moves to 2000 (δ at 2500)."""
+        src = source_for(START_A, DIR_A)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(required_digits=2000))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.fit_depth == 2000 and r.delta_depth == 2500 and r.digits_fit >= 2000
+
+    def test_low_precision_identification(self, src_a):
+        """Too few digits even at the deepest rung: unidentified, no p/q/δ, reason stored."""
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(required_digits=10 ** 5, depth_ladder=(1000,)))
+        assert r.reason == pl.Reason.LOW_PRECISION
+        assert r.form is None and r.delta is None
+        assert r.best_digits == pytest.approx(1814, abs=5)    # reported so the user can change the configuration
+
+
+class TestShardCache:
+    def test_cached_weak_form_is_upgraded_with_one_step(self, src_a):
+        """P4: start from the best cached form; one window-LLL step above it finds the strong form."""
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A])
+        assert _canon(r.form) == _canon(STRONG_A)
+        assert r.lattices <= 3          # column dependence + one window step (+ at most one more step)
+
+    def test_cached_strong_form_is_kept(self, src_a):
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A, STRONG_A])
+        assert _canon(r.form) == _canon(STRONG_A) and r.from_cache
+
+    def test_cache_does_not_change_the_result(self, src_a):
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A])
+        assert _canon(cold.form) == _canon(warm.form) and cold.delta == pytest.approx(warm.delta, abs=1e-12)
+
+
+class TestChecks:
+    def test_rational_limit_form_is_rejected(self):
+        """rank[p; q; D] = rank D + 1: the form's ratio is a rational number on the limit (here 1/3 exactly)."""
+        D = [(17, -10, 1)]
+        assert pl.is_rational_limit_form(((1, 0, 0), (3, 0, 0)), D)
+        assert not pl.is_rational_limit_form(STRONG_A, D)
+
+    def test_zero_over_zero_form_is_kept(self):
+        """p, q ∈ span D (extra rank 0) is NOT rejected: such forms can carry the constant (3F2 row 27)."""
+        D = [(1, 0, -2), (0, 1, 5)]
+        p = (2, 3, 11)      # 2·d1 + 3·d2
+        q = (1, -1, -7)     # d1 − d2
+        assert not pl.is_rational_limit_form((p, q), D)
