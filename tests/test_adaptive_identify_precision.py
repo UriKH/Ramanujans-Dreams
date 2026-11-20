@@ -28,6 +28,13 @@ from dreamer.configs import config
 from dreamer.utils.storage import trajectory_attributes as ta
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
+
+@pytest.fixture(autouse=True)
+def lirec_engine(monkeypatch):
+    """These tests cover the LIReC identification path (kept behind ``search.IDENTIFY_ENGINE = "lirec"``)."""
+    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+
+
 GOMPERTZ = sp.E * sp.expint(1, 1)
 
 

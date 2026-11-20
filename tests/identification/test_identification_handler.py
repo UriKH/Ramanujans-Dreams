@@ -92,3 +92,10 @@ class TestStoredRow:
         for knob in ("search.IDENTIFY_ENGINE", "search.IDENTIFY_REQUIRED_DIGITS", "search.IDENTIFY_DEPTH_LADDER",
                      "search.IDENTIFY_DELTA_DEPTH_FACTOR", "search.IDENTIFY_ALPHA", "search.IDENTIFY_MAX_LATTICES"):
             assert knob in meta.config
+
+
+def test_negated_constant_has_the_same_delta():
+    """LLL engine: −L is identified by (−p, q) with the same δ (the earlier negative-constant fix, now for LLL)."""
+    plus, minus = _handler(), _handler(constant=-sp.log(2))
+    assert plus.identified() and minus.identified()
+    assert minus.delta() == pytest.approx(plus.delta(), abs=1e-12)

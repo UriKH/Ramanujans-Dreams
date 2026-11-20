@@ -18,6 +18,13 @@ from dreamer.utils import form_search as fs
 from dreamer.utils.storage.frequency_list import FrequencyList
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
+
+@pytest.fixture(autouse=True)
+def lirec_engine(monkeypatch):
+    """These tests cover the LIReC identification path (kept behind ``search.IDENTIFY_ENGINE = "lirec"``)."""
+    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+
+
 LOG2 = sp.log(2)
 START_5 = (1, -1, -1, -2, -2)
 START_8 = (1, -1, -1, 3, 3)

@@ -19,8 +19,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
    source continues the walk).  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted
    → unidentified with reason "low precision identification" and no p, q or δ.
-7. **Held-out check and δ** at N_δ = 1.25·N (the form was fitted on N only): it must gain digits there, and those
-   digits must be significant for one fixed vector.  δ is computed at N_δ (deeper δ is less noisy) at a precision
+7. **Held-out choice and δ** at N_δ = 1.25·N (the forms were fitted on N only): every accepted candidate holding the
+   required digits is scored there; it must gain digits and hold significantly for one fixed vector.  The candidate
+   with the most held-out digits wins — a form tuned to N (free coefficients along a column dependence, e.g. row #24
+   as a type-1 ray) holds more at N but less at N_δ.  δ is computed at N_δ (deeper δ is less noisy) at a precision
    above the form's accuracy.
 
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
@@ -186,30 +188,38 @@ class _Search:
 
     def __init__(self, ic: IntegerColumn, constant: sp.Expr, deps, settings: IdentifySettings):
         self.ic, self.constant, self.deps, self.settings = ic, constant, deps, settings
-        self.hint = int(2 * log10_int(ic.amax)) + 100
         self.lattices = 0
+        #: Every accepted candidate (the final choice is made on the held-out column, see :func:`identify`).
+        self.seen: Dict[Form, _Candidate] = {}
 
-    def accept(self, form: Form) -> Optional[_Candidate]:
-        """Rank safeguard → significance; returns the scored candidate or None."""
+    def accept(self, form: Form, hint: int) -> Optional[_Candidate]:
+        """
+        Rank safeguard → significance; returns the scored candidate or None.
+        :param form: (p, q).
+        :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved, so the
+            constant is evaluated at ≈ 2× the form's digits, never at the column's full size).
+        """
         if is_rational_limit_form(form, self.deps):
             return None
-        s = score(self.ic, form, self.constant, self.hint)
+        s = score(self.ic, form, self.constant, hint)
         if s is None:
             return None
-        P = max(self.hint, int(s.digits) + 100)
+        P = int(s.digits) + 100
         lint = worker_cache().lint(self.constant, P)
         e = sg.excess(self.ic, form, lint, P)
         H = max(abs(int(c)) for c in list(form[0]) + list(form[1]))
         if e <= sg.required_excess(len(form[0]) * 2, H, self.settings.lattices, self.settings.alpha,
                                    height_cap=10 ** P):
             return None
-        return _Candidate(form, s.digits, e)
+        cand = _Candidate(form, s.digits, e)
+        self.seen[form] = cand
+        return cand
 
     def lll(self, weight: int) -> List[_Candidate]:
         self.lattices += 1
         P = weight + 1
         forms = lt.relations(self.ic, [worker_cache().lint(self.constant, P)], P, weight)
-        return [c for c in (self.accept(f) for f in forms) if c is not None]
+        return [c for c in (self.accept(f, 2 * weight + 100) for f in forms) if c is not None]
 
     def ladder(self) -> Optional[_Candidate]:
         for w in self.settings.ladder_weights:
@@ -260,11 +270,9 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                            | {i for i, c in enumerate(cols[depth]) if c == 0})
         search = _Search(ic, constant, deps, settings)
 
-        cached = [c for c in (search.accept(f) for f in start) if c is not None]
-        from_cache = bool(cached)
+        cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         if cached:
             best = search.window(max(cached, key=lambda c: c.digits))
-            from_cache = best.form in [c.form for c in cached]
         else:
             best = search.ladder()
             best = search.window(best) if best else None
@@ -273,25 +281,36 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         if best is None:
             return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
                                   best_digits=best_seen)
-        best_seen = best.digits
-        if best.digits < settings.required_digits:
+        best_seen = max(c.digits for c in search.seen.values())
+        ready = [c for c in search.seen.values() if c.digits >= settings.required_digits]
+        if not ready:
             start = [best.form]                   # next rung: continue from this form (P4)
             continue
 
+        # Held-out choice: the fit column could tune coefficients (free directions along a column dependence or a
+        # vanishing entry), so every accepted candidate is scored on the deeper column it was not fitted to; a
+        # candidate must gain digits there and hold significantly for one fixed vector (no look-elsewhere).  The
+        # one with the most held-out digits wins; δ is read there.
         d_depth = round(settings.delta_depth_factor * depth)
         held = source([d_depth]).get(d_depth)
         if held is None:
             return Identification(Reason.WALK_FAILED, lattices=lattices)
         ic_held = IntegerColumn.from_rationals(held)
-        s = score(ic_held, best.form, constant, int(2 * best.digits * settings.delta_depth_factor) + 100)
-        fixed_bar = math.log10(settings.lattices / settings.alpha)      # one fixed vector: no look-elsewhere
-        P = int(s.digits) + 100 if s else 0
-        held_excess = sg.excess(ic_held, best.form, worker_cache().lint(constant, P), P) if s else -math.inf
-        if s is None or not s.digits > best.digits or held_excess <= fixed_bar:
+        fixed_bar = math.log10(settings.lattices / settings.alpha)
+        passed = []
+        for c in ready:
+            s = score(ic_held, c.form, constant, int(2 * c.digits * settings.delta_depth_factor) + 100)
+            if s is None or not s.digits > c.digits:
+                continue
+            P = int(s.digits) + 100
+            if sg.excess(ic_held, c.form, worker_cache().lint(constant, P), P) > fixed_bar:
+                passed.append((s, c))
+        if not passed:
             return Identification(Reason.HELD_OUT_FAILED, lattices=lattices, dependences=deps,
-                                  vanishing_entries=vanishing, best_digits=best.digits)
+                                  vanishing_entries=vanishing, best_digits=best_seen)
+        s, best = max(passed, key=lambda t: t[0].digits)
         return Identification(Reason.IDENTIFIED, form=best.form, delta=s.delta, fit_depth=depth, delta_depth=d_depth,
                               digits_fit=best.digits, digits_delta=s.digits, excess=best.excess,
-                              best_digits=best.digits, from_cache=from_cache, lattices=lattices, dependences=deps,
-                              vanishing_entries=vanishing)
+                              best_digits=best.digits, from_cache=best.form in [c.form for c in cached],
+                              lattices=lattices, dependences=deps, vanishing_entries=vanishing)
     return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen)

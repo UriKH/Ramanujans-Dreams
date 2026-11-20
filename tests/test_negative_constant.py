@@ -12,9 +12,17 @@ import pytest
 import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf.meijer_g import MeijerG
+from dreamer.configs import config
 
 from dreamer.utils.storage.frequency_list import FrequencyList
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+
+
+@pytest.fixture(autouse=True)
+def lirec_engine(monkeypatch):
+    """These tests cover the LIReC identification path (kept behind ``search.IDENTIFY_ENGINE = "lirec"``)."""
+    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+
 
 GOMPERTZ = sp.E * sp.expint(1, 1)
 

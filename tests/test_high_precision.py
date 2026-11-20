@@ -158,9 +158,17 @@ def _delta_with(monkeypatch, shard, evaluator, high_res_digits, constant=None):
 _evalf = lambda expr, digits: sp.sympify(expr).evalf(int(digits))
 
 
+@pytest.fixture
+def lirec_engine(monkeypatch):
+    """The δ-escalation / legacy-comparison tests cover the LIReC path (``search.IDENTIFY_ENGINE = "lirec"``); the
+    LLL engine's δ precision is tested in ``tests/identification`` and in ``test_lll_delta_equals_true_delta``."""
+    from dreamer.configs import config
+    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("high_res_digits", [10_000, 20])
-def test_delta_identical_to_evalf(monkeypatch, log2_shard, high_res_digits):
+def test_delta_identical_to_evalf(lirec_engine, monkeypatch, log2_shard, high_res_digits):
     """Default precision, and a tiny start precision that forces the
     escalation loop (doubling) — δ and the final precision match evalf's."""
     ref, ref_res = _delta_with(monkeypatch, log2_shard, _evalf, high_res_digits)
@@ -235,7 +243,7 @@ class TestErrorResolution:
 
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("high_res_digits", [10_000, 20])
-def test_delta_equals_true_delta(monkeypatch, log2_shard, high_res_digits):
+def test_delta_equals_true_delta(lirec_engine, monkeypatch, log2_shard, high_res_digits):
     """δ from the handler equals δ computed from the true error (constant to
     far more digits than the estimate agrees with)."""
     from dreamer.configs import config
@@ -352,7 +360,7 @@ class TestNodeCoverage:
 
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
-def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
+def test_legacy_calc_delta_matches_handler(lirec_engine, monkeypatch, log2_shard):
     """``Searchable.calc_delta`` (DataManager path) and the handler compute the
     same δ for the same trajectory, walk type and depth."""
     import numpy as np
@@ -428,3 +436,18 @@ def test_legacy_calc_delta_gives_up_beyond_max(monkeypatch, log2_shard):
     traj_len = float(np.sqrt(sum(float(v) ** 2 for v in traj.values())))
     m = log2_shard.cmf.trajectory_matrix(traj, start)
     assert log2_shard.calc_delta(m, traj, start, R.log(2).value_sympy, traj_len) == (None, None, None)
+
+
+@pytest.mark.timeout(300)
+def test_lll_delta_equals_true_delta(log2_shard):
+    """LLL engine: δ (read at the held-out depth) equals δ from the true error at that depth."""
+    h = _handler(log2_shard)
+    h._constant = R.log(2).value_sympy
+    delta = h.delta()
+    assert math.isfinite(delta)
+    (p, q), _ = h._pq_vector()
+    col = sp.Matrix(h._effective_walk_values(h.delta_depth())[0])
+    estimate = sp.Abs(sp.Rational(sp.Matrix(p).T.dot(col), sp.Matrix(q).T.dot(col)))
+    digits = _true_error_digits(estimate, R.log(2).value_sympy, 20_000)
+    true_delta = -1 + digits / float(sp.log(estimate.q, 10).evalf(30))
+    assert delta == pytest.approx(true_delta, rel=1e-9)
