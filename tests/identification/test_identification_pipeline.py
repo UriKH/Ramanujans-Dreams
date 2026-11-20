@@ -147,8 +147,8 @@ class TestTunedForms:
     a form tuned to the fit depth (97-digit coefficients, 1243 digits at 1000 but 860 at 900 and 1194 at 1250; it passes
     significance).  The choice among candidates must be made on the held-out depth the coefficients never saw."""
 
-    L2CHI = sp.Rational(4, 3) / sp.sqrt(3) * sp.hyper((sp.Rational(1, 2),) * 3, (sp.Rational(3, 2),) * 2,
-                                                       sp.Rational(1, 4))
+    L2CHI = sp.Rational(4, 3) / sp.sqrt(3) * sp.hyper(
+        (sp.Rational(1, 2),) * 3, (sp.Rational(3, 2),) * 2, sp.Rational(1, 4))
 
     def test_tuned_form_is_not_chosen_and_the_trajectory_still_identifies(self):
         from ramanujantools.cmf import pFq as rt_pFq
