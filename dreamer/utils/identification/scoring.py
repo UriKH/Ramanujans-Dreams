@@ -86,13 +86,19 @@ def scaled_constant(constant: sp.Expr, precision: int) -> int:
     :param precision: P, decimal digits after the point.
     :return: Lint with |Lint − L·10^P| ≤ 1.
     """
-    value = high_precision(sp.sympify(constant), int(precision) + 10)
-    sign, man, exp, _ = value._mpf_
+    return lint_from_mpf(high_precision(sp.sympify(constant), int(precision) + 10)._mpf_, int(precision))
+
+
+def lint_from_mpf(mpf: tuple, precision: int) -> int:
+    """
+    round(x·10^P) of a binary float (sign, mantissa, exponent, bits), in integer arithmetic.
+    :param mpf: ``value._mpf_`` of a sympy Float / mpmath mpf.
+    :param precision: P.
+    :return: The rounded integer (exact rounding of the binary value).
+    """
+    sign, man, exp, _ = mpf
     num = int(man) * 10 ** int(precision)
-    if exp >= 0:
-        lint = num << exp
-    else:
-        lint = (num + (1 << (-exp - 1))) >> (-exp)
+    lint = num << exp if exp >= 0 else (num + (1 << (-exp - 1))) >> (-exp)
     return -lint if sign else lint
 
 

@@ -11,10 +11,12 @@ import sympy as sp
 
 from dreamer.utils.identification import constants as cc
 from dreamer.utils.identification.scoring import scaled_constant
+from dreamer.utils.logger import Logger
 
 
 class _FakeLogger:
     records = []
+    Levels = Logger.Levels
 
     def __init__(self, msg, level=None):
         self.msg, self.level = msg, level
@@ -63,7 +65,7 @@ class TestReuse:
         assert len(counting) == n
 
     def test_growth_is_geometric(self, counting):
-        """A larger P evaluates once at max(P, growth·Pmax), so slowly rising precisions do not re-evaluate each time."""
+        """A larger P evaluates once at max(P, growth·Pmax): slowly rising precisions do not re-evaluate each time."""
         cache = cc.ConstantCache(growth=1.5)
         cache.lint(sp.log(2), 1000)
         cache.lint(sp.log(2), 1100)                 # → evaluated at 1500
