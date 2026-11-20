@@ -107,19 +107,21 @@ def _max_digits_bound(column: IntegerColumn, form: Form) -> float:
     return 4 * log10_int(max(abs(column.dot(form[1])), 2)) + 100
 
 
-def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int) -> Optional[FormScore]:
+def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
+          with_delta: bool = False) -> Optional[FormScore]:
     """
     A form's score at a precision above its accuracy (doubling P from ``hint`` until resolved).
     :param column: The column as integers.
     :param form: (p, q).
     :param constant: Target L.
     :param hint: Starting precision P.
+    :param with_delta: Also compute δ (only for the chosen form; a gcd of huge integers).
     :return: The resolved score (or the last one when the escalation bound is reached); None when q·v = 0.
     """
     P, cap = max(int(hint), 50), _max_digits_bound(column, form)
     cache = worker_cache()
     while True:
-        s = form_score(column, form, cache.lint(constant, P), P)
+        s = form_score(column, form, cache.lint(constant, P), P, with_delta=with_delta)
         if s is None or s.resolved or P > cap:
             return s
         P *= 2
@@ -141,47 +143,48 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> 
     return sp.Matrix(rows).rank() == rank_d + 1
 
 
-def _direction(column: Sequence[sp.Rational], ref: int) -> List[sp.Rational]:
-    """The column divided by its entry ``ref`` (projective: the limit is a direction, not a vector)."""
-    return [sp.Rational(c) / column[ref] for c in column]
-
-
-def _frozen(cols: Dict[int, List[sp.Rational]]) -> bool:
+def _frozen(ics: Dict[int, IntegerColumn]) -> bool:
     """
     A frozen walk: the column's direction is exactly the same at every checked depth (e.g. a pFq start keeping a
-    parameter on a non-positive integer) — it approaches nothing, so it is stopped before any LLL.
+    parameter on a non-positive integer) — it approaches nothing, so it is stopped before any LLL.  Exact: two
+    integer columns have the same direction iff a_i·b_j = a_j·b_i for all i, j (it suffices against one entry j).
     :return: True when frozen.
     """
-    deep = cols[max(cols)]
-    ref = max(range(len(deep)), key=lambda i: abs(deep[i]))
-    if deep[ref] == 0 or any(cols[d][ref] == 0 for d in cols):
-        return False
-    dirs = [_direction(cols[d], ref) for d in sorted(cols)]
-    return all(u == dirs[0] for u in dirs[1:])
+    order = sorted(ics)
+    ref = ics[order[-1]]
+    j = max(range(ref.k), key=lambda i: abs(ref.a[i]))
+    for d in order[:-1]:
+        a = ics[d].a
+        if any(a[i] * ref.a[j] != ref.a[i] * a[j] for i in range(ref.k)):
+            return False
+    return True
 
 
-def form_converges(cols: Dict[int, List[sp.Rational]], form: Form, bound: sp.Rational) -> bool:
+def form_converges(cols: Dict[int, Sequence], form: Form, bound: sp.Rational) -> bool:
     """
-    RD's convergence check on the form's ratio p·v/q·v (exact rationals) at the checked depths (0.9N, 0.95N, N−1, N):
-    consecutive values differ by less than ``bound`` and are not all equal.  It is judged on the form, not on the
-    column: a column's direction can converge only polynomially or rotate while the form's ratio converges (12
-    stored trajectories with good forms were rejected by a column check).  N−1 next to N catches an exact period of
-    any length.
-    :param cols: depth → column.
+    RD's convergence check on the form's ratio p·v/q·v at the checked depths (0.9N, 0.95N, N−1, N): consecutive
+    values differ by less than ``bound`` and are not all equal.  It is judged on the form, not on the column: a
+    column's direction can converge only polynomially or rotate while the form's ratio converges (12 stored
+    trajectories with good forms were rejected by a column check).  N−1 next to N catches an exact period of any
+    length.  Exact integer arithmetic: |n1/d1 − n2/d2| < b ⇔ |n1·d2 − n2·d1|·b.q < b.p·|d1·d2|.
+    :param cols: depth → column (rationals or :class:`IntegerColumn`).
     :param form: (p, q).
-    :param bound: ``LIMIT_DIFF_ERROR_BOUND``.
+    :param bound: ``LIMIT_DIFF_ERROR_BOUND`` (rational).
     :return: Whether the form's ratio converges.
     """
     p, q = form
+    bound = sp.Rational(bound)
+    bp, bq = int(bound.p), int(bound.q)
     vals = []
     for d in sorted(cols):
-        den = sum(int(b) * sp.Rational(c) for b, c in zip(q, cols[d]))
+        ic = cols[d] if isinstance(cols[d], IntegerColumn) else IntegerColumn.from_rationals(cols[d])
+        den = ic.dot(q)
         if den == 0:
             return False
-        vals.append(sp.Rational(sum(int(a) * sp.Rational(c) for a, c in zip(p, cols[d])), den))
-    if all(v == vals[0] for v in vals[1:]):
+        vals.append((ic.dot(p), den))
+    if all(n * vals[0][1] == vals[0][0] * dd for n, dd in vals[1:]):
         return False
-    return all(abs(a - b) < bound for a, b in zip(vals, vals[1:]))
+    return all(abs(n1 * d2 - n2 * d1) * bq < bp * abs(d1 * d2) for (n1, d1), (n2, d2) in zip(vals, vals[1:]))
 
 
 def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
@@ -211,6 +214,7 @@ class _Search:
 
     def __init__(self, ic: IntegerColumn, constant: sp.Expr, deps, settings: IdentifySettings):
         self.ic, self.constant, self.deps, self.settings = ic, constant, deps, settings
+        self.constant_value = float(sp.N(constant, 20))
         self.lattices = 0
         #: Every accepted candidate (the final choice is made on the held-out column, see :func:`identify`).
         self.seen: Dict[Form, _Candidate] = {}
@@ -227,10 +231,9 @@ class _Search:
         s = score(self.ic, form, self.constant, hint)
         if s is None:
             return None
-        P = int(s.digits) + 100
-        lint = worker_cache().lint(self.constant, P)
-        e = sg.excess(self.ic, form, lint, P)
+        e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, self.constant_value)
         H = max(abs(int(c)) for c in list(form[0]) + list(form[1]))
+        P = max(int(s.digits), 0) + 100
         if e <= sg.required_excess(len(form[0]) * 2, H, self.settings.lattices, self.settings.alpha,
                                    height_cap=10 ** P):
             return None
@@ -270,7 +273,7 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     :return: False when even that estimate stays below the required digits.
     """
     shallow = depths[0]
-    s_low = score(IntegerColumn.from_rationals(cols[shallow]), winner.form, search.constant,
+    s_low = score(cols[shallow], winner.form, search.constant,
                   2 * max(int(winner.digits), 1) + 100)
     if s_low is None:
         return True
@@ -303,11 +306,12 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         cols = source(depths)
         if any(cols.get(d) is None for d in depths):
             return Identification(Reason.WALK_FAILED, lattices=lattices)
-        if _frozen(cols):
+        ics = {d: IntegerColumn.from_rationals(cols[d]) for d in depths}
+        if _frozen(ics):
             return Identification(Reason.FROZEN_WALK, lattices=lattices)
 
-        ic = IntegerColumn.from_rationals(cols[depth])
-        deps = _dependences(ic, IntegerColumn.from_rationals(cols[depths[0]]), settings)
+        ic = ics[depth]
+        deps = _dependences(ic, ics[depths[0]], settings)
         vanishing = sorted({next(i for i, c in enumerate(d) if c) for d in deps if sum(1 for c in d if c) == 1}
                            | {i for i, c in enumerate(cols[depth]) if c == 0})
         search = _Search(ic, constant, deps, settings)
@@ -339,7 +343,7 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                 settings.required_digits else []
         if not ready:
             start = [winner.form]                 # next rung: continue from this form (P4)
-            if not _can_reach(winner, search, cols, depths, settings):
+            if not _can_reach(winner, search, ics, depths, settings):
                 return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
                                       dependences=deps, vanishing_entries=vanishing)
             continue
@@ -347,8 +351,7 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         # Convergence of the form's ratio, then the held-out check: every candidate in rank order is scored on the
         # deeper column it was not fitted to; it must gain digits there and hold significantly for one fixed vector
         # (no look-elsewhere).  δ is read there.
-        converging = [c for c in ready if form_converges({d: cols[d] for d in depths}, c.form,
-                                                         settings.limit_diff_bound)]
+        converging = [c for c in ready if form_converges(ics, c.form, settings.limit_diff_bound)]
         if not converging:
             return Identification(Reason.NOT_CONVERGING, lattices=lattices, dependences=deps,
                                   vanishing_entries=vanishing, best_digits=best_seen)
@@ -360,11 +363,11 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         fixed_bar = math.log10(settings.lattices / settings.alpha)
         passed = []
         for c in converging:
-            s = score(ic_held, c.form, constant, int(2 * c.digits * settings.delta_depth_factor) + 100)
+            s = score(ic_held, c.form, constant, int(2 * c.digits * settings.delta_depth_factor) + 100,
+                      with_delta=True)
             if s is None or not s.digits > c.digits:
                 continue
-            P = int(s.digits) + 100
-            if sg.excess(ic_held, c.form, worker_cache().lint(constant, P), P) > fixed_bar:
+            if sg.excess_from_score(ic_held, c.form, s.digits, s.den_abs, search.constant_value) > fixed_bar:
                 passed.append((s, c))
                 if not held_ranking:
                     break                         # rank order decided on the fit column: first that passes

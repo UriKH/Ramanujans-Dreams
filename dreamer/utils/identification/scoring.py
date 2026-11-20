@@ -14,6 +14,7 @@ to at least about P digits and P must be raised to measure it.
 """
 import math
 from dataclasses import dataclass
+from functools import cached_property, lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 import sympy as sp
@@ -55,15 +56,19 @@ class IntegerColumn:
         rats = [sp.Rational(c) for c in column]
         if not any(rats):
             raise ValueError("walk column is identically zero")
-        den = 1
-        for r in rats:
-            den = den * int(r.q) // math.gcd(den, int(r.q))
-        return cls([int(r.p) * (den // int(r.q)) for r in rats], den)
+        pq = [(int(r.p), int(r.q)) for r in rats]
+        den = math.lcm(*(q for _, q in pq))
+        return cls([p * (den // q) for p, q in pq], den)
 
-    @property
+    @cached_property
     def amax(self) -> int:
         """:return: The largest |a_i| (the column's scale)."""
         return max(abs(x) for x in self.a)
+
+    @cached_property
+    def log10_norm_ratio(self) -> float:
+        """:return: log10(‖a‖₂ / max|a|) (used by the significance count)."""
+        return 0.5 * log10_int(sum(x * x for x in self.a)) - log10_int(self.amax)
 
     @property
     def k(self) -> int:
@@ -105,16 +110,25 @@ def lint_from_mpf(mpf: tuple, precision: int) -> int:
     return -lint if sign else lint
 
 
+@lru_cache(maxsize=64)
+def pow10(precision: int) -> int:
+    """:return: 10^P (cached: the same few precisions are used for every candidate of a trajectory)."""
+    return 10 ** int(precision)
+
+
 @dataclass(frozen=True)
 class FormScore:
-    """Score of a form on one column: correct digits of p·v/q·v, δ, and whether the precision resolved them."""
+    """Score of a form on one column: correct digits of p·v/q·v, whether the precision resolved them, and (only
+    when asked for — it needs a gcd of huge integers) δ and the reduced denominator."""
     digits: float
     delta: Optional[float]
     resolved: bool
-    denominator: int            # reduced denominator Q of p·v / q·v
+    denominator: Optional[int]  # reduced denominator Q of p·v / q·v (None when δ was not requested)
+    den_abs: int = 0            # |q·a| (unreduced)
 
 
-def form_score(column: IntegerColumn, form: Form, lint: int, precision: int) -> Optional[FormScore]:
+def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
+               with_delta: bool = True) -> Optional[FormScore]:
     """
     Digits and δ of a form, in exact integer arithmetic.
 
@@ -123,18 +137,21 @@ def form_score(column: IntegerColumn, form: Form, lint: int, precision: int) -> 
     :param form: (p, q).
     :param lint: round(L·10^P) (:func:`scaled_constant`).
     :param precision: P.
+    :param with_delta: Also compute δ (a gcd of the huge numerator and denominator; skip it while ranking).
     :return: The score; None when q·v = 0.  An unresolved score (``resolved`` False) is a lower bound ≈ P.
     """
     p, q = form
     num, den = column.dot(p), column.dot(q)
     if den == 0:
         return None
-    e = abs(num * 10 ** precision - lint * den)
+    e = abs(num * pow10(precision) - lint * den)
     resolved = e >= 2 * abs(den)
     digits = float(precision) if e == 0 else precision + log10_int(abs(den)) - log10_int(e)
     if not resolved:
         digits = min(digits, float(precision))
+    if not with_delta:
+        return FormScore(digits=digits, delta=None, resolved=resolved, denominator=None, den_abs=abs(den))
     g = math.gcd(num, den)
     Q = abs(den // g)
     delta = (-1 + digits / log10_int(Q)) if Q > 1 else None
-    return FormScore(digits=digits, delta=delta, resolved=resolved, denominator=Q)
+    return FormScore(digits=digits, delta=delta, resolved=resolved, denominator=Q, den_abs=abs(den))

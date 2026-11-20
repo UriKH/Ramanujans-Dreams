@@ -88,3 +88,13 @@ class TestCapFactor:
         e = sg.dependence_excess(ic, (17, -10, 1))
         assert e > sg.required_excess(3, 17, lattices=10 ** 8, alpha=1e-6, height_cap=10 ** 1000)
         assert sg.dependence_excess(ic, (1, 1, 1)) < 0
+
+
+def test_excess_from_score_equals_the_direct_excess(column_a):
+    """The pipeline's shortcut (excess from the already computed score) equals :func:`significance.excess`."""
+    ic = sc.IntegerColumn.from_rationals(column_a)
+    lint = sc.scaled_constant(sp.log(2), 4000)
+    for form in (STRONG_A, WEAK_A):
+        s = sc.form_score(ic, form, lint, 4000, with_delta=False)
+        fast = sg.excess_from_score(ic, form, s.digits, s.den_abs, float(sp.log(2)))
+        assert fast == pytest.approx(sg.excess(ic, form, lint, 4000), abs=1e-6)

@@ -45,8 +45,30 @@ def chance_excess(digits: float, n: int, height: int, log10_xnorm: float) -> flo
 
 
 def _log10_norm(column: IntegerColumn) -> float:
-    """:return: log10(‖a‖₂ / max|a|)."""
-    return 0.5 * log10_int(sum(x * x for x in column.a)) - log10_int(column.amax)
+    """:return: log10(‖a‖₂ / max|a|) (cached on the column)."""
+    return column.log10_norm_ratio
+
+
+def excess_from_score(column: IntegerColumn, form: Form, approx_digits: float, den_abs: int, constant_value: float,
+                      ) -> float:
+    """
+    The excess of :func:`excess`, from a form's already computed approximant digits (no second big product).
+
+    D = D_r − log10(|q·a| / max|a|) is the lattice-scale count; the evidence is min(D, D_r) (see :func:`excess`).
+    :param column: The column as integers.
+    :param form: (p, q).
+    :param approx_digits: D_r, correct digits of p·v/q·v.
+    :param den_abs: |q·a|.
+    :param constant_value: L as a float (only its magnitude enters, through ‖x‖₂).
+    :return: E.
+    """
+    if den_abs == 0:
+        return -math.inf
+    shift = log10_int(den_abs) - log10_int(column.amax)
+    digits = min(approx_digits - shift, approx_digits)
+    coeffs = [int(c) for c in list(form[0]) + list(form[1])]
+    log_xnorm = _log10_norm(column) + 0.5 * math.log10(1 + constant_value * constant_value)
+    return chance_excess(digits, len(coeffs), max(abs(c) for c in coeffs), log_xnorm)
 
 
 def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> float:
