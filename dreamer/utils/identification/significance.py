@@ -63,6 +63,13 @@ def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> floa
     e = abs(column.dot(p) * 10 ** precision - lint * column.dot(q))
     # D = −log10|c·x| with c·x = (p·a − L·q·a)/amax  →  |c·x|·10^P·amax ≈ e.
     digits = float(precision) if e == 0 else precision + log10_int(column.amax) - log10_int(e)
+    # The approximant's own digits D_r = D + log10(|q·a|/amax) are lower when q·v is small: a "0/0" form (p, q both
+    # along the column's dependences) can make |c·x| tiny while p·v/q·v approximates nothing.  Evidence for an
+    # identification is what the approximant holds, so the smaller of the two counts.
+    den = abs(column.dot(q))
+    if den == 0:
+        return -math.inf
+    digits = min(digits, digits + log10_int(den) - log10_int(column.amax))
     L = lint / 10 ** precision
     log_xnorm = _log10_norm(column) + 0.5 * math.log10(1 + L * L)
     return chance_excess(digits, len(coeffs), max(abs(c) for c in coeffs), log_xnorm)

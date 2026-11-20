@@ -34,8 +34,10 @@ class IdentificationConfig(Configurable):
                   "the form was not fitted to (held-out check; deeper delta is less noisy)."},
     )
     LADDER_WEIGHTS: Tuple[int, ...] = field(
-        default=(100, 300, 1000),
-        metadata={"description": "LLL weights (decimal exponents) tried until a first accepted form."},
+        default=(30, 100, 300, 1000),
+        metadata={"description": "LLL weights (decimal exponents) tried until a first accepted form. The lowest "
+                  "rung (30) finds slow forms (e.g. ≈ 54 digits at depth 1000) so they are reported as "
+                  "'low precision identification', not 'no form'; acceptance is still the significance rule."},
     )
     WINDOW_MARGIN: int = field(
         default=30,

@@ -94,8 +94,11 @@ def lint_from_mpf(mpf: tuple, precision: int) -> int:
     round(x·10^P) of a binary float (sign, mantissa, exponent, bits), in integer arithmetic.
     :param mpf: ``value._mpf_`` of a sympy Float / mpmath mpf.
     :param precision: P.
+    :raises ValueError: When P < 0.
     :return: The rounded integer (exact rounding of the binary value).
     """
+    if int(precision) < 0:
+        raise ValueError(f"precision must be non-negative, got {precision}")
     sign, man, exp, _ = mpf
     num = int(man) * 10 ** int(precision)
     lint = num << exp if exp >= 0 else (num + (1 << (-exp - 1))) >> (-exp)

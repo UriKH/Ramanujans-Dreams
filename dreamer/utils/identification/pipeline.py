@@ -6,9 +6,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
 1. **Refuse rational targets** — a rational L admits fake forms that pass every check.
 2. **Walk once** to the fit depth N (first rung of the depth ladder, default 1000) with the columns at 0.9N, 0.95N,
    N−1 and N from the same walk (the source decides how to walk; RT walks several depths in one pass).
-3. **Convergence first** (cheap, before any LLL): the column's direction must agree at those depths within RD's
-   ``LIMIT_DIFF_ERROR_BOUND`` and must not be frozen.  N−1 next to N catches an exact period of any length (a
-   rotating column, e.g. a ±iμ top eigenvalue pair).
+3. **Frozen walks first** (before any LLL): a column whose direction is identical at every checked depth.  The
+   convergence check itself (RD's rule, ``LIMIT_DIFF_ERROR_BOUND``) is applied to each candidate form's ratio at
+   0.9N, 0.95N, N−1, N — not to the column, whose direction may converge polynomially or rotate while the form's
+   ratio converges.  N−1 next to N catches an exact period of any length.
 4. **Column dependences** D (LLL on v alone, < 1 ms): kept when significant and growing with depth.  Used by the
    rank safeguard and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the passing one with the most digits, then window steps
@@ -17,8 +18,9 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Forms are ranked by digits.
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
-   source continues the walk).  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted
-   → unidentified with reason "low precision identification" and no p, q or δ.
+   source continues the walk) — unless even a linear extension of its digit growth cannot reach them within the
+   ladder.  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted → unidentified with
+   reason "low precision identification" and no p, q or δ.  A held-out failure also continues to the next rung.
 7. **Choice, held-out check and δ.**  Candidates are ranked (``ranking``, default by excess E: digits beyond a chance
    relation of the same coefficient size).  Along a column dependence the lattice holds a family of same-rate forms
    (the genuine one plus multiples along the dependence, larger coefficients) whose larger members are tuned to the
@@ -62,7 +64,7 @@ class IdentifySettings:
     required_digits: int = 1000
     depth_ladder: Tuple[int, ...] = (1000, 2000, 4000)
     delta_depth_factor: float = 1.25
-    ladder_weights: Tuple[int, ...] = (100, 300, 1000)
+    ladder_weights: Tuple[int, ...] = (30, 100, 300, 1000)
     dependence_weights: Tuple[int, ...] = (100, 300)
     #: Window steps search at weight = best digits + margin.  Search efficiency only — acceptance is decided by the
     #: significance rule, so this is not an acceptance threshold.
@@ -144,25 +146,42 @@ def _direction(column: Sequence[sp.Rational], ref: int) -> List[sp.Rational]:
     return [sp.Rational(c) / column[ref] for c in column]
 
 
-def _convergence(cols: Dict[int, List[sp.Rational]], depth: int, bound: sp.Rational) -> Optional[Reason]:
+def _frozen(cols: Dict[int, List[sp.Rational]]) -> bool:
     """
-    :return: None when the column converges; ``FROZEN_WALK`` / ``NOT_CONVERGING`` otherwise.
+    A frozen walk: the column's direction is exactly the same at every checked depth (e.g. a pFq start keeping a
+    parameter on a non-positive integer) — it approaches nothing, so it is stopped before any LLL.
+    :return: True when frozen.
     """
-    deep = cols[depth]
+    deep = cols[max(cols)]
     ref = max(range(len(deep)), key=lambda i: abs(deep[i]))
-    if deep[ref] == 0:
-        return Reason.NOT_CONVERGING
-    dirs = []
+    if deep[ref] == 0 or any(cols[d][ref] == 0 for d in cols):
+        return False
+    dirs = [_direction(cols[d], ref) for d in sorted(cols)]
+    return all(u == dirs[0] for u in dirs[1:])
+
+
+def form_converges(cols: Dict[int, List[sp.Rational]], form: Form, bound: sp.Rational) -> bool:
+    """
+    RD's convergence check on the form's ratio p·v/q·v (exact rationals) at the checked depths (0.9N, 0.95N, N−1, N):
+    consecutive values differ by less than ``bound`` and are not all equal.  It is judged on the form, not on the
+    column: a column's direction can converge only polynomially or rotate while the form's ratio converges (12
+    stored trajectories with good forms were rejected by a column check).  N−1 next to N catches an exact period of
+    any length.
+    :param cols: depth → column.
+    :param form: (p, q).
+    :param bound: ``LIMIT_DIFF_ERROR_BOUND``.
+    :return: Whether the form's ratio converges.
+    """
+    p, q = form
+    vals = []
     for d in sorted(cols):
-        if cols[d][ref] == 0:
-            return Reason.NOT_CONVERGING
-        dirs.append(_direction(cols[d], ref))
-    if all(u == dirs[0] for u in dirs[1:]):
-        return Reason.FROZEN_WALK
-    for u, w in zip(dirs, dirs[1:]):
-        if max(abs(a - b) for a, b in zip(u, w)) >= bound:
-            return Reason.NOT_CONVERGING
-    return None
+        den = sum(int(b) * sp.Rational(c) for b, c in zip(q, cols[d]))
+        if den == 0:
+            return False
+        vals.append(sp.Rational(sum(int(a) * sp.Rational(c) for a, c in zip(p, cols[d])), den))
+    if all(v == vals[0] for v in vals[1:]):
+        return False
+    return all(abs(a - b) < bound for a, b in zip(vals, vals[1:]))
 
 
 def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
@@ -234,11 +253,31 @@ class _Search:
 
     def window(self, best: _Candidate, steps: Optional[int] = None) -> _Candidate:
         for _ in range(steps if steps is not None else self.settings.max_window_steps):
-            good = [c for c in self.lll(int(best.digits) + self.settings.window_margin) if c.digits > best.digits]
+            good = [c for c in self.lll(max(int(best.digits), 0) + self.settings.window_margin)
+                    if c.digits > best.digits]
             if not good:
                 break
             best = max(good, key=lambda c: c.digits)
         return best
+
+
+def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: IdentifySettings) -> bool:
+    """
+    Whether the chosen form can still reach ``required_digits`` within the depth ladder: its digits grow at most
+    linearly with depth (each step multiplies the error by a bounded factor; sub-exponential convergence grows
+    slower), so the slope between the shallowest checked depth and N, extended to the deepest rung, is an upper
+    estimate.  Saves the deeper walks of slow trajectories (e.g. Gompertz-class, ≈ 54 digits at 1000).
+    :return: False when even that estimate stays below the required digits.
+    """
+    shallow = depths[0]
+    s_low = score(IntegerColumn.from_rationals(cols[shallow]), winner.form, search.constant,
+                  2 * max(int(winner.digits), 1) + 100)
+    if s_low is None:
+        return True
+    n = max(depths)
+    slope = (winner.digits - s_low.digits) / (n - shallow)
+    reach = winner.digits + max(slope, 0.0) * (max(settings.depth_ladder) - n)
+    return reach >= settings.required_digits
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -258,15 +297,14 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
     if constant.is_rational:
         return Identification(Reason.RATIONAL_TARGET)
     start = [(tuple(int(x) for x in p), tuple(int(x) for x in q)) for p, q in cached_forms]
-    lattices, best_seen = 0, None
+    lattices, best_seen, last_failure = 0, None, None
     for depth in settings.depth_ladder:
         depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
         cols = source(depths)
         if any(cols.get(d) is None for d in depths):
             return Identification(Reason.WALK_FAILED, lattices=lattices)
-        stop = _convergence(cols, depth, settings.limit_diff_bound)
-        if stop is not None:
-            return Identification(stop, lattices=lattices)
+        if _frozen(cols):
+            return Identification(Reason.FROZEN_WALK, lattices=lattices)
 
         ic = IntegerColumn.from_rationals(cols[depth])
         deps = _dependences(ic, IntegerColumn.from_rationals(cols[depths[0]]), settings)
@@ -301,10 +339,19 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                 settings.required_digits else []
         if not ready:
             start = [winner.form]                 # next rung: continue from this form (P4)
+            if not _can_reach(winner, search, cols, depths, settings):
+                return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                      dependences=deps, vanishing_entries=vanishing)
             continue
 
-        # Held-out check: every candidate in rank order is scored on the deeper column it was not fitted to; it
-        # must gain digits there and hold significantly for one fixed vector (no look-elsewhere).  δ is read there.
+        # Convergence of the form's ratio, then the held-out check: every candidate in rank order is scored on the
+        # deeper column it was not fitted to; it must gain digits there and hold significantly for one fixed vector
+        # (no look-elsewhere).  δ is read there.
+        converging = [c for c in ready if form_converges({d: cols[d] for d in depths}, c.form,
+                                                         settings.limit_diff_bound)]
+        if not converging:
+            return Identification(Reason.NOT_CONVERGING, lattices=lattices, dependences=deps,
+                                  vanishing_entries=vanishing, best_digits=best_seen)
         d_depth = round(settings.delta_depth_factor * depth)
         held = source([d_depth]).get(d_depth)
         if held is None:
@@ -312,7 +359,7 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         ic_held = IntegerColumn.from_rationals(held)
         fixed_bar = math.log10(settings.lattices / settings.alpha)
         passed = []
-        for c in ready:
+        for c in converging:
             s = score(ic_held, c.form, constant, int(2 * c.digits * settings.delta_depth_factor) + 100)
             if s is None or not s.digits > c.digits:
                 continue
@@ -322,8 +369,11 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                 if not held_ranking:
                     break                         # rank order decided on the fit column: first that passes
         if not passed:
-            return Identification(Reason.HELD_OUT_FAILED, lattices=lattices, dependences=deps,
-                                  vanishing_entries=vanishing, best_digits=best_seen)
+            # Forms tuned to N fail here; the genuine form may reach the required digits deeper (validation:
+            # big-shard rows 147, 256) — continue the ladder instead of stopping.
+            last_failure = Reason.HELD_OUT_FAILED
+            start = [winner.form]
+            continue
         if settings.ranking == "held_out_digits":
             s, best = max(passed, key=lambda t: t[0].digits)
         elif settings.ranking == "delta":
@@ -334,4 +384,6 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                               digits_fit=best.digits, digits_delta=s.digits, excess=best.excess,
                               best_digits=best.digits, from_cache=best.form in [c.form for c in cached],
                               lattices=lattices, dependences=deps, vanishing_entries=vanishing)
+    if last_failure is not None:
+        return Identification(last_failure, lattices=lattices, best_digits=best_seen)
     return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen)

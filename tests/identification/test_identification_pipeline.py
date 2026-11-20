@@ -76,11 +76,18 @@ class TestEarlyStops:
         assert r.reason == pl.Reason.RATIONAL_TARGET and r.form is None
 
     def test_non_converging_column(self):
-        """A column that rotates (period 2: depths of both parities disagree) is stopped before any LLL."""
+        """A column that rotates (period 2) is never identified: convergence is judged on each candidate's ratio."""
         def source(depths):
             return {d: [sp.Integer(1), sp.Integer(1 if d % 2 else -1), sp.Rational(1, 3)] for d in depths}
         r = pl.identify(source, sp.log(2), pl.IdentifySettings())
-        assert r.reason == pl.Reason.NOT_CONVERGING and r.lattices == 0
+        assert r.form is None and r.reason in (pl.Reason.NOT_CONVERGING, pl.Reason.NO_FORM)
+
+    def test_form_ratio_with_period_two_does_not_converge(self):
+        """N−1 next to N catches an exact period: the ratio of an oscillating column alternates."""
+        cols = {d: [sp.Integer(1), sp.Rational(1 if d % 2 else -1, 7)] for d in (900, 950, 999, 1000)}
+        assert not pl.form_converges(cols, ((0, 1), (1, 0)), sp.Rational(1, 10 ** 10))
+        steady = {d: [sp.Integer(1), sp.Rational(1, 7) + sp.Rational(1, 10 ** (20 + d))] for d in cols}
+        assert pl.form_converges(steady, ((0, 1), (1, 0)), sp.Rational(1, 10 ** 10))
 
     def test_frozen_column(self):
         def source(depths):
