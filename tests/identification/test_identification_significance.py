@@ -70,3 +70,21 @@ class TestRegression:
             e = sg.excess(ic, f, lint, 1100)
             assert e == e and abs(e) < 1e6
             assert not sg.is_significant(ic, f, lint, 1100, 1, 1e-6)
+
+
+class TestCapFactor:
+    """K evaluated at the candidate's own height undercounts when one lattice is searched at many weights
+    (``significance_assumptions/``: 40 weights → 1.9–3.0× nominal).  The cap factor 1 + ln(K(H_cap)/K(1)) restores the
+    guarantee for any search pattern at a cost of ≤ ~1 digit (user-approved 2026-11-20)."""
+
+    def test_cap_costs_at_most_about_one_digit(self):
+        plain = sg.required_excess(6, 10 ** 3, lattices=10 ** 8, alpha=1e-6)
+        capped = sg.required_excess(6, 10 ** 3, lattices=10 ** 8, alpha=1e-6, height_cap=10 ** 700)
+        assert 0 < capped - plain <= 1.1
+
+    def test_dependence_excess_of_the_column(self, column_a):
+        """The column alone: (17, −10, 1) is a significant dependence of case A (≈ 532 digits)."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        e = sg.dependence_excess(ic, (17, -10, 1))
+        assert e > sg.required_excess(3, 17, lattices=10 ** 8, alpha=1e-6, height_cap=10 ** 1000)
+        assert sg.dependence_excess(ic, (1, 1, 1)) < 0
