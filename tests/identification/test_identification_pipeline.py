@@ -139,3 +139,21 @@ class TestChecks:
         p = (2, 3, 11)      # 2·d1 + 3·d2
         q = (1, -1, -7)     # d1 − d2
         assert not pl.is_rational_limit_form((p, q), D)
+
+
+class TestTunedForms:
+    """Run-spec row #24 as a walk-type-1 ray (3F2(4), start (1,1,½,1,1), direction (1,1,0,0,0), L(2,χ₋₃) as its 3F2
+    series): the column has a dependence 2 + 3·c1 → 0, so coefficients along it are free and the window search reaches
+    a form tuned to the fit depth (97-digit coefficients, 1243 digits at 1000 but 860 at 900 and 1194 at 1250; it passes
+    significance).  The choice among candidates must be made on the held-out depth the coefficients never saw."""
+
+    L2CHI = sp.Rational(4, 3) / sp.sqrt(3) * sp.hyper((sp.Rational(1, 2),) * 3, (sp.Rational(3, 2),) * 2,
+                                                       sp.Rational(1, 4))
+
+    def test_tuned_form_is_not_chosen_and_the_trajectory_still_identifies(self):
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((1, 1, sp.Rational(1, 2), 1, 1), (1, 1, 0, 0, 0), cmf=rt_pFq(3, 2, 4))
+        r = pl.identify(src, self.L2CHI, pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.digits_delta > r.digits_fit >= 1000             # gains on the held-out column
+        assert max(abs(int(c)) for c in r.form[0] + r.form[1]) < 10 ** 50
