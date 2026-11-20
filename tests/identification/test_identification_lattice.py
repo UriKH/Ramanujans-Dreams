@@ -1,0 +1,83 @@
+"""Unit + numerics: LLL relation lattice (``dreamer.utils.identification.lattice``).
+
+The lattice is built from integers only (the column truncated to the bits the weight needs, the constant as Lint),
+so its cost does not grow with the column's size.  It must find the same relations as the full-precision lattice of
+``form_search.lll_relations`` and support several constants with one common q (``JointConstant``).
+"""
+import mpmath as mp
+import pytest
+import sympy as sp
+
+from dreamer.utils import form_search as fs
+from dreamer.utils.identification import lattice as lt
+from dreamer.utils.identification import scoring as sc
+
+
+def _digits(ic, f, P=4000):
+    return sc.form_score(ic, f, sc.scaled_constant(sp.log(2), P), P)
+
+
+def _canon(form):
+    """A form up to sign: (p, q) and (−p, −q) are the same relation."""
+    p, q = tuple(int(x) for x in form[0]), tuple(int(x) for x in form[1])
+    flat = p + q
+    first = next(x for x in flat if x)
+    return (p, q) if first > 0 else (tuple(-x for x in p), tuple(-x for x in q))
+
+
+class TestSingleConstant:
+    def test_finds_the_strong_form_at_weight_1000(self, column_a):
+        """Case A: at weight 1000 (above the weak form's 535 digits) the shortest relation is the strong form."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        forms = lt.relations(ic, [sc.scaled_constant(sp.log(2), 1100)], 1100, weight=1000)
+        best = max((_digits(ic, f).digits for f in forms if _digits(ic, f)), default=0)
+        assert best == pytest.approx(1814, abs=3)
+
+    def test_finds_a_form_at_weight_100(self, column_a):
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        forms = lt.relations(ic, [sc.scaled_constant(sp.log(2), 200)], 200, weight=100)
+        assert max(_digits(ic, f).digits for f in forms if _digits(ic, f)) > 500
+
+    @pytest.mark.parametrize("weight", [100, 300, 1000])
+    def test_same_significant_relations_as_full_precision(self, column_a, weight):
+        """Truncating the input to the weight's bits must not change the relations that hold beyond the weight."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        ours = {_canon(f) for f in lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
+                                                  weight=weight) if _digits(ic, f).digits > weight}
+        with mp.workdps(4500):
+            ref = fs.lll_relations(column_a, mp.log(2), weight, coef_bound=10 ** 400)
+        ref = {_canon(f) for f in ref if _digits(ic, f) and _digits(ic, f).digits > weight}
+        assert ours == ref and ours
+
+    def test_no_degenerate_forms(self, column_a):
+        """Every returned form has q·v ≠ 0 and p not parallel to q."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        for f in lt.relations(ic, [sc.scaled_constant(sp.log(2), 400)], 400, weight=300):
+            p, q = f
+            assert sum(x * y for x, y in zip(q, ic.a)) != 0
+            assert sp.Matrix([list(p), list(q)]).rank() == 2
+
+
+class TestJointConstants:
+    def test_recovers_a_common_denominator_relation(self):
+        """Column v (k = 4) built so that p1·v = log2·(q·v) and p2·v = π·(q·v): the joint lattice returns (p1, p2; q)."""
+        q, p1, p2 = (1, 2, -1, 3), (2, -1, 0, 1), (0, 3, 1, -2)
+        with mp.workdps(1600):
+            L1, L2 = mp.log(2), mp.pi
+            v1, v2 = mp.mpf(1), mp.sqrt(3)
+            # Solve the two constraints for v3, v4 (linear in v).
+            rows = [[p1[i] - L1 * q[i] for i in range(4)], [p2[i] - L2 * q[i] for i in range(4)]]
+            A = mp.matrix([[rows[0][2], rows[0][3]], [rows[1][2], rows[1][3]]])
+            b = mp.matrix([-(rows[0][0] * v1 + rows[0][1] * v2), -(rows[1][0] * v1 + rows[1][1] * v2)])
+            v34 = mp.lu_solve(A, b)
+            v = [v1, v2, v34[0], v34[1]]
+            col = [sp.Rational(int(mp.nint(x * mp.mpf(10) ** 1500)), 10 ** 1500) for x in v]
+        ic = sc.IntegerColumn.from_rationals(col)
+        consts = [sc.scaled_constant(sp.log(2), 400), sc.scaled_constant(sp.pi, 400)]
+        found = lt.joint_relations(ic, consts, 400, weight=300)
+        canon = set()
+        for qq, ps in found:
+            vec = tuple(qq) + tuple(ps[0]) + tuple(ps[1])
+            s = next(x for x in vec if x)
+            canon.add(tuple(x if s > 0 else -x for x in vec))
+        assert q + p1 + p2 in canon

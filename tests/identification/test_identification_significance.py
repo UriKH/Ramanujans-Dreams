@@ -1,0 +1,59 @@
+"""Numerics: significance of an LLL relation against chance (``dreamer.utils.identification.significance``).
+
+A relation c of height H among n numbers holds by chance to about (n−1)·log10 H digits; the excess E over the exact
+chance level makes 10^−E the expected number of chance relations as good.  Accept iff K·M·10^−E < α (K: look-elsewhere
+over heights, M: lattices searched).  Derivation and verification:
+``context/investigations/identify_lll/significance/significance.ipynb``.
+"""
+import random
+
+import mpmath as mp
+import pytest
+import sympy as sp
+
+from dreamer.utils.identification import lattice as lt
+from dreamer.utils.identification import scoring as sc
+from dreamer.utils.identification import significance as sg
+from identification_cases import STRONG_A, WEAK_A
+
+
+class TestLookElsewhere:
+    def test_k_value(self):
+        """K = n(ψ(H+3/2) − ψ(3/2)): 166 for n = 6, H = 10^12 (notebook)."""
+        assert sg.look_elsewhere(6, 10 ** 12) == pytest.approx(166, abs=1)
+
+    def test_threshold_for_alpha(self):
+        """E* = log10(K·M/α): 8.2 per trajectory, 14.2 per run of 10^6 lattices (α = 1e−6, n = 6, H = 10^12)."""
+        assert sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6) == pytest.approx(8.2, abs=0.05)
+        assert sg.required_excess(6, 10 ** 12, lattices=10 ** 6, alpha=1e-6) == pytest.approx(14.2, abs=0.05)
+
+
+class TestExcess:
+    def test_genuine_forms_are_significant(self, column_a):
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        lint = sc.scaled_constant(sp.log(2), 4000)
+        strong = sg.excess(ic, STRONG_A, lint, 4000)
+        weak = sg.excess(ic, WEAK_A, lint, 4000)
+        assert strong == pytest.approx(1794, abs=5)               # notebook: E = 1794 on A
+        assert weak == pytest.approx(527, abs=10)                 # notebook: E ≈ 527 on A
+
+    def test_chance_relations_are_not(self):
+        """LLL on random numbers (no true relation): every relation's excess stays below the per-trajectory bar."""
+        rng = random.Random(0)
+        bar = sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6)
+        worst = -1e9
+        for _ in range(30):
+            col = [sp.Integer(1)] + [sp.Rational(rng.getrandbits(1200), 2 ** 1200) for _ in range(2)]
+            ic = sc.IntegerColumn.from_rationals(col)
+            lint = sc.scaled_constant(sp.log(2), 400)
+            for f in lt.relations(ic, [lint], 400, weight=60):
+                worst = max(worst, sg.excess(ic, f, lint, 400))
+        assert worst < bar
+
+    def test_wrong_constant_is_not(self, column_a):
+        """Target log 3 on a log 2 trajectory: nothing LLL returns is significant."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        lint = sc.scaled_constant(sp.log(3), 2000)
+        bar = sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6)
+        es = [sg.excess(ic, f, lint, 2000) for w in (100, 300) for f in lt.relations(ic, [lint], 2000, weight=w)]
+        assert es and max(es) < bar
