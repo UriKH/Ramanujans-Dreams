@@ -256,3 +256,30 @@ def test_release_walks(shard):
     assert h.delta() == delta                     # cached value kept
     h.clear_cache()
     assert h.delta() == delta                     # recomputed from a fresh walk
+
+
+# ---------------------------------------------------------------------------
+# Walk type 1: the inverse transpose is taken in FLINT (exact), not in sympy
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", [(2, 1, 3), (1, 2, 4), (1, 1, 2)])
+@pytest.mark.parametrize("depth", [7, 400])
+def test_walk_type_1_inverse_transpose_is_exact(shard, direction, depth):
+    """W^{-T} from the FLINT checkpoint equals sympy's ``inv().T`` of the same product (exact rationals); sympy's
+    inverse cost more than the walk itself on 4F3 (validation: 790 ms vs 328 ms per trajectory)."""
+    h = _handler(shard, direction, depth=depth, walk_type=1)
+    fast = h._walked_matrix(depth)
+    ref = h._raw_walks([depth])[depth].inv().T
+    assert fast is not None and fast == ref
+
+
+def test_walk_type_1_inverse_does_not_call_sympy(shard, monkeypatch):
+    """The FLINT path is used whenever a numeric checkpoint exists."""
+    from ramanujantools import Matrix
+
+    def forbidden(self, *a, **k):
+        raise AssertionError("sympy inverse must not be used for a numeric walk")
+
+    monkeypatch.setattr(Matrix, "inv", forbidden)
+    h = _handler(shard, (2, 1, 3), depth=50, walk_type=1)
+    assert h._walked_matrix(50) is not None
