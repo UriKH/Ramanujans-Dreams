@@ -94,3 +94,10 @@ class TestJointConstants:
             s = next(x for x in vec if x)
             canon.add(tuple(x if s > 0 else -x for x in vec))
         assert q + p1 + p2 in canon
+
+
+class TestColumnDependences:
+    def test_finds_the_near_dependence_of_case_a(self, column_a):
+        """17 − 10·c1 + c2 → 0 (532 digits at depth 1000) is the origin of case A's weak forms."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        assert (17, -10, 1) in lt.column_relations(ic, 100)

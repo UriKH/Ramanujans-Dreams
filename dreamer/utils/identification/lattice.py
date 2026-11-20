@@ -133,3 +133,33 @@ def relations(column: IntegerColumn, lints: Sequence[int], precision: int, weigh
     if len(lints) != 1:
         raise ValueError("relations() takes exactly one constant; use joint_relations() for several")
     return [(ps[0], q) for q, ps in joint_relations(column, lints, precision, weight)]
+
+
+def column_relations(column: IntegerColumn, weight: int) -> List[Tuple[int, ...]]:
+    """
+    Dependences d·v ≈ 0 of the column alone, from one LLL reduction of the rows e_i | round(10^w·x_i), x = a/max|a|
+    (k × (k+1), well under a millisecond).  Candidates only: the caller keeps the significant ones that also grow
+    with depth (:func:`dreamer.utils.identification.significance.dependence_excess`).
+    :param column: The column as integers.
+    :param weight: w.
+    :return: Primitive integer vectors (sign: first non-zero entry positive).
+    """
+    from fpylll import IntegerMatrix, LLL
+    k = column.k
+    X, _ = _lattice_entries(column, [], weight + 1, weight)
+    B = IntegerMatrix(k, k + 1)
+    for i in range(k):
+        B[i, i] = 1
+        B[i, k] = X[i]
+    LLL.reduction(B)
+    out = []
+    for r in range(k):
+        d = [int(B[r, c]) for c in range(k)]
+        if not any(d):
+            continue
+        g = math.gcd(*d)
+        d = [c // g for c in d]
+        if next(c for c in d if c) < 0:
+            d = [-c for c in d]
+        out.append(tuple(d))
+    return out
