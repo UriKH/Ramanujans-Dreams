@@ -171,3 +171,44 @@ class TestTunedForms:
     def test_unknown_ranking_raises(self, src_a):
         with pytest.raises(ValueError):
             pl.identify(src_a, sp.log(2), pl.IdentifySettings(ranking="bogus"))
+
+
+class TestValidationFindings:
+    """Regressions from the validation on the stored trajectories
+    (``context/investigations/identify_lll/pipeline_validation/README.md``), 3F2(½)/log 2, walk type 1."""
+
+    SHARD6 = (1, -3, 1, -1, 3)
+    SHARD7 = (-3, 1, -3, -1, 3)
+    GENUINE7 = ((135, 188, -121), (198, 276, -174))
+
+    @pytest.mark.timeout(120)
+    def test_meaningless_cached_form_does_not_crash(self):
+        """Row 27's form is 0/0 on row 26 (p, q both in the column's dependence span): it holds −41 digits but the
+        lattice-scale excess was large, so the window step ran LLL at a negative weight (OverflowError / hang)."""
+        src = source_for(self.SHARD6, (1, -7, 0, -4, 6))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), cached_forms=[((9, -1, -4), (15, -6, -3))])
+        assert r.reason in set(pl.Reason)
+
+    def test_held_out_failure_does_not_stop_the_ladder(self):
+        """Big-shard row 147: the genuine form holds 807 digits at 1000; the trajectory must still identify (deeper)
+        with the genuine form instead of stopping on tuned forms that fail the held-out check."""
+        r = pl.identify(source_for(self.SHARD7, (-2, 1, 0, 0, 3)), sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED and _canon(r.form) == _canon(self.GENUINE7)
+
+    @pytest.mark.parametrize("start, direction", [
+        ((-3, 1, -3, -1, 3), (-3, 3, -2, -2, 3)),       # big-shard row 86 (form 1134 digits at 1000)
+        ((1, -3, 1, -1, 3), (1, -7, 3, -4, 6)),         # 3F2 row 28 (2468 digits)
+    ])
+    def test_convergence_is_judged_on_the_form(self, start, direction):
+        """The column's direction can converge polynomially or rotate while the form's ratio converges: such
+        trajectories must not be rejected before identification."""
+        r = pl.identify(source_for(start, direction), sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+
+    def test_slow_trajectory_is_low_precision_not_no_form(self):
+        """Gompertz G^{0,2}_{2,1}(1), start (1,1,0), direction (1,1,0): its form holds ≈ 54 digits at 1000 (below the
+        old lowest LLL weight 100) — the reason must say "low precision", so the user knows a form exists."""
+        from ramanujantools.cmf.meijer_g import MeijerG
+        src = source_for((1, 1, 0), (1, 1, 0), cmf=MeijerG(0, 2, 2, 1, 1))
+        r = pl.identify(src, -sp.E * sp.Ei(-1), pl.IdentifySettings())
+        assert r.reason == pl.Reason.LOW_PRECISION and r.best_digits is not None and r.best_digits > 40
