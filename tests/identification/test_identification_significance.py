@@ -7,7 +7,6 @@ over heights, M: lattices searched).  Derivation and verification:
 """
 import random
 
-import mpmath as mp
 import pytest
 import sympy as sp
 
@@ -57,3 +56,17 @@ class TestExcess:
         bar = sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6)
         es = [sg.excess(ic, f, lint, 2000) for w in (100, 300) for f in lt.relations(ic, [lint], 2000, weight=w)]
         assert es and max(es) < bar
+
+
+class TestRegression:
+    def test_huge_height_is_finite(self, column_a):
+        """Regression: a basis vector with ~200-digit coefficients overflowed H·(H+1) to a float → E = inf."""
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        lint = sc.scaled_constant(sp.log(2), 1100)
+        forms = [f for f in lt.relations(ic, [lint], 1100, weight=1000)
+                 if max(abs(x) for x in f[0] + f[1]) > 10 ** 100]
+        assert forms
+        for f in forms:
+            e = sg.excess(ic, f, lint, 1100)
+            assert e == e and abs(e) < 1e6
+            assert not sg.is_significant(ic, f, lint, 1100, 1, 1e-6)

@@ -11,6 +11,7 @@ import sympy as sp
 from dreamer.utils import form_search as fs
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification import scoring as sc
+from dreamer.utils.identification import significance as sg
 
 
 def _digits(ic, f, P=4000):
@@ -40,13 +41,25 @@ class TestSingleConstant:
 
     @pytest.mark.parametrize("weight", [100, 300, 1000])
     def test_same_significant_relations_as_full_precision(self, column_a, weight):
-        """Truncating the input to the weight's bits must not change the relations that hold beyond the weight."""
+        """Truncating the input to the weight's bits must not change the *significant* relations.
+
+        The other reduced-basis vectors (coefficients of hundreds of digits) only complete the basis; they change
+        with any rounding of the input and are never accepted (their excess is far below the significance bar).
+        The reference also returns dependence rows (p, q both multiples of the column dependence, p ∥ q), which
+        ``relations`` filters as degenerate; they are excluded here too.
+        """
         ic = sc.IntegerColumn.from_rationals(column_a)
-        ours = {_canon(f) for f in lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
-                                                  weight=weight) if _digits(ic, f).digits > weight}
+        lint = sc.scaled_constant(sp.log(2), 4000)
+
+        def significant(forms):
+            return {_canon(f) for f in forms
+                    if sc.form_score(ic, f, lint, 4000) and sp.Matrix([list(f[0]), list(f[1])]).rank() == 2
+                    and sg.is_significant(ic, f, lint, 4000, 1, 1e-6)}
+
+        ours = significant(lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
+                                        weight=weight))
         with mp.workdps(4500):
-            ref = fs.lll_relations(column_a, mp.log(2), weight, coef_bound=10 ** 400)
-        ref = {_canon(f) for f in ref if _digits(ic, f) and _digits(ic, f).digits > weight}
+            ref = significant(fs.lll_relations(column_a, mp.log(2), weight, coef_bound=10 ** 400))
         assert ours == ref and ours
 
     def test_no_degenerate_forms(self, column_a):
@@ -60,7 +73,7 @@ class TestSingleConstant:
 
 class TestJointConstants:
     def test_recovers_a_common_denominator_relation(self):
-        """Column v (k = 4) built so that p1·v = log2·(q·v) and p2·v = π·(q·v): the joint lattice returns (p1, p2; q)."""
+        """Column v (k = 4) with p1·v = log2·(q·v) and p2·v = π·(q·v): the joint lattice returns (q; p1, p2)."""
         q, p1, p2 = (1, 2, -1, 3), (2, -1, 0, 1), (0, 3, 1, -2)
         with mp.workdps(1600):
             L1, L2 = mp.log(2), mp.pi

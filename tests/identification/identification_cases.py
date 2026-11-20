@@ -29,9 +29,10 @@ def walk_column(start, direction, depth, cmf=None, walk_type=1):
     """
     cmf = cmf or rt_pFq(3, 2, sp.Rational(1, 2))
     syms = list(cmf.matrices.keys())
-    pos = lambda t: Position(dict(zip(syms, map(sp.Rational, t))))
+
+    def pos(t):
+        return Position(dict(zip(syms, map(sp.Rational, t))))
+
     h = TrajectoryAttributesHandler.from_cmf(cmf, pos(direction), pos(start), constant=sp.log(2), walk_type=walk_type)
     col, _ = h._effective_walk_values(depth)
     return [sp.Rational(c) for c in col]
-
-
