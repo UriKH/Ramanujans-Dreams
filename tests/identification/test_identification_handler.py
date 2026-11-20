@@ -1,0 +1,94 @@
+"""Integration: the trajectory handler identifies with the LLL pipeline (``search.IDENTIFY_ENGINE = "lll"``, default).
+
+LIReC stays available behind the flag (``"lirec"``) for comparison until the user decides to remove it.  Stored rows
+carry the identification reason, the δ depth and the code version (commit, dirty flag, ramanujantools version) so a
+result can be reproduced exactly.
+"""
+import pytest
+import sympy as sp
+from ramanujantools import Position
+from ramanujantools.cmf import pFq as rt_pFq
+
+from dreamer.configs import config
+from dreamer.utils.storage.frequency_list import FrequencyList
+from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
+from identification_cases import DIR_A, START_A, STRONG_A, WEAK_A
+
+
+class _Shard:
+    def __init__(self, forms=()):
+        self.cache = FrequencyList(max_size=100)
+        for f in forms:
+            self.cache.append(f)
+
+
+def _handler(constant=sp.log(2), searchable=None):
+    cmf = rt_pFq(3, 2, sp.Rational(1, 2))
+    syms = list(cmf.matrices.keys())
+
+    def pos(t):
+        return Position(dict(zip(syms, map(sp.Rational, t))))
+
+    return TrajectoryAttributesHandler.from_cmf(cmf, pos(DIR_A), pos(START_A), constant=constant, walk_type=1,
+                                                searchable=searchable)
+
+
+def _canon(form):
+    p, q = (tuple(int(x) for x in f) for f in form)
+    s = 1 if next(x for x in p + q if x) > 0 else -1
+    return tuple(s * x for x in p), tuple(s * x for x in q)
+
+
+def test_default_engine_is_lll():
+    assert config.search.IDENTIFY_ENGINE == "lll"
+
+
+class TestLLLEngine:
+    def test_strong_form_and_delta_at_1250(self):
+        h = _handler()
+        assert h.identified()
+        assert _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
+        assert h.delta() == pytest.approx(-0.2255, abs=1e-3)
+        assert h.identification_reason() == "identified"
+        assert h.delta_depth() == 1250
+
+    def test_wrong_constant(self):
+        h = _handler(constant=sp.log(3))
+        assert not h.identified() and h.delta() == float("-inf")
+        assert h.p_vector() is None and h.identification_reason() == "no form"
+
+    def test_shard_cache_is_a_start_not_a_shortcut(self):
+        """P4: a cached weak form is upgraded to the strong form, and the strong form is added to the cache."""
+        shard = _Shard([tuple(map(tuple, WEAK_A))])
+        h = _handler(searchable=shard)
+        assert _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
+        assert any(_canon(f) == _canon(STRONG_A) for f in shard.cache)
+
+
+def test_lirec_engine_behind_the_flag(monkeypatch):
+    """The old path (LIReC@1000 → the weak form, δ ≈ −0.77 at depth 1000) is still selectable."""
+    monkeypatch.setattr(config.search, "IDENTIFY_ENGINE", "lirec")
+    h = _handler()
+    assert h.identified() and h.delta() == pytest.approx(-0.7717, abs=1e-3)
+
+
+class TestStoredRow:
+    def test_row_carries_reason_delta_depth_and_code_version(self):
+        h = _handler()
+        (dto,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
+                                       start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
+        assert dto.identify_reason == "identified" and dto.delta_depth == 1250
+        assert dto.identify_digits > 1000
+        assert "ramanujantools" in dto.code_version
+        assert {"commit", "dirty"} <= set(dto.code_version) or dto.code_version.get("commit") is None
+        line = dto.to_json_line()
+        assert '"identify_reason"' in line and '"code_version"' in line
+
+    def test_tier1_fingerprint_version_bumped(self):
+        """Stored δ changes with the LLL engine → old rows must be recomputed (Tier-1 v5)."""
+        from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META, TIER1
+        meta = ATTRIBUTE_META[TIER1]
+        assert meta.version >= 5
+        for knob in ("search.IDENTIFY_ENGINE", "search.IDENTIFY_REQUIRED_DIGITS", "search.IDENTIFY_DEPTH_LADDER",
+                     "search.IDENTIFY_DELTA_DEPTH_FACTOR", "search.IDENTIFY_ALPHA", "search.IDENTIFY_MAX_LATTICES"):
+            assert knob in meta.config
