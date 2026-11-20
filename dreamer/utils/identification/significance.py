@@ -9,27 +9,49 @@ relations at least as good is 10^−E with the **excess**
 
     E = D − n·log10(2H+1) + log10( ζ(n) · √(2π·H(H+1)/3) · ‖x‖₂ )      ≈ D − (n−1)·log10 H.
 
-Dirichlet's pigeonhole / Minkowski's linear-forms theorem guarantee chance relations reach E ≈ 0; Khintchine–Groshev
-says generic x do not do much better.  Summing over all heights up to H gives the look-elsewhere factor
-K = n·(ψ(H + 3/2) − ψ(3/2)) ≈ n·ln(2H) (LLL at several weights on the same lattice adds no new chances).
-**Accept iff K·M·10^−E < α**, M = lattices searched (one per trajectory and constant), α = accepted probability of a
-false identification.  Verified numerically in ``context/investigations/identify_lll/significance/`` (brute-force count
-within 0.04 digits; LLL on random x: slope n−1, best chance E median ≈ 2, max 6.5).
+The same count applies to a dependence d of the column alone (x = v / max|v|, n = k).
 
-Not caught by this test (genuine, not chance): forms carried by a near-dependence of the column (weak forms; the
-window search climbs past them), rational-limit forms from a column dependence (rank safeguard), q·v = 0 / p ∥ q
-(structural checks).
+Dirichlet's pigeonhole / Minkowski's linear-forms theorem guarantee chance relations reach E ≈ 0; Khintchine–Groshev
+says generic x do not do much better.  Summing over heights up to H gives the look-elsewhere factor
+K(H) = n·(ψ(H + 3/2) − ψ(3/2)) ≈ n·ln(2H).  Because H is the candidate's own height (chosen after looking) and one
+lattice may be searched at many weights, K(H) alone undercounts (measured: 40 weights → 1.9–3.0× the nominal rate);
+the cap factor 1 + ln(K(H_cap)/K(1)), H_cap = 10^P, restores the bound for any search pattern at a cost of ≤ ~1 digit
+(``context/investigations/identify_lll/significance_assumptions/``).
+
+**Accept iff K(H)·cap·M·10^−E < α**, with M a fixed, conservative bound on the lattices searched in α's scope (a run)
+and α the accepted probability of one false identification.  Significance alone is NOT sufficient on real columns
+(column dependences, 0/0 forms, vanishing entries, exact relations of finite columns pass it): it is applied together
+with the structural checks, the rank safeguard and the held-out check (:mod:`.pipeline`).
 """
 import math
+from typing import Optional, Sequence
 
 import mpmath as mp
 
 from dreamer.utils.identification.scoring import Form, IntegerColumn, log10_int
 
 
+def chance_excess(digits: float, n: int, height: int, log10_xnorm: float) -> float:
+    """
+    Excess E of a relation holding ``digits`` digits, from the counting argument above.
+    :param digits: D = −log10|c·x|.
+    :param n: Number of coefficients.
+    :param height: H = max|c_i| (any size; integer logs, no float overflow).
+    :param log10_xnorm: log10 ‖x‖₂ of the scaled vector x.
+    :return: E.
+    """
+    log_spread = 0.5 * (math.log10(2 * math.pi / 3) + log10_int(height) + log10_int(height + 1))
+    return digits - n * log10_int(2 * height + 1) + math.log10(float(mp.zeta(n))) + log_spread + log10_xnorm
+
+
+def _log10_norm(column: IntegerColumn) -> float:
+    """:return: log10(‖a‖₂ / max|a|)."""
+    return 0.5 * log10_int(sum(x * x for x in column.a)) - log10_int(column.amax)
+
+
 def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> float:
     """
-    Digits a form holds beyond a chance relation of the same height (E above).
+    Digits a form holds beyond a chance relation of the same height.
     :param column: The column as integers.
     :param form: (p, q).
     :param lint: round(L·10^P).
@@ -38,55 +60,65 @@ def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> floa
     """
     p, q = form
     coeffs = [int(c) for c in list(p) + list(q)]
-    n = len(coeffs)
-    H = max(abs(c) for c in coeffs)
     e = abs(column.dot(p) * 10 ** precision - lint * column.dot(q))
-    amax = column.amax
     # D = −log10|c·x| with c·x = (p·a − L·q·a)/amax  →  |c·x|·10^P·amax ≈ e.
-    D = float(precision) if e == 0 else precision + log10_int(amax) - log10_int(e)
+    digits = float(precision) if e == 0 else precision + log10_int(column.amax) - log10_int(e)
     L = lint / 10 ** precision
-    norm_a = 0.5 * log10_int(sum(x * x for x in column.a))
-    log_xnorm = norm_a - log10_int(amax) + 0.5 * math.log10(1 + L * L)
-    zeta_n = float(mp.zeta(n))
-    # Integer logs: H can have hundreds of digits (H·(H+1) overflows a float).
-    log_spread = 0.5 * (math.log10(2 * math.pi / 3) + log10_int(H) + log10_int(H + 1))
-    return D - log10_int(2 * H + 1) * n + math.log10(zeta_n) + log_spread + log_xnorm
+    log_xnorm = _log10_norm(column) + 0.5 * math.log10(1 + L * L)
+    return chance_excess(digits, len(coeffs), max(abs(c) for c in coeffs), log_xnorm)
+
+
+def dependence_excess(column: IntegerColumn, d: Sequence[int]) -> float:
+    """
+    Excess of a dependence d·v ≈ 0 of the column alone (exact integers; inf when d·v = 0 exactly).
+    :param column: The column as integers.
+    :param d: Integer coefficients.
+    :return: E.
+    """
+    r = abs(column.dot(d))
+    if r == 0:
+        return math.inf
+    digits = log10_int(column.amax) - log10_int(r)
+    return chance_excess(digits, len(d), max(abs(int(c)) for c in d), _log10_norm(column))
 
 
 def look_elsewhere(n: int, height: int) -> float:
     """
     K = n·(ψ(H + 3/2) − ψ(3/2)): expected chance relations with excess ≥ e over all heights ≤ H is ≤ K·10^−e.
     :param n: Number of coefficients (2k for one constant).
-    :param height: H, the largest height considered (the candidate's own height).
+    :param height: H.
     :return: K.
     """
     return float(n * (mp.digamma(mp.mpf(height) + 1.5) - mp.digamma(1.5)))
 
 
-def required_excess(n: int, height: int, lattices: int, alpha: float) -> float:
+def required_excess(n: int, height: int, lattices: int, alpha: float, height_cap: Optional[int] = None) -> float:
     """
-    The excess a relation needs: log10(K·M/α).
+    The excess a relation needs: log10(K(H)·cap·M/α).
     :param n: Number of coefficients.
     :param height: Candidate height H.
-    :param lattices: M, lattices searched in the scope α refers to (e.g. an upper bound on a run's trajectories).
+    :param lattices: M, a bound on the lattices searched in α's scope.
     :param alpha: Accepted probability of one false identification in that scope.
+    :param height_cap: H_cap for the cap factor 1 + ln(K(H_cap)/K(1)) (None: no cap factor).
     :return: E*.
     """
-    return math.log10(look_elsewhere(n, height) * lattices / alpha)
+    cap = 1.0 if height_cap is None else 1 + math.log(look_elsewhere(n, height_cap) / look_elsewhere(n, 1))
+    return math.log10(look_elsewhere(n, height) * cap * lattices / alpha)
 
 
 def is_significant(column: IntegerColumn, form: Form, lint: int, precision: int, lattices: int,
-                   alpha: float) -> bool:
+                   alpha: float, height_cap: Optional[int] = None) -> bool:
     """
-    The acceptance rule K·M·10^−E < α.
+    The acceptance rule K(H)·cap·M·10^−E < α.
     :param column: The column as integers.
     :param form: (p, q).
     :param lint: round(L·10^P).
     :param precision: P.
     :param lattices: M.
     :param alpha: α.
+    :param height_cap: H_cap of the cap factor (None: none).
     :return: Whether the form is significant.
     """
     p, q = form
     H = max(abs(int(c)) for c in list(p) + list(q))
-    return excess(column, form, lint, precision) > required_excess(len(p) + len(q), H, lattices, alpha)
+    return excess(column, form, lint, precision) > required_excess(len(p) + len(q), H, lattices, alpha, height_cap)
