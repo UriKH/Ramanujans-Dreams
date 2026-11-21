@@ -3322,55 +3322,6 @@ class TestGcdSlopeDeltaConsistency:
         assert abs(float(slope) - direct) < 0.05 * abs(direct)
 
 
-class TestIdentifyDepthOptimization:
-    """``IDENTIFY_DEPTH``: the (depth-independent) p/q relation is identified once
-    at a cheap fixed depth and reused for the deeper computation.  Must be
-    **result-preserving** — same p/q and δ as identifying at the full walk depth —
-    with a fallback to the full depth when the cheap identification fails."""
-
-    def _handler(self, walk_depth):
-        cmf = rt_pFq(2, 1, -1)  # approximates log(2)
-        syms = list(cmf.matrices.keys())
-        start = Position({s: sp.Rational(v) for s, v in zip(syms, (-1, 2, 1))})
-        direction = Position({s: sp.Rational(v) for s, v in zip(syms, (-4, 8, 5))})
-        return TrajectoryAttributesHandler.from_cmf(
-            cmf, direction, start, sp.log(2), walk_depth=walk_depth, walk_type=1,
-        )
-
-    def test_shallow_identify_matches_full_depth(self, monkeypatch):
-        from dreamer.configs import config
-        D = 300
-        # Baseline: identify at the full walk depth (IDENTIFY_DEPTH above D).
-        monkeypatch.setattr(config.search, "IDENTIFY_DEPTH", 100000)
-        h_full = self._handler(D)
-        pq_full = (h_full.p_vector(), h_full.q_vector())
-        d_full = h_full.delta(D)
-        assert pq_full[0] is not None and d_full > -1
-
-        # Optimised: identify at a shallow depth, reuse for δ at D.
-        monkeypatch.setattr(config.search, "IDENTIFY_DEPTH", 100)
-        h_cheap = self._handler(D)
-        pq_cheap = (h_cheap.p_vector(), h_cheap.q_vector())
-        d_cheap = h_cheap.delta(D)
-
-        assert pq_cheap == pq_full            # identical integer relation
-        assert abs(d_cheap - d_full) < 1e-9   # identical δ
-
-    def test_fallback_when_shallow_identification_fails(self, monkeypatch):
-        from dreamer.configs import config
-        D = 300
-        monkeypatch.setattr(config.search, "IDENTIFY_DEPTH", 100000)
-        h_full = self._handler(D)
-        pq_full = (h_full.p_vector(), h_full.q_vector())
-
-        # A tiny identify depth may fail to identify there; the fallback to the
-        # full walk depth must still recover the same p/q (result-preserving).
-        monkeypatch.setattr(config.search, "IDENTIFY_DEPTH", 3)
-        h = self._handler(D)
-        assert h.delta(D) > -1
-        assert (h.p_vector(), h.q_vector()) == pq_full
-
-
 class TestKamideltaEigenvalueSelection:
     """kamidelta (``delta_prediction``) selects the dominant/subdominant eigenvalue
     pair that governs convergence, and its prediction tracks the measured δ.

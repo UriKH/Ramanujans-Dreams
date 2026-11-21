@@ -9,8 +9,6 @@ from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 import sympy as sp
 from sympy.abc import n
 
-from LIReC.db.access import db
-from dreamer.utils.constants import lirec_pslq_bound  # noqa: F401  (bounds LIReC's PSLQ)
 from ramanujantools import LinearRecurrence, Matrix, Limit, linear_recurrence
 from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
@@ -171,10 +169,7 @@ def tier1_config_fingerprint(walk_depth: int) -> str:
       it can turn a ``-inf`` δ finite).  Added 2026-10-10; flagged by the
       dependency test.
 
-    Deliberately **excluded**: ``IDENTIFY_DEPTH``.  It only changes *where* the
-    (depth-independent) p/q relation is identified, with a fallback to the full
-    depth on failure, so it never changes the stored Tier-1 values — including it
-    would spuriously invalidate every cached record.
+    Identification knobs live in the ``identification`` section (all Tier-1).
 
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
     :return: A 16-hex-char stable fingerprint string.
@@ -598,7 +593,7 @@ class TrajectoryAttributesHandler:
     # ------------------------------------------------------------------
     #
     # Every walk-based value reads raw products W(d) = M(0)···M(d-1) at a few
-    # depths: identification at min(IDENTIFY_DEPTH, D); the convergence check
+    # depths: identification at the pipeline's fit depth (with 0.9N/0.95N/N−1/N); the convergence check
     # at round(c·D) and round(c·D) - 1 for c in DEPTH_CONVERGENCE_THRESHOLD; δ
     # at D.  Instead of one independent walk per request (2-3 full walks per
     # trajectory before), W(d) is stored per depth and a later depth continues
@@ -611,11 +606,11 @@ class TrajectoryAttributesHandler:
     # trajectory walks exactly the identification depth, as before.
 
     def _tier1_walk_depths(self) -> set:
-        """Depths the Tier-1 computation reads W at (see section comment)."""
+        """Depths the Tier-1 computation reads W at (see section comment): the identification pipeline's first fit
+        depth with its convergence depths (0.9N, 0.95N, N−1, N), and the old Tier-2 convergence-check depths."""
         depth = int(self._depth)
-        id_depth = min(int(search_config.IDENTIFY_DEPTH), depth)
-        # the identification depth's digits probe (low-precision LIReC retry)
-        depths = {depth, id_depth, self._digits_probe_depth(id_depth)}
+        fit = int(identification_config.DEPTH_LADDER[0])
+        depths = {depth, fit, fit - 1, round(0.9 * fit), round(0.95 * fit)}
         for coef in search_config.DEPTH_CONVERGENCE_THRESHOLD:
             d = round(coef * depth)
             depths.update((d, max(d - 1, 0)))
@@ -1318,12 +1313,11 @@ class TrajectoryAttributesHandler:
         if is_joint_value(self._constant):
             return float('-inf')   # a joint target is scored by joint_delta, never by LIReC
         def compute() -> float:
-            if identification_config.ENGINE == "lll" and depth == self._depth and "seeded_identification" \
-                    not in self._utility_cache:
+            if depth == self._depth and "seeded_identification" not in self._utility_cache:
                 # The pipeline checked convergence, digits and the held-out column itself; its δ is at the
                 # held-out depth (deeper, less noisy).
                 try:
-                    r = self._lll_identification()
+                    r = self._identification()
                 except Exception as e:
                     Logger(f'LLL identification failed: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
                     return float('-inf')
@@ -1440,7 +1434,7 @@ class TrajectoryAttributesHandler:
                     deltas.append(float(delta.evalf(10)) if success else delta)
             else:
                 # Single depth: walk the requested depth's column explicitly (the
-                # identification walk may have been at a shallower IDENTIFY_DEPTH).
+                # identification walk may have been at another depth).
                 walk_values, _ = self._effective_walk_values(depth[0])
                 if walk_values is None:
                     return []
@@ -1818,20 +1812,10 @@ class TrajectoryAttributesHandler:
     def _pq_vector(self, depth: Optional[int] = None) -> Tuple[Tuple[list, list], list] | Tuple[None, None]:
         """Numerator and denominator projection vectors (p, q) such that constant = p·walk / q·walk.
 
-        The (p, q) integer relation is **depth-independent**, so it is identified
-        once (via LIReC) at the cheap fixed depth ``search.IDENTIFY_DEPTH`` and then
-        cached and reused for the deeper δ / spectral computations.  LIReC — and the
-        walk that feeds it (whose convergents are huge rationals that must be
-        ``evalf``'d) — get much more expensive at large depth, so this avoids a
-        redundant deep identification walk.  If identification fails at that depth
-        (a slow-converging trajectory whose convergents are not yet accurate enough
-        there), it falls back to the full walk depth, so the result is **identical**
-        to identifying at the full depth — only faster in the common case.
-
-        The ``depth`` argument is retained for API compatibility but no longer
-        selects the identification depth (that is ``min(IDENTIFY_DEPTH, walk_depth)``);
-        callers that need a walk column at a specific depth use
-        :meth:`_effective_walk_values` directly.
+        From the identification pipeline (:meth:`_identification`; the engine — LLL or LIReC — only chooses the
+        candidate generator).  Returns the form and the walk column at the fit depth, or ``(None, None)`` when the
+        trajectory is not identified (see :meth:`identification_reason`).  The ``depth`` argument is kept for API
+        compatibility only.
         """
         def compute():
             if is_joint_value(self.constant()):
@@ -1844,26 +1828,17 @@ class TrajectoryAttributesHandler:
                 # ``constant=None`` handler the analyzer builds before injecting
                 # constants via ``compute_for_constant``).
                 return None, None
-            if identification_config.ENGINE == "lll":
-                r = self._lll_identification()
-                if r.form is None:
-                    return None, None
-                col, _ = self._effective_walk_values(r.fit_depth)
-                return ([sp.Integer(x) for x in r.form[0]], [sp.Integer(x) for x in r.form[1]]), col
-            id_depth = min(int(search_config.IDENTIFY_DEPTH), int(self._depth))
-            vectors, walk_values = self._identify_at(id_depth)
-            if vectors is None and self._depth > id_depth:
-                # Cheap identification failed — retry at the full walk depth so a
-                # slow-converging trajectory still identifies (result-preserving).
-                vectors, walk_values = self._identify_at(self._depth)
-            if search_config.IDENTIFY_FORM_SEARCH:
-                vectors = self._search_form(vectors)
-            return vectors, walk_values
+            r = self._identification()
+            if r.form is None:
+                return None, None
+            col, _ = self._effective_walk_values(r.fit_depth)
+            return ([sp.Integer(x) for x in r.form[0]], [sp.Integer(x) for x in r.form[1]]), col
 
         return self.__get_utility("pq_vector", compute)
 
-    def _lll_identification(self):
-        """The LLL pipeline's identification of this trajectory (``dreamer.utils.identification.pipeline``).
+    def _identification(self):
+        """The identification pipeline's result for this trajectory (``dreamer.utils.identification.pipeline``), with
+        the candidate generator chosen by ``identification.ENGINE`` (LLL or LIReC; everything else is the same).
 
         The column source walks every requested depth in one pass and continues from the deepest stored product
         (walk checkpoints), so the convergence depths come with the fit depth's walk and the held-out depth (δ)
@@ -1884,6 +1859,7 @@ class TrajectoryAttributesHandler:
                 alpha=float(identification_config.ALPHA),
                 lattices=int(identification_config.MAX_LATTICES),
                 ranking=str(identification_config.RANKING),
+                engine=str(identification_config.ENGINE),
                 limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
             )
 
@@ -1922,7 +1898,7 @@ class TrajectoryAttributesHandler:
                 Logger(f'Not identified: {r.reason.value} (best form {r.best_digits} digits). '
                        f'{self._trajectory_repr()}', Logger.Levels.debug).log()
             return r
-        return self.__get_utility("lll_identification", compute)
+        return self.__get_utility("identification", compute)
 
     def _column_source(self, column: int):
         """A pipeline column source over walk-matrix column ``column`` (same walk and checkpoints)."""
@@ -1978,7 +1954,7 @@ class TrajectoryAttributesHandler:
                                                           constant=self.constant(), walk_type=self.walk_type(),
                                                           walk_depth=self._depth, searchable=self._searchable)
                 h2._no_fallback = True
-                r2 = h2._lll_identification()
+                r2 = h2._identification()
             except Exception as exc:  # noqa: BLE001 — a failed shifted walk leaves the original result
                 r2 = None
                 note += f"; shifted start {shifted} failed ({exc})"
@@ -2010,12 +1986,7 @@ class TrajectoryAttributesHandler:
         if self._constant is None or is_joint_value(self._constant):
             return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None,
                     "identify_note": None}
-        if identification_config.ENGINE != "lll":
-            ided = self.identified()
-            return {"identify_reason": "identified" if ided else "not identified",
-                    "delta_depth": int(self._depth) if ided else None,
-                    "identify_digits": None, "identify_excess": None, "identify_note": None}
-        r = self._lll_identification()
+        r = self._identification()
         return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
                 "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess,
                 "identify_note": r.note}
@@ -2027,244 +1998,6 @@ class TrajectoryAttributesHandler:
     def delta_depth(self) -> Optional[int]:
         """:return: The depth δ is computed at (LLL engine: the held-out depth; None when not identified)."""
         return self.identification_info()["delta_depth"]
-
-    def _search_form(self, vectors):
-        """Refine an identified (p, q) to the fastest-converging form of the walk column (``form_search``).
-
-        Starts from ``vectors`` (LIReC's form or a cached one), or from an LLL ladder when nothing identified the
-        trajectory.  The result depends only on the walk column at the walk depth, not on the start form, so it is
-        independent of evaluation order.  Skipped for rational targets (any rational L has degenerate forms) and
-        for columns with fewer than 3 entries (one form only).  The refined form is added to the shard cache.
-
-        :param vectors: ``(p, q)`` from identification, or None.
-        :return: The refined ``(p, q)``, the input when the search does not apply, or None.
-        """
-        import mpmath as mp
-        from dreamer.utils import form_search as fs
-        constant = sp.sympify(self.constant())
-        if constant.is_rational:
-            return vectors
-        cols = []
-        for fraction in (0.5, 0.9, 0.95, 1.0):     # 0.5: the fit depth (LLL); 0.9 … 1: held out (scoring)
-            col, _ = self._effective_walk_values(round(fraction * self._depth))
-            if col is None:
-                return vectors
-            cols.append([sp.Rational(c) for c in col])
-        fit_col, cols = cols[0], cols[1:]
-        if len(cols[-1]) < 3:
-            return vectors
-        settings = fs.FormSearchSettings(
-            margin_digits=search_config.FORM_SEARCH_MARGIN_DIGITS,
-            coef_bound=search_config.FORM_SEARCH_COEF_BOUND,
-            max_steps=search_config.FORM_SEARCH_MAX_STEPS,
-            significance_digits=search_config.FORM_SEARCH_SIGNIFICANCE_DIGITS,
-            equal_rate_top=search_config.FORM_SEARCH_EQUAL_RATE_TOP,
-            limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
-            min_denominator=search_config.MIN_ESTIMATE_DENOMINATOR,
-        )
-        # Precision: start low and double only while the best form's accuracy comes close to it, so the constant
-        # is never evaluated far beyond the digits the forms actually have (capped at fs.working_dps).
-        cap = fs.working_dps(cols[-1])
-        dps = min(cap, fs.START_DPS)
-        start = None
-        if vectors is not None:
-            start = (tuple(sp.Rational(x) for x in vectors[0]), tuple(sp.Rational(x) for x in vectors[1]))
-        original = start
-        while True:
-            with mp.workdps(dps):
-                L = mp.mpf(high_precision(constant, dps)._mpf_)
-                if start is None:
-                    start = fs.ladder_start(fit_col, cols, L, settings, top_digits=dps - 300)
-                    if start is None:
-                        return None
-                result = fs.search(fit_col, cols, L, start, settings)
-                digits = fs.form_digits(cols[-1], result.form, L)
-            if dps >= cap or (digits is not None and digits < dps - fs.PRECISION_HEADROOM):
-                break
-            start, dps = result.form, min(cap, 2 * dps)
-        p, q = list(result.form[0]), list(result.form[1])
-        if self._searchable and result.form != original:
-            self._searchable.cache.append((tuple(p), tuple(q)))
-        return p, q
-
-    def _identify_at(self, depth: int):
-        """Identify the (p, q) integer relation from the walk column at ``depth``.
-
-        :return: ``((p, q), walk_values)`` on success; ``(None, walk_values)`` when
-            the walk succeeded but no verified relation was found (LIReC error /
-            empty / failed the ``IDENTIFY_CHECK_THRESHOLD`` reconstruction check);
-            ``(None, None)`` when the walk itself failed.  ``walk_values`` is the
-            effective walk column at ``depth``.
-        """
-        walk_values, _ = self._effective_walk_values(depth)
-        if walk_values is None:
-            # Walk failed (singular matrix, ZeroDivisionError, …) — no
-            # identification possible.  ``identified()`` reads this as False;
-            # ``p_vector``/``q_vector`` propagate ``None``.
-            return None, None
-        low_res_constant = self.constant().evalf(search_config.CONSTANT_NO_DIGITS_LOW_RES)
-        walk_col = sp.Matrix(walk_values)
-
-        # If searchable is provided, try to find a cached p/q pair that matches the effective walk values.
-        if self._searchable:
-            def matcher(v):
-                v1, v2 = v
-                v1 = sp.Matrix(v1).T
-                v2 = sp.Matrix(v2).T
-                numerator = v1.dot(walk_col)
-                denom = v2.dot(walk_col)
-                err = sp.Abs(sp.Rational(numerator, denom) - low_res_constant)
-                return sp.N(err, 25) < search_config.CACHE_ACCEPTANCE_THRESHOLD
-
-            if matched := self._searchable.cache.find(matcher):
-                # Cache hit: matcher verified this (p, q) reconstructs the
-                # constant.  Returning a non-None result is itself the
-                # signal that identification succeeded (see ``identified``).
-                return matched, walk_values
-
-        # Compute p, q using LIReC (values evaluated at CONSTANT_NO_DIGITS_LOW_RES); a
-        # slow-converging walk with fewer correct digits than that is retried with
-        # part of its own correct digits (see ``_identify_low_precision``).
-        found = self._lirec_relation(walk_values, search_config.CONSTANT_NO_DIGITS_LOW_RES)
-        if found is None:
-            found = self._identify_low_precision(depth, walk_values)
-        if found is None:
-            return None, walk_values
-        p, q, _ = found
-
-        if self._searchable:
-            self._searchable.cache.append((tuple(p), tuple(q)))
-        return (p, q), walk_values
-
-    def _lirec_relation(self, walk_values: list, digits: int):
-        """LIReC on the constant and the walk column, both evaluated to ``digits`` digits.
-
-        LIReC accepts only relations that hold to its input precision, so ``digits``
-        must not exceed the digits the walk column really has.
-
-        :return: ``(p, q, form)`` — ``form`` is the relation as an expression in the
-            column symbols ``1, c1, c2, …`` — when LIReC finds a relation that
-            reconstructs the constant within ``IDENTIFY_CHECK_THRESHOLD``; else ``None``.
-        """
-        try:
-            res = db.identify([self.constant().evalf(digits)] + [v.evalf(digits) for v in walk_values[1:]])
-        except Exception as e:
-            Logger(f'Error while identifying constant. LIReC failed with: "{e}"', Logger.Levels.warning).log()
-            return None
-
-        # LIReC may also return an empty list when it cannot identify the constant
-        if len(res) == 0:
-            return None
-
-        # extract p, q from LIReC result
-        res = res[0]
-        res.include_isolated = 0
-        estimated_expr = sp.nsimplify(str(res).rsplit(' ', 1)[0], rational=True)
-        numerator, denom = sp.fraction(estimated_expr)
-        p_dict = numerator.as_coefficients_dict()
-        q_dict = denom.as_coefficients_dict()
-        syms = sp.symbols(f'c:{self.traj_size()}')[1:]
-        ext_syms = [1] + list(syms)
-        # Keep coefficients as sympy Numbers — they can be Rational
-        # (e.g. ``1/2``) and ``int(Rational)`` raises.  JSON-safety is
-        # handled at the DTO boundary by ``_pq_to_jsonsafe``.
-        p = [p_dict[sym] for sym in ext_syms]
-        q = [q_dict[sym] for sym in ext_syms]
-
-        estimated = estimated_expr.subs({sym: v for sym, v in zip(ext_syms, list(walk_values))})
-        err = abs(sp.N(estimated - self.constant(), 15))   # numeric: no assumption system on huge integers
-        if err > search_config.IDENTIFY_CHECK_THRESHOLD:
-            # LIReC provided a combination that does not reconstruct the constant
-            # to tolerance (spurious relation) — treat as not identified.
-            return None
-        return p, q, estimated_expr
-
-    def _identify_low_precision(self, depth: int, walk_values: list):
-        """Retry LIReC with the digits a slow-converging walk really has.
-
-        A walk with fewer than ``CONSTANT_NO_DIGITS_LOW_RES`` correct digits at
-        ``depth`` (e.g. δ ≈ −0.94 at depth 1000: ~190 digits) satisfies its true
-        relation only to those digits, so LIReC at the full precision finds nothing.
-        LIReC gets ``IDENTIFY_LIREC_DIGITS_FRACTION`` of the walk's correct digits
-        ``s``; the relation is accepted only if it also holds on the digits LIReC
-        never saw (at least ``IDENTIFY_VERIFY_DIGITS_FRACTION · s`` correct digits)
-        and gains digits from the shallower depth to ``depth``.  A spurious relation
-        fitted to the lower precision matches the constant only to about that
-        precision, and does not improve with depth.
-
-        :return: ``(p, q, form)`` as :meth:`_lirec_relation`, or ``None``.
-        """
-        digits = self._walk_correct_digits(depth)
-        if digits is None or not search_config.IDENTIFY_MIN_DIGITS <= digits < search_config.CONSTANT_NO_DIGITS_LOW_RES:
-            return None
-        found = self._lirec_relation(walk_values, int(digits * search_config.IDENTIFY_LIREC_DIGITS_FRACTION))
-        if found is None:
-            return None
-
-        form = found[2]
-        shallow_values, _ = self._effective_walk_values(self._digits_probe_depth(depth))
-        verified = self._form_correct_digits(form, walk_values)
-        earlier = self._form_correct_digits(form, shallow_values) if shallow_values is not None else None
-        if (verified < search_config.IDENTIFY_VERIFY_DIGITS_FRACTION * digits
-                or earlier is None or not verified > earlier):
-            Logger(
-                f'Low-precision LIReC relation rejected: {verified:.1f} correct digits at depth {depth} '
-                f'({earlier} at the shallower depth), walk has ~{digits}. {self._trajectory_repr()}',
-                Logger.Levels.debug,
-            ).log()
-            return None
-        Logger(
-            f'Identified at reduced LIReC precision ({int(digits * search_config.IDENTIFY_LIREC_DIGITS_FRACTION)} '
-            f'of ~{digits} correct digits at depth {depth}). {self._trajectory_repr()}',
-            Logger.Levels.debug,
-        ).log()
-        return found
-
-    @staticmethod
-    def _digits_probe_depth(depth: int) -> int:
-        """The shallower depth the walk's correct digits are estimated against.
-
-        The shallowest convergence-check depth, so for the full walk depth it is a
-        stored checkpoint (see ``_tier1_walk_depths``).
-        """
-        return round(min(search_config.DEPTH_CONVERGENCE_THRESHOLD) * depth)
-
-    def _walk_correct_digits(self, depth: int) -> Optional[int]:
-        """Estimated correct digits of the normalised walk column at ``depth``.
-
-        The column converges to a limit vector; its agreement with the column at
-        :meth:`_digits_probe_depth` bounds the error at ``depth`` from above (the
-        shallower column is the less accurate one), so the estimate is conservative.
-
-        :return: the worst entry's relative agreement in digits, or ``None`` when it
-            cannot be measured (failed / degenerate walk, or an unchanged column).
-        """
-        shallow = self._digits_probe_depth(depth)
-        if not 0 < shallow < depth:
-            return None
-        deep_values, _ = self._effective_walk_values(depth)
-        shallow_values, _ = self._effective_walk_values(shallow)
-        if deep_values is None or shallow_values is None:
-            return None
-        worst = max(
-            (abs(sp.Rational((a - b) / b)) for a, b in zip(shallow_values[1:], deep_values[1:]) if b != 0),
-            default=sp.Integer(0),
-        )
-        if worst == 0:
-            return None
-        # Numerically, from the exact integers: sympy's exact floor(log(...)) factorises them.
-        worst = sp.Rational(worst)
-        return math.floor(math.log10(worst.q) - math.log10(worst.p))
-
-    def _form_correct_digits(self, form: sp.Expr, walk_values: list) -> float:
-        """Correct digits of the constant reconstructed by ``form`` on ``walk_values``."""
-        precision = search_config.CONSTANT_NO_DIGITS_LOW_RES + 50
-        syms = [1] + list(sp.symbols(f'c:{self.traj_size()}')[1:])
-        estimated = form.subs({sym: v for sym, v in zip(syms, walk_values)})
-        if not estimated.is_finite:
-            return float('-inf')   # zero denominator on this column
-        err = sp.Abs(sp.Float(estimated, precision) - self.constant().evalf(precision))
-        return float('inf') if err == 0 else float(-sp.log(err, 10))
 
     def p_vector(self, depth: Optional[int] = None) -> list:
         """Projection vector p such that p·walk gives the numerator sequence."""
@@ -2350,7 +2083,7 @@ class TrajectoryAttributesHandler:
         into the next.
         """
         self._utility_cache.pop("pq_vector", None)
-        self._utility_cache.pop("lll_identification", None)
+        self._utility_cache.pop("identification", None)
         self._utility_cache.pop("seeded_identification", None)
         # The high-precision value (and its escalated resolution) belongs to the
         # previous constant — δ for the next one must not compare against it.

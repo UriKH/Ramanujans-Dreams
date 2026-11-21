@@ -82,10 +82,12 @@ class TestLLLEngine:
 
 
 def test_lirec_engine_behind_the_flag(monkeypatch):
-    """The old path (LIReC@1000 → the weak form, δ ≈ −0.77 at depth 1000) is still selectable."""
+    """LIReC as the engine, through the same pipeline: it proposes only the weak form (535 digits at 1000), so the
+    depth ladder takes it to 2000 (1064 digits) and δ is read at 2500 — LLL finds the strong form at 1000."""
     monkeypatch.setattr(config.identification, "ENGINE", "lirec")
     h = _handler()
-    assert h.identified() and h.delta() == pytest.approx(-0.7717, abs=1e-3)
+    assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(WEAK_A)
+    assert h.delta_depth() == 2500 and h.delta() == pytest.approx(-0.773, abs=2e-3)
 
 
 class TestStoredRow:

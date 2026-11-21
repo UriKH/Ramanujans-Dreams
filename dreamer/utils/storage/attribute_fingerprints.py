@@ -66,10 +66,7 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    "search.IDENTIFY_DEPTH": (
-        "identification first runs at a cheaper depth and falls back to the full "
-        "walk depth; verified result-preserving (same p/q and δ), roadmap 2026-07-04"
-    ),
+    # (2026-11-21) ``search.IDENTIFY_DEPTH`` removed: identification depths are the pipeline's DEPTH_LADDER (Tier-1).
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``).
@@ -105,17 +102,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "search.CONSTANT_NO_DIGITS_HIGH_RES",
             "search.CONSTANT_NO_DIGITS_LOW_RES",
             "search.MAX_CONSTANT_RESOLUTION",
-            # Low-precision LIReC retry for slow-converging walks (added 2026-11-01).
-            "search.IDENTIFY_MIN_DIGITS",
-            "search.IDENTIFY_LIREC_DIGITS_FRACTION",
-            "search.IDENTIFY_VERIFY_DIGITS_FRACTION",
-            # Form search (added 2026-11-04): the identified form is the fastest one.
-            "search.IDENTIFY_FORM_SEARCH",
-            "search.FORM_SEARCH_MARGIN_DIGITS",
-            "search.FORM_SEARCH_COEF_BOUND",
-            "search.FORM_SEARCH_MAX_STEPS",
-            "search.FORM_SEARCH_SIGNIFICANCE_DIGITS",
-            "search.FORM_SEARCH_EQUAL_RATE_TOP",
             # LLL-only identification (added 2026-11-20, R2): engine and its knobs.
             "identification.ENGINE",
             "identification.REQUIRED_DIGITS",
@@ -154,7 +140,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # v5 (2026-11-20, R2): identification by the LLL pipeline (default engine): the strongest form, held to
         # ≥ IDENTIFY_REQUIRED_DIGITS at the fit depth, δ at IDENTIFY_DELTA_DEPTH_FACTOR × that depth.  Stored δ /
         # p / q change (LIReC often returned a weaker form) → rows of v4 are outdated and recomputed.
-        version=5,
+        # v6 (2026-11-21, R2): LIReC is a candidate generator of the same pipeline (engines interchangeable); the
+        # old LIReC path (low-precision retry, form search) is removed — LIReC-engine rows change.
+        version=6,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
     "traj_size": AttributeMeta(),

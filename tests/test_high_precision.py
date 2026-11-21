@@ -152,23 +152,16 @@ def _delta_with(monkeypatch, shard, evaluator, high_res_digits, constant=None):
     monkeypatch.setattr(config.search, "CONSTANT_NO_DIGITS_HIGH_RES", high_res_digits)
     h = _handler(shard)
     h._constant = constant if constant is not None else R.log(2).value_sympy
-    return h.delta(), h._constant_resolution
+    # δ at an explicit depth: RD's δ machinery (precision escalation of the constant) for the identified form.
+    return h.delta_sequence([h.walk_depth()])[0], h._constant_resolution
 
 
 _evalf = lambda expr, digits: sp.sympify(expr).evalf(int(digits))
 
 
-@pytest.fixture
-def lirec_engine(monkeypatch):
-    """The δ-escalation / legacy-comparison tests cover the LIReC path (``identification.ENGINE = "lirec"``); the
-    LLL engine's δ precision is tested in ``tests/identification`` and in ``test_lll_delta_equals_true_delta``."""
-    from dreamer.configs import config
-    monkeypatch.setattr(config.identification, "ENGINE", "lirec")
-
-
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("high_res_digits", [10_000, 20])
-def test_delta_identical_to_evalf(lirec_engine, monkeypatch, log2_shard, high_res_digits):
+def test_delta_identical_to_evalf(monkeypatch, log2_shard, high_res_digits):
     """Default precision, and a tiny start precision that forces the
     escalation loop (doubling) — δ and the final precision match evalf's."""
     ref, ref_res = _delta_with(monkeypatch, log2_shard, _evalf, high_res_digits)
@@ -243,15 +236,15 @@ class TestErrorResolution:
 
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("high_res_digits", [10_000, 20])
-def test_delta_equals_true_delta(lirec_engine, monkeypatch, log2_shard, high_res_digits):
-    """δ from the handler equals δ computed from the true error (constant to
+def test_delta_equals_true_delta(monkeypatch, log2_shard, high_res_digits):
+    """δ at an explicit depth (RD's δ machinery) equals δ computed from the true error (constant to
     far more digits than the estimate agrees with)."""
     from dreamer.configs import config
 
     monkeypatch.setattr(config.search, "CONSTANT_NO_DIGITS_HIGH_RES", high_res_digits)
     h = _handler(log2_shard)
     h._constant = R.log(2).value_sympy
-    delta = h.delta()
+    delta = h.delta_sequence([h.walk_depth()])[0]
     (p, q), _ = h._pq_vector()
     col = sp.Matrix(h._effective_walk_values(h.walk_depth())[0])
     estimate = sp.Abs(sp.Rational(sp.Matrix(p).T.dot(col), sp.Matrix(q).T.dot(col)))
@@ -371,9 +364,10 @@ class TestNodeCoverage:
 
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
-def test_legacy_calc_delta_matches_handler(lirec_engine, monkeypatch, log2_shard):
-    """``Searchable.calc_delta`` (DataManager path) and the handler compute the
-    same δ for the same trajectory, walk type and depth."""
+def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
+    """``Searchable.calc_delta`` (deprecated DataManager path) and the handler compute the
+    same δ for the same form, trajectory, walk type and depth (the legacy path finds its
+    form with LIReC; the handler is given that form)."""
     import numpy as np
     from ramanujantools import Position
     from dreamer.configs import config
@@ -391,7 +385,9 @@ def test_legacy_calc_delta_matches_handler(lirec_engine, monkeypatch, log2_shard
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=depth, walk_type=2,
                                     searchable=log2_shard)
     assert legacy is not None and pq is not None
-    assert legacy == pytest.approx(h.delta(), rel=1e-9)
+    form = (list(pq.row(0)), list(pq.row(1)))                                # legacy returns Matrix([p, q])
+    h._utility_cache["pq_vector"] = (form, None)                             # the legacy path's form
+    assert legacy == pytest.approx(h.delta_sequence([depth])[0], rel=1e-9)
 
 
 @pytest.mark.timeout(300)

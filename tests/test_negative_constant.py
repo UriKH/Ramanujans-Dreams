@@ -1,40 +1,41 @@
-"""δ of a negative target constant must equal δ of its absolute value.
+"""δ of a negative target constant must equal δ of its absolute value — for both identification engines.
 
-LIReC identifies a *signed* form: p·v/q·v → C, checked against the signed constant.
-The δ, correct-digits and shard-cache code compared ``|p·v/q·v|`` with the signed
-constant instead, so for C < 0 the error was ≈ 2|C| and δ came out ≈ −1
-(run-spec row #5, L(2,χ₋₃) − ⅔ζ(2) < 0).  The rational p·v/q·v for −C is the one for
-C up to sign — same reduced denominator, same |error| — so every quantity below must
-agree exactly between C and −C.
+Identification finds a *signed* form: p·v/q·v → C, checked against the signed constant.  RD once compared
+``|p·v/q·v|`` with the signed constant, so for C < 0 the error was ≈ 2|C| and δ came out ≈ −1 (run-spec row #5,
+L(2,χ₋₃) − ⅔ζ(2) < 0).  The rational p·v/q·v for −C is the one for C up to sign — same reduced denominator, same
+|error| — so every quantity below must agree exactly between C and −C.
+
+Case: 3F2(½)/log 2, start (1,−1,−1,−2,−2), direction (1,0,−1,−3,−1), walk type 1 (identified by both engines; the
+Gompertz paper seed used before is now "low precision identification" under the 1000-digit rule).
 """
 
 import pytest
 import sympy as sp
 from ramanujantools import Position
-from ramanujantools.cmf.meijer_g import MeijerG
-from dreamer.configs import config
+from ramanujantools.cmf import pFq as rt_pFq
 
+from dreamer.configs import config
 from dreamer.utils.storage.frequency_list import FrequencyList
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
-
-@pytest.fixture(autouse=True)
-def lirec_engine(monkeypatch):
-    """These tests cover the LIReC identification path (kept behind ``identification.ENGINE = "lirec"``)."""
-    monkeypatch.setattr(config.identification, "ENGINE", "lirec")
+ENGINES = ("lll", "lirec")
 
 
-GOMPERTZ = sp.E * sp.expint(1, 1)
+@pytest.fixture(params=ENGINES)
+def engine(request, monkeypatch):
+    monkeypatch.setattr(config.identification, "ENGINE", request.param)
+    return request.param
 
 
-def _gompertz(constant, searchable=None):
-    """Paper seed: G^{0,2}_{2,1}(1), start (1,1,0), direction (1,1,0), dual walk, depth 1000."""
-    cmf = MeijerG(0, 2, 2, 1, 1)
+def _handler(constant, searchable=None):
+    cmf = rt_pFq(3, 2, sp.Rational(1, 2))
     syms = list(cmf.matrices.keys())
-    pos = Position(dict(zip(syms, map(sp.Rational, (1, 1, 0)))))
-    return TrajectoryAttributesHandler.from_cmf(
-        cmf, pos, pos, constant=constant, walk_depth=1000, walk_type=1, searchable=searchable,
-    )
+
+    def pos(t):
+        return Position(dict(zip(syms, map(sp.Rational, t))))
+
+    return TrajectoryAttributesHandler.from_cmf(cmf, pos((1, 0, -1, -3, -1)), pos((1, -1, -1, -2, -2)),
+                                                constant=constant, walk_type=1, searchable=searchable)
 
 
 class _Shard:
@@ -44,28 +45,23 @@ class _Shard:
         self.cache = FrequencyList(max_size=100)
 
 
-@pytest.mark.parametrize("positive", [GOMPERTZ, 1 - GOMPERTZ], ids=["G", "1-G"])
-def test_negated_constant_has_the_same_delta(positive):
-    pos, neg = _gompertz(positive), _gompertz(-positive)
+@pytest.mark.parametrize("positive", [sp.log(2), 1 - sp.log(2)], ids=["L", "1-L"])
+def test_negated_constant_has_the_same_delta(engine, positive):
+    pos, neg = _handler(positive), _handler(-positive)
     assert pos.identified() and neg.identified()
     assert neg.delta() == pos.delta()
-    assert neg.digits_computed() == pos.digits_computed()
+    assert neg.delta_depth() == pos.delta_depth()
     assert neg.delta_sequence([500, 1000]) == pos.delta_sequence([500, 1000])
-    assert abs(pos.delta() + 0.979) < 5e-3   # the paper's δ
 
 
-def test_negated_constant_passes_the_convergence_check():
-    assert _gompertz(-GOMPERTZ)._convergence_sanity_check()[0]
-
-
-def test_shard_cache_does_not_match_the_opposite_sign():
-    """A form converging to −C, cached by the shard for target −C, must not be reused for C."""
+def test_shard_cache_does_not_match_the_opposite_sign(engine):
+    """A form converging to −C, cached by the shard for target −C, must not be reused as a form of C."""
     shard = _Shard()
-    neg = _gompertz(-GOMPERTZ, searchable=shard)
+    neg = _handler(-sp.log(2), searchable=shard)
     assert neg.identified()
-    pos = _gompertz(GOMPERTZ, searchable=shard)
+    pos = _handler(sp.log(2), searchable=shard)
     assert pos.identified()
-    p, q = sp.Matrix(pos.p_vector()).T, sp.Matrix(pos.q_vector()).T
-    walk = sp.Matrix(pos._effective_walk_values(1000)[0])
-    assert sp.Rational(p.dot(walk), q.dot(walk)) > 0
+    col, _ = pos._effective_walk_values(pos.delta_depth())
+    p, q = pos.p_vector(), pos.q_vector()
+    assert sp.Rational(sum(int(a) * c for a, c in zip(p, col)), sum(int(b) * c for b, c in zip(q, col))) > 0
     assert pos.delta() == neg.delta()

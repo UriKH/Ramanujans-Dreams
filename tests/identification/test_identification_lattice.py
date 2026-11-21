@@ -2,16 +2,38 @@
 
 The lattice is built from integers only (the column truncated to the bits the weight needs, the constant as Lint),
 so its cost does not grow with the column's size.  It must find the same relations as the full-precision lattice of
-``form_search.lll_relations`` and support several constants with one common q (``JointConstant``).
+the full-precision lattice (``_reference_relations``) and support several constants with one common q (``JointConstant``).
 """
 import mpmath as mp
 import pytest
 import sympy as sp
 
-from dreamer.utils import form_search as fs
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification import scoring as sc
 from dreamer.utils.identification import significance as sg
+
+
+def _reference_relations(col, L, weight_digits):
+    """Reference: the full-precision relation lattice (rows e_i | round(10^w·x_i), x = [v, L·v]/max|v|), as the
+    earlier form search built it — to check that the truncated integer lattice finds the same relations."""
+    from fpylll import IntegerMatrix, LLL
+    v = [mp.mpf(int(sp.Rational(c).p)) / int(sp.Rational(c).q) for c in col]
+    scale = max(abs(t) for t in v)
+    x = [t / scale for t in v] + [L * t / scale for t in v]
+    n = len(x)
+    B = IntegerMatrix(n, n + 1)
+    W = mp.mpf(10) ** weight_digits
+    for i in range(n):
+        B[i, i] = 1
+        B[i, n] = int(mp.nint(W * x[i]))
+    LLL.reduction(B)
+    half, out = n // 2, []
+    for r in range(n):
+        rel = [int(B[r, j]) for j in range(n)]
+        if not any(rel[half:]):
+            continue
+        out.append((tuple(-c for c in rel[:half]), tuple(rel[half:])))
+    return out
 
 
 def _digits(ic, f, P=4000):
@@ -59,7 +81,7 @@ class TestSingleConstant:
         ours = significant(lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
                                         weight=weight))
         with mp.workdps(4500):
-            ref = significant(fs.lll_relations(column_a, mp.log(2), weight, coef_bound=10 ** 400))
+            ref = significant(_reference_relations(column_a, mp.log(2), weight))
         assert ours == ref and ours
 
     def test_no_degenerate_forms(self, column_a):

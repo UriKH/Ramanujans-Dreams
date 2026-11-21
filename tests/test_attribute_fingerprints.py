@@ -266,8 +266,10 @@ class TestFingerprints:
         assert attribute_fingerprint("delta_prediction", 1000) != attribute_fingerprint("delta_prediction", 800)
 
     def test_exempt_knob_changes_nothing(self, monkeypatch):
+        from dreamer.utils.storage.attribute_fingerprints import EXEMPT_KNOBS
         before = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
-        _bump(monkeypatch, "search.IDENTIFY_DEPTH")
+        for knob in EXEMPT_KNOBS:
+            _bump(monkeypatch, knob)
         assert before == {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
 
     def test_version_bump_invalidates_dependents(self, monkeypatch):
