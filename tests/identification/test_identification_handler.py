@@ -240,7 +240,8 @@ class TestVanishingEntryFallback:
         assert "column" in (info["identify_note"] or "")
         col, _ = h._effective_walk_values(h.delta_depth())       # δ reproducible from the stored column
         p, q = h.p_vector(), h.q_vector()
-        assert sum(int(a) * c for a, c in zip(q, col)) != 0
+        r = sp.Rational(sum(int(a) * c for a, c in zip(p, col)), sum(int(b) * c for b, c in zip(q, col)))
+        assert abs(sp.N(r - sp.log(2), 1200)) < sp.Float(10) ** -1000
 
     def test_shifted_start_is_its_own_row(self, monkeypatch):
         """Every column fails on the original start; the start shifted by one step identifies."""

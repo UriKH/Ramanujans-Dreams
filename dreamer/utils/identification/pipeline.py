@@ -56,6 +56,7 @@ class Reason(str, enum.Enum):
     NO_FORM = "no form"
     LOW_PRECISION = "low precision identification"
     HELD_OUT_FAILED = "held-out check failed"
+    SHIFTED_START = "vanishing column entry: identified from the start shifted one step"
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class Identification:
     lattices: int = 0                            # form-search LLL reductions
     dependences: List[Tuple[int, ...]] = field(default_factory=list)
     vanishing_entries: List[int] = field(default_factory=list)
+    note: Optional[str] = None                   # how the result was reached (other column, shifted start, …)
 
 
 # ---------------------------------------------------------------------------------------------------------------

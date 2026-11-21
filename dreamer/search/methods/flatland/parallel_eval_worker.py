@@ -84,7 +84,8 @@ def _pool_walk(args):
         )
         if not dtos:
             return idx, WalkError("no DTO produced")
-        return idx, (None, constant.value_sympy, dtos[0])
+        from dreamer.utils.storage.trajectory_attributes import preferred_row
+        return idx, (None, constant.value_sympy, preferred_row(dtos))
     except Exception as exc:  # noqa: BLE001 — mirror serial evaluator resilience
         return idx, WalkError(str(exc))
 

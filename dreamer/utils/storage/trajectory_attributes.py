@@ -261,6 +261,21 @@ def attributes_patch(
     return patch
 
 
+def preferred_row(dtos):
+    """
+    The row that represents an evaluated direction in search: the original row unless only a shifted-start row
+    (item 8, :func:`build_trajectory_dtos`) is identified — the shifted start lies on the same ray, so its δ scores
+    the direction.
+    :param dtos: Rows of one (trajectory, constant), original first.
+    :return: The chosen row.
+    """
+    if dtos and not dtos[0].identified:
+        for d in dtos[1:]:
+            if d.identified:
+                return d
+    return dtos[0]
+
+
 @lru_cache(maxsize=1)
 def _code_version_cached() -> tuple:
     from dreamer.utils.run_environment import code_version, package_versions
@@ -394,8 +409,35 @@ def build_trajectory_dtos(
             identify_digits=info.get("identify_digits"),
             identify_excess=info.get("identify_excess"),
             code_version=result_code_version(),
+            identify_note=info.get("identify_note"),
             extra=extra,
         ))
+        shifted = info.get("shifted_handler")
+        if shifted is not None:
+            # Item 8: the start shifted one step identified — its own row (own trajectory id), with the original
+            # start point kept so the row can be traced back.
+            s_start = _position_to_tuple(shifted._start_point)
+            s_info: dict = {}
+            s_delta, s_p, s_q, s_ided, s_extra = shifted.compute_for_constant(
+                c_sympy, sync_attributes=row_attrs, info=s_info)
+            if s_extra:
+                s_extra["fingerprints"] = computed_fingerprints(s_extra, int(shifted.walk_depth()))
+            dtos.append(TrajectoryDTO(
+                trajectory_id=derive_trajectory_id(shard_id, cmf_name, shard_encoding_str, s_start, dir_t),
+                cmf_id=cmf_id, shard_id=shard_id, constant=c_name, start_point=s_start, direction=dir_t,
+                identified=bool(s_ided), delta=float(s_delta),
+                p_vector=tuple(_pq_to_jsonsafe(x) for x in s_p) if s_p else None,
+                q_vector=tuple(_pq_to_jsonsafe(x) for x in s_q) if s_q else None,
+                walk_type=walk_type, walk_depth=int(shifted.walk_depth()),
+                config_fingerprint=tier1_config_fingerprint(shifted.walk_depth()),
+                projection_column=shifted.projection_column(),
+                identify_reason=s_info.get("identify_reason"), delta_depth=s_info.get("delta_depth"),
+                identify_digits=s_info.get("identify_digits"), identify_excess=s_info.get("identify_excess"),
+                code_version=result_code_version(),
+                identify_note=f"start shifted one step from {start_t} (vanishing column entry there)",
+                original_start_point=start_t,
+                extra=s_extra,
+            ))
     return dtos
 
 
@@ -1862,20 +1904,100 @@ class TrajectoryAttributesHandler:
             if self._searchable is not None and getattr(self._searchable, "cache", None) is not None:
                 values = self._searchable.cache.values() if hasattr(self._searchable.cache, "values") else []
                 cached = [f for f in values if isinstance(f, (tuple, list)) and len(f) == 2]
-            r = pl.identify(source, self.constant(), settings, cached_forms=cached, eigen=self._eigen_info())
+            eigen_info = self._eigen_info()
+            r = pl.identify(source, self.constant(), settings, cached_forms=cached, eigen=eigen_info)
+            fallback_note = None
+            if r.form is None and r.vanishing_entries and not getattr(self, "_no_fallback", False):
+                r, fallback_note = self._vanishing_entry_fallback(r, pl, settings, cached, eigen_info)
             if r.reason == pl.Reason.IDENTIFIED and self._searchable is not None:
                 self._searchable.cache.append((tuple(sp.Integer(x) for x in r.form[0]),
                                                tuple(sp.Integer(x) for x in r.form[1])))
-            if r.form is None and r.vanishing_entries:
+            if r.form is None and r.vanishing_entries and r.reason != pl.Reason.SHIFTED_START \
+                    and not getattr(self, "_no_fallback", False):
                 # Item 8 (user): entries are never dropped; alert so the case can be examined (hidden structure?).
                 Logger(f'Not identified with a vanishing column entry (entries {r.vanishing_entries} of column '
-                       f'{self._projection_column} tend to 0; dependences {r.dependences}; reason {r.reason.value}). '
-                       f'{self._trajectory_repr()}', Logger.Levels.warning).log()
+                       f'{self._projection_column} tend to 0; dependences {r.dependences}; reason {r.reason.value}; '
+                       f'{fallback_note}). {self._trajectory_repr()}', Logger.Levels.warning).log()
             elif r.reason not in (pl.Reason.IDENTIFIED, pl.Reason.NO_FORM):
                 Logger(f'Not identified: {r.reason.value} (best form {r.best_digits} digits). '
                        f'{self._trajectory_repr()}', Logger.Levels.debug).log()
             return r
         return self.__get_utility("lll_identification", compute)
+
+    def _column_source(self, column: int):
+        """A pipeline column source over walk-matrix column ``column`` (same walk and checkpoints)."""
+        def source(depths):
+            try:
+                self._raw_walks(depths)
+            except Exception:
+                return {d: None for d in depths}
+            out = {}
+            for d in depths:
+                walked = self._walked_matrix(d)
+                if walked is None or walked[0, column] == 0:
+                    out[d] = None
+                    continue
+                out[d] = [sp.Rational(c) for c in (walked / walked[0, column]).col(column)]
+            return out
+        return source
+
+    def _vanishing_entry_fallback(self, r, pl, settings, cached, eigen_info):
+        """Item 8 (user, 2026-11-21): retry an unidentified trajectory whose column has a vanishing entry — first on
+        the walk's other normalisable columns, then from the start shifted one step along the direction.
+
+        A column that identifies becomes the projection column (p, q, δ stay reproducible from the stored row).  A
+        shifted-start identification belongs to another trajectory: it is kept on ``self._shifted_handlers`` and
+        stored as its own row with the original start (see :func:`build_trajectory_dtos`).
+
+        :return: ``(identification, note)``.
+        """
+        fit = settings.depth_ladder[0]
+        walked = self._walked_matrix(fit)
+        current = self._projection_column
+        tried = []
+        if walked is not None:
+            for j in range(walked.shape[1]):
+                if j == current or walked[0, j] == 0:
+                    continue
+                tried.append(j)
+                rj = pl.identify(self._column_source(j), self.constant(), settings, cached_forms=cached,
+                                 eigen=eigen_info)
+                if rj.form is not None:
+                    self._projection_column = j
+                    for key in [k for k in self._utility_cache if k.startswith("effective_walk_")]:
+                        del self._utility_cache[key]
+                    rj.note = (f"identified on column {j}: column {current} has vanishing entries "
+                               f"{r.vanishing_entries}")
+                    return rj, rj.note
+        note = f"other columns {tried or 'none normalisable'} not identified"
+        if self._cmf is not None and self._start_point is not None and self._trajectory is not None:
+            from ramanujantools import Position
+            shifted = Position({k: self._start_point[k] + self._trajectory[k] for k in self._start_point})
+            try:
+                h2 = TrajectoryAttributesHandler.from_cmf(self._cmf, self._trajectory, shifted,
+                                                          constant=self.constant(), walk_type=self.walk_type(),
+                                                          walk_depth=self._depth, searchable=self._searchable)
+                h2._no_fallback = True
+                r2 = h2._lll_identification()
+            except Exception as exc:  # noqa: BLE001 — a failed shifted walk leaves the original result
+                r2 = None
+                note += f"; shifted start {shifted} failed ({exc})"
+            if r2 is not None and r2.form is not None:
+                if not hasattr(self, "_shifted_handlers"):
+                    self._shifted_handlers = {}
+                self._shifted_handlers[sp.srepr(sp.sympify(self.constant()))] = h2
+                out = pl.Identification(pl.Reason.SHIFTED_START, dependences=r.dependences,
+                                        vanishing_entries=r.vanishing_entries, best_digits=r.best_digits,
+                                        lattices=r.lattices + r2.lattices,
+                                        note=f"{note}; identified from the start shifted one step: {shifted}")
+                return out, out.note
+            note += f"; shifted start {shifted} not identified"
+        return r, note
+
+    def shifted_start_handler(self, constant=None):
+        """:return: The handler of the start shifted one step, when only it identified ``constant`` (else None)."""
+        c = self.constant() if constant is None else constant
+        return getattr(self, "_shifted_handlers", {}).get(sp.srepr(sp.sympify(c)))
 
     def identification_info(self) -> dict:
         """Provenance of the identification: reason, δ depth, the form's digits and excess (LLL engine).
@@ -1886,15 +2008,17 @@ class TrajectoryAttributesHandler:
         if seeded is not None:
             return dict(seeded)
         if self._constant is None or is_joint_value(self._constant):
-            return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None}
+            return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None,
+                    "identify_note": None}
         if identification_config.ENGINE != "lll":
             ided = self.identified()
             return {"identify_reason": "identified" if ided else "not identified",
                     "delta_depth": int(self._depth) if ided else None,
-                    "identify_digits": None, "identify_excess": None}
+                    "identify_digits": None, "identify_excess": None, "identify_note": None}
         r = self._lll_identification()
         return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
-                "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess}
+                "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess,
+                "identify_note": r.note}
 
     def identification_reason(self) -> Optional[str]:
         """:return: Why the trajectory is (not) identified (see :meth:`identification_info`)."""
@@ -2264,7 +2388,8 @@ class TrajectoryAttributesHandler:
         if record.get("projection_column") is not None:
             self._projection_column = int(record["projection_column"])
         self._utility_cache["seeded_identification"] = {
-            k: record.get(k) for k in ("identify_reason", "delta_depth", "identify_digits", "identify_excess")}
+            k: record.get(k) for k in ("identify_reason", "delta_depth", "identify_digits", "identify_excess",
+                                       "identify_note")}
         if is_joint_value(self._constant):
             from dreamer.utils.joint.recognition import JointForms
             raw = record.get("joint_forms")
@@ -2323,6 +2448,7 @@ class TrajectoryAttributesHandler:
             ided = self.identified()
             if info is not None:
                 info.update(self.identification_info())
+                info["shifted_handler"] = self.shifted_start_handler(constant)
             extra: dict = {}
             if sync_attributes:
                 # Local import avoids a module-load cycle with attribute_registry.
