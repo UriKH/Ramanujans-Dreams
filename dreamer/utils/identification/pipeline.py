@@ -75,6 +75,9 @@ class IdentifySettings:
     lattices: int = 10 ** 8
     #: How accepted candidates are compared: "excess" | "digits" (fit depth) | "held_out_digits" | "delta".
     ranking: str = "excess"
+    #: Candidate generator: "lll" (relation lattice at weight 10^w) | "lirec" (LIReC ``identify`` at w digits).  The
+    #: rest of the pipeline is identical for both (interchangeable engines).
+    engine: str = "lll"
     convergence_fractions: Tuple[float, ...] = (0.9, 0.95)
     limit_diff_bound: sp.Rational = sp.Rational(1, 10 ** 10)
 
@@ -108,7 +111,7 @@ class Identification:
     excess: Optional[float] = None
     best_digits: Optional[float] = None          # best form's digits even when not identified (low precision)
     from_cache: bool = False
-    lattices: int = 0                            # form-search LLL reductions
+    lattices: int = 0                            # candidate-generator calls (LLL reductions / LIReC calls)
     dependences: List[Tuple[int, ...]] = field(default_factory=list)
     vanishing_entries: List[int] = field(default_factory=list)
     note: Optional[str] = None                   # how the result was reached (other column, shifted start, …)
@@ -244,6 +247,9 @@ class _Search:
         :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved, so the
             constant is evaluated at ≈ 2× the form's digits, never at the column's full size).
         """
+        p, q = form
+        if self.ic.dot(q) == 0 or lt._parallel(p, q):       # structural checks (any generator)
+            return None
         if is_rational_limit_form(form, self.deps):
             return None
         s = score(self.ic, form, self.constant, hint)
@@ -260,9 +266,18 @@ class _Search:
         return cand
 
     def lll(self, weight: int) -> List[_Candidate]:
+        """
+        One call of the candidate generator at weight w (LLL lattice, or LIReC at w digits), then the checks.
+        :param weight: w.
+        :return: Accepted candidates.
+        """
         self.lattices += 1
-        P = weight + 1
-        forms = lt.relations(self.ic, [worker_cache().lint(self.constant, P)], P, weight)
+        if self.settings.engine == "lirec":
+            from dreamer.utils.identification import lirec
+            forms = lirec.relations(self.ic, self.constant, weight)
+        else:
+            P = weight + 1
+            forms = lt.relations(self.ic, [worker_cache().lint(self.constant, P)], P, weight)
         return [c for c in (self.accept(f, 2 * weight + 100) for f in forms) if c is not None]
 
     def ladder(self, extra_weights: Sequence[int] = ()) -> Optional[_Candidate]:
@@ -322,6 +337,8 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
     :return: The identification (``form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
+    if settings.engine not in ("lll", "lirec"):
+        raise ValueError(f"unknown identification engine {settings.engine!r} (use 'lll' or 'lirec')")
     constant = sp.sympify(constant)
     if constant.is_rational:
         return Identification(Reason.RATIONAL_TARGET)
