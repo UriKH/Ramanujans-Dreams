@@ -864,85 +864,88 @@ class TrajectoryAttributesHandler:
             return self.trajectory_matrix_typed.sorted_eigenvals()
         return self.__get("sorted_eigenvalues", compute)
 
-    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
-        r"""Eigenvalues of a ``pFq`` trajectory matrix via a coboundary transform.
+    def _poincare_polynomial(self, force: bool = False):
+        """Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached.
 
-        For a ``pFq(p, q, z)`` CMF the trajectory matrix :math:`M(n)` admits a
-        *diagonal* coboundary :math:`C(n) = \operatorname{diag}(1, r, r^2, \dots)`
-        with ratio
+        Roots are the Poincaré eigenvalues of ``M`` (walk type 2) or of ``M^{-T}`` (walk type 1, reciprocal roots).
+        Uses the specialised pFq path (degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` the
+        generic exact path for any rational step matrix.
 
-        .. math:: r(n) = \frac{\prod_k y_k(n)}{\prod_k x_k(n)},
-
-        evaluated along the trajectory (``x_k(n) = start_k + n·traj_k``).  The
-        transformed matrix :math:`\tilde M(n) = C(n)^{-1} M(n) C(n+1)` has a
-        finite element-wise limit as :math:`n\to\infty`, whose eigenvalues are
-        the Poincaré eigenvalues of :math:`M`.
-
-        Because :math:`C` is diagonal the transform is pure element-wise
-        scaling — no symbolic inverse or matmul — so
-        :math:`\tilde M_{ij} = \lim_{n\to\infty} M_{ij}\, r(n+1)^j / r(n)^i`.
-        The eigenvalues of the resulting numeric matrix are extracted by rooting
-        its exact characteristic polynomial with ``mpmath`` at high precision
-        (robust to the large condition numbers that defeat float eigensolvers on
-        the small, convergence-governing eigenvalue).
-
-        Returns the eigenvalues as sympy ``Float``/``Add`` expressions sorted by
-        :math:`|\lambda|` descending (matching :meth:`Matrix.sorted_eigenvals`),
-        or ``None`` when the fast path is not applicable (non-``pFq`` CMF, missing
-        trajectory/start, or any failure) so the caller can fall back.
-
-        For ``walk_type == 1`` the handler walks ``M.inv().T`` whose eigenvalues
-        are the reciprocals of :math:`M`'s; they are reciprocated here so the
-        result matches the generic path for both walk types.
+        :param force: Use the generic path for a non-pFq CMF.
+        :return: ``fmpq_poly``, or None when not applicable (non-pFq without ``force``, or only the slow Newton path
+            would apply to a large matrix).
         """
-        cmf = self._cmf
-        if cmf is None or self._trajectory is None or self._start_point is None:
+        key = "poincare_polynomial_forced" if force else "poincare_polynomial"
+
+        def compute():
+            from dreamer.utils.identification import eigen
+            try:
+                if self._cmf is not None and self._start_point is not None and self._trajectory is not None \
+                        and type(self._cmf).__name__ == "pFq":
+                    return eigen.poincare_polynomial(self._cmf, self._start_point, self._trajectory,
+                                                     self.walk_type(), trajectory_matrix=self._traj)
+                if force:
+                    return eigen.poincare_polynomial_from_matrix(self._traj, self.walk_type())
+            except Exception as exc:  # noqa: BLE001 — eigen data is an accelerator, never a requirement
+                Logger(f"Exact Poincaré polynomial failed ({exc!r}). {self._trajectory_repr()}",
+                       Logger.Levels.debug).log()
             return None
-        # Duck-typed pFq detection (avoids a hard import dependency at module load).
-        if type(cmf).__name__ != "pFq" or not (hasattr(cmf, "p") and hasattr(cmf, "q")):
+        return self.__get_utility(key, compute)
+
+    def _eigen_info(self):
+        """Exact eigen data for the identification pipeline, per ``identification.EIGEN`` ('auto' | 'off' | 'force').
+
+        :return: :class:`~dreamer.utils.identification.pipeline.EigenInfo` or None.
+        """
+        mode = str(identification_config.EIGEN)
+        if mode == "off":
+            return None
+        if mode not in ("auto", "force"):
+            raise ValueError(f"identification.EIGEN must be 'auto', 'off' or 'force', got {mode!r}")
+        P = self._poincare_polynomial(force=(mode == "force"))
+        if P is None:
+            return None
+        from dreamer.utils.identification import eigen, pipeline as pl
+        return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+
+    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
+        r"""Poincaré eigenvalues of a ``pFq`` trajectory from the exact Poincaré polynomial (certified FLINT roots).
+
+        Replaces the earlier coboundary limit with ``sympy.limit`` + ``mpmath.polyroots``, which was wrong on
+        directions with a zero component (case A: relative moduli 0.355 / 0.045 instead of 8/27 / 1/64) and failed on
+        repeated or ± roots.  For ``walk_type == 1`` the roots are those of ``M^{-T}`` (reciprocals of ``M``'s), as
+        the generic path.  Returns the eigenvalues as sympy numbers sorted by |λ| descending (with multiplicity), or
+        ``None`` when not applicable, so the caller falls back.
+        """
+        P = self._poincare_polynomial()
+        if P is None:
             return None
         try:
             import mpmath as mp
-
-            x_axes = sp.symbols(f"x:{cmf.p}")
-            y_axes = sp.symbols(f"y:{cmf.q}")
-            traj = self._trajectory
-            start = self._start_point
-
-            def at(sym):
-                return start[sym] + n * traj[sym]
-
-            r = sp.prod([at(y) for y in y_axes]) / sp.prod([at(x) for x in x_axes])
-            r_next = r.subs({n: n + 1})
-
-            # Raw pFq trajectory matrix (before the handler's inv().T transform).
-            tmat = cmf.trajectory_matrix(traj, start)
-            d = tmat.shape[0]
-            lim = sp.zeros(d, d)
-            for i in range(d):
-                for j in range(d):
-                    lim[i, j] = sp.limit(tmat[i, j] * r_next ** j / r ** i, n, sp.oo)
-
-            charpoly = Matrix(lim).charpoly()
-            with mp.workdps(50):
-                coeffs = [mp.mpf(str(sp.N(c, 50))) if sp.im(c) == 0
-                          else mp.mpc(complex(c)) for c in charpoly.all_coeffs()]
-                roots = mp.polyroots(coeffs, maxsteps=200, extraprec=200)
-            if self.walk_type() == 1:
-                # Eigenvalues of M.inv().T are the reciprocals of M's.  Drop
-                # (near-)zero roots instead of mapping them to infinity: an
-                # infinite eigenvalue is not a usable Poincaré eigenvalue and
-                # would poison downstream ratios (log of infinity → the "delta
-                # from infinity" errors).
-                roots = [1 / rt for rt in roots if abs(rt) > 1e-30]
-            eigs = [_mpc_to_sympy(rt) for rt in roots]
+            from flint import ctx, fmpz_poly
+            coeffs = [P[i] for i in range(P.degree() + 1)]
+            den = 1
+            for c in coeffs:
+                den = den * int(c.q) // math.gcd(den, int(c.q))
+            Pz = fmpz_poly([int(c.p) * (den // int(c.q)) for c in coeffs])
+            old = ctx.prec
+            ctx.prec = 200
+            try:
+                roots = Pz.complex_roots()
+            finally:
+                ctx.prec = old
+            eigs = []
+            with mp.workdps(55):
+                for r, mult in roots:
+                    re = mp.mpf(r.real.mid().str(55, radius=False))
+                    im = mp.mpf(r.imag.mid().str(55, radius=False))
+                    if re == 0 and im == 0:
+                        continue                      # zero root: not a usable Poincaré eigenvalue
+                    eigs.extend([_mpc_to_sympy(mp.mpc(re, im))] * int(mult))
             return sorted(eigs, key=lambda e: self._eigenvalue_norm(e), reverse=True)
         except Exception as exc:  # noqa: BLE001 — any failure → generic fallback
-            Logger(
-                f"pFq coboundary eigenvalue path failed ({exc!r}); "
-                f"falling back to symbolic sorted_eigenvals. {self._trajectory_repr()}",
-                Logger.Levels.debug,
-            ).log()
+            Logger(f"Exact pFq eigenvalues failed ({exc!r}); falling back to sorted_eigenvals. "
+                   f"{self._trajectory_repr()}", Logger.Levels.debug).log()
             return None
 
     @staticmethod
@@ -1859,7 +1862,7 @@ class TrajectoryAttributesHandler:
             if self._searchable is not None and getattr(self._searchable, "cache", None) is not None:
                 values = self._searchable.cache.values() if hasattr(self._searchable.cache, "values") else []
                 cached = [f for f in values if isinstance(f, (tuple, list)) and len(f) == 2]
-            r = pl.identify(source, self.constant(), settings, cached_forms=cached)
+            r = pl.identify(source, self.constant(), settings, cached_forms=cached, eigen=self._eigen_info())
             if r.reason == pl.Reason.IDENTIFIED and self._searchable is not None:
                 self._searchable.cache.append((tuple(sp.Integer(x) for x in r.form[0]),
                                                tuple(sp.Integer(x) for x in r.form[1])))

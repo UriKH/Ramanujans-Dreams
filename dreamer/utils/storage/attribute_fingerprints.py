@@ -86,7 +86,9 @@ class AttributeMeta:
     version: int = 1
 
 
-_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,))
+# v2 (2026-11-21, R2 issue 5): pFq Poincaré eigenvalues from the exact polynomial (identification.eigen); the old
+# coboundary limit was wrong on directions with a zero component (case A: moduli 0.355/0.045 instead of 8/27, 1/64).
+_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,), version=2)
 _RECURRENCE = AttributeMeta(config=(WALK_TYPE_KNOB,))
 
 #: Declared dependencies of every built-in attribute (checked against the code).
@@ -125,6 +127,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.ALPHA",
             "identification.MAX_LATTICES",
             "identification.RANKING",
+            "identification.EIGEN",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
             "search.JOINT_RECOGNITION_DEPTH",

@@ -122,8 +122,9 @@ class TestVanishingEntryAlert:
     so the user can decide (there may be a hidden structure)."""
 
     def test_alert_names_the_trajectory_and_entries(self, monkeypatch):
-        """Gompertz G^{0,2}_{2,1}(1) off-plane ray, start (1,1,0), direction (−1,0,−1): an entry of the column tends to 0 (the ray converges
-        to a rational, validation finding) — not identified, and a warning names the trajectory and the entry."""
+        """Gompertz G^{0,2}_{2,1}(1) off-plane ray, start (1,1,0), direction (−1,0,−1): an entry of the column tends
+        to 0 (the ray converges to a rational, validation finding) — not identified, and a warning names the
+        trajectory and the entry."""
         from ramanujantools.cmf.meijer_g import MeijerG
         from dreamer.utils.storage import trajectory_attributes as ta
         records = []
@@ -183,9 +184,10 @@ class TestEigenSwitch:
         calls = self._count(monkeypatch)
         assert config.identification.EIGEN == "auto"
         _handler().identified()
-        assert calls["pfq"] == 1
+        assert calls["pfq"] == 1                      # (the pFq path builds on the generic matrix routine)
+        calls.update(pfq=0, generic=0)
         self._gompertz().identified()
-        assert calls["generic"] == 0
+        assert calls == {"pfq": 0, "generic": 0}       # MeijerG has no specialised function: not computed
 
     def test_off(self, monkeypatch):
         calls = self._count(monkeypatch)

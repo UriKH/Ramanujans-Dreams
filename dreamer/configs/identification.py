@@ -58,6 +58,14 @@ class IdentificationConfig(Configurable):
         metadata={"description": "M, a fixed conservative bound on the LLL lattices of a run "
                   "(≈ 10^7 trajectories × ≤ 10 lattices each). Each factor 10 adds one digit to the bar."},
     )
+    EIGEN: str = field(
+        default="auto",
+        metadata={"description": "Exact Poincaré eigenvalue data (identification.eigen): 'auto' (default) — only for "
+                  "CMFs with a specialised fast function (pFq); 'off' — never; 'force' — for any CMF (generic exact "
+                  "path, may be slow for large matrices). Used for an exact eigenvalue-tie stop (no tolerance), LLL "
+                  "rungs at 0.9 × each digit level above LADDER_WEIGHTS, and an early stop of the window search at "
+                  "the top level."},
+    )
     RANKING: str = field(
         default="excess",
         metadata={"description": "How accepted candidate forms are compared (shard cache and LLL candidates alike): "

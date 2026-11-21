@@ -78,6 +78,22 @@ class IdentifySettings:
     limit_diff_bound: sp.Rational = sp.Rational(1, 10 ** 10)
 
 
+@dataclass(frozen=True)
+class EigenInfo:
+    """Exact Poincaré data of the trajectory (``identification.eigen``; pFq unless forced).
+
+    ``top_tie``: the top modulus is attained by ≥ 2 roots → the column has no limit (or converges sub-exponentially):
+    stopped before any LLL.  ``unit_levels``: digit levels per walk step, log10|λ1/λk| for each distinct lower modulus
+    (ascending); at depth N a form of level k holds ≈ N·unit_levels[k] digits, the last one ≈ the best form's.
+    """
+    top_tie: bool
+    unit_levels: Tuple[float, ...]
+
+    def levels(self, depth: int) -> List[float]:
+        """:return: The digit levels at ``depth``."""
+        return [depth * u for u in self.unit_levels]
+
+
 @dataclass
 class Identification:
     """Result of :func:`identify`."""
@@ -247,15 +263,21 @@ class _Search:
         forms = lt.relations(self.ic, [worker_cache().lint(self.constant, P)], P, weight)
         return [c for c in (self.accept(f, 2 * weight + 100) for f in forms) if c is not None]
 
-    def ladder(self) -> Optional[_Candidate]:
-        for w in self.settings.ladder_weights:
+    def ladder(self, extra_weights: Sequence[int] = ()) -> Optional[_Candidate]:
+        for w in list(self.settings.ladder_weights) + sorted(extra_weights):
             good = self.lll(w)
             if good:
                 return max(good, key=lambda c: c.digits)
         return None
 
-    def window(self, best: _Candidate, steps: Optional[int] = None) -> _Candidate:
+    def window(self, best: _Candidate, steps: Optional[int] = None, stop_at: Optional[float] = None) -> _Candidate:
+        """
+        Window steps above the best form until no stronger form exists.
+        :param stop_at: Stop once the best form holds this many digits (the top eigen level: no form converges faster).
+        """
         for _ in range(steps if steps is not None else self.settings.max_window_steps):
+            if stop_at is not None and best.digits >= stop_at:
+                break
             good = [c for c in self.lll(max(int(best.digits), 0) + self.settings.window_margin)
                     if c.digits > best.digits]
             if not good:
@@ -286,7 +308,7 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
 # ---------------------------------------------------------------------------------------------------------------
 
 def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings,
-             cached_forms: Sequence[Form] = ()) -> Identification:
+             cached_forms: Sequence[Form] = (), eigen: Optional[EigenInfo] = None) -> Identification:
     """
     Identify one trajectory (see the module docstring for the flow).
     :param source: depths → exact walk columns (None for a failed walk); may walk several depths at once and
@@ -294,11 +316,15 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
     :param constant: Target L (irrational).
     :param settings: Pipeline settings.
     :param cached_forms: The shard's known forms (P4 start); never a shortcut — always followed by window steps.
+    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq): exact tie stop, extra LLL rungs at
+        0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
     :return: The identification (``form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
     constant = sp.sympify(constant)
     if constant.is_rational:
         return Identification(Reason.RATIONAL_TARGET)
+    if eigen is not None and eigen.top_tie:
+        return Identification(Reason.NOT_CONVERGING)
     start = [(tuple(int(x) for x in p), tuple(int(x) for x in q)) for p, q in cached_forms]
     lattices, best_seen, last_failure = 0, None, None
     for depth in settings.depth_ladder:
@@ -316,12 +342,17 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
                            | {i for i, c in enumerate(cols[depth]) if c == 0})
         search = _Search(ic, constant, deps, settings)
 
+        levels = eigen.levels(depth) if eigen is not None else []
+        top = levels[-1] if levels else None
+        # A form at level ℓ holds ≈ ℓ digits; LLL at a weight slightly below ℓ (0.9ℓ) reaches it when the ladder's
+        # weights stay below (3F2 row 128: form at the lower level, 2679 digits).
+        rungs = [int(0.9 * lv) for lv in levels if 0.9 * lv > max(settings.ladder_weights)]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         if cached:
-            best = search.window(max(cached, key=lambda c: c.digits))
+            best = search.window(max(cached, key=lambda c: c.digits), stop_at=top)
         else:
-            best = search.ladder()
-            best = search.window(best) if best else None
+            best = search.ladder(rungs)
+            best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
         if best is None:
