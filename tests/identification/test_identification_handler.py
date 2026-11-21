@@ -281,3 +281,15 @@ class TestVanishingEntryFallback:
         assert not h.identified()
         alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
         assert alerts and "other columns" in alerts[0] and "shifted" in alerts[0]
+
+
+def test_search_prefers_the_identified_row():
+    """Search keeps one row per evaluated direction: the identified one (a shifted-start row) when the original start
+    is not identified; otherwise the original."""
+    from types import SimpleNamespace as R
+    from dreamer.utils.storage.trajectory_attributes import preferred_row
+    orig, shifted = R(identified=False, delta=float("-inf")), R(identified=True, delta=-0.3)
+    assert preferred_row([orig, shifted]) is shifted
+    both = R(identified=True, delta=-0.5)
+    assert preferred_row([both, shifted]) is both
+    assert preferred_row([orig]) is orig
