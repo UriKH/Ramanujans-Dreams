@@ -209,3 +209,75 @@ class TestEigenSwitch:
         h = _handler()
         mods = [float(sp.Abs(e).evalf(30)) for e in h.sorted_eigenvalues()]
         assert [m / mods[0] for m in mods] == pytest.approx([1, 8 / 27, 1 / 64], rel=1e-12)
+
+
+class TestVanishingEntryFallback:
+    """Item 8 (user, 2026-11-21): a trajectory that is not identified and has a vanishing column entry is retried on
+    the walk's other columns, then from the start shifted one step along the direction.  A shifted-start result is its
+    own row, with the original start point stored separately."""
+
+    @staticmethod
+    def _fail_first(monkeypatch, n_fail):
+        """Make the first ``n_fail`` pipeline runs report "no form" with a vanishing entry (mechanics test)."""
+        from dreamer.utils.identification import pipeline as pl
+        real = pl.identify
+        state = {"calls": 0}
+
+        def fake(source, constant, settings, cached_forms=(), eigen=None):
+            state["calls"] += 1
+            if state["calls"] <= n_fail:
+                return pl.Identification(pl.Reason.NO_FORM, vanishing_entries=[1])
+            return real(source, constant, settings, cached_forms=cached_forms, eigen=eigen)
+
+        monkeypatch.setattr(pl, "identify", fake)
+        return state
+
+    def test_other_column_retry(self, monkeypatch):
+        state = self._fail_first(monkeypatch, 1)
+        h = _handler()
+        assert h.identified() and state["calls"] >= 2
+        info = h.identification_info()
+        assert "column" in (info["identify_note"] or "")
+        col, _ = h._effective_walk_values(h.delta_depth())       # δ reproducible from the stored column
+        p, q = h.p_vector(), h.q_vector()
+        assert sum(int(a) * c for a, c in zip(q, col)) != 0
+
+    def test_shifted_start_is_its_own_row(self, monkeypatch):
+        """Every column fails on the original start; the start shifted by one step identifies."""
+        k = _handler().traj_size()
+        self._fail_first(monkeypatch, k)                          # original: every column fails
+        h = _handler()
+        rows = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
+                                     start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
+        assert len(rows) == 2
+        orig, shifted = rows
+        assert not orig.identified and "start" in orig.identify_reason
+        assert shifted.identified and shifted.original_start_point == orig.start_point
+        assert tuple(sp.Rational(a) + sp.Rational(b) for a, b in zip(orig.start_point, orig.direction)) == \
+            tuple(sp.Rational(x) for x in shifted.start_point)
+        assert shifted.trajectory_id != orig.trajectory_id
+
+    def test_real_vanishing_ray_tries_everything_then_alerts(self, monkeypatch):
+        """Gompertz off-plane ray (converges to a rational): other columns and the shifted start fail too → alert."""
+        from ramanujantools.cmf.meijer_g import MeijerG
+        from dreamer.utils.storage import trajectory_attributes as ta
+        records = []
+
+        class _Log:
+            Levels = ta.Logger.Levels
+
+            def __init__(self, msg, level=None):
+                self.msg, self.level = msg, level
+
+            def log(self, *a, **k):
+                records.append((self.msg, self.level))
+
+        monkeypatch.setattr(ta, "Logger", _Log)
+        cmf = MeijerG(0, 2, 2, 1, 1)
+        keys = list(cmf.matrices.keys())
+        h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (-1, 0, -1)))),
+                                                 Position(dict(zip(keys, (1, 1, 0)))), constant=-sp.E * sp.Ei(-1),
+                                                 walk_type=1)
+        assert not h.identified()
+        alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
+        assert alerts and "other columns" in alerts[0] and "shifted" in alerts[0]
