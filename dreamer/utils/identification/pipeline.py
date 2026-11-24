@@ -44,6 +44,7 @@ from dreamer.utils.identification.constants import worker_cache
 from dreamer.utils.identification.scoring import Form, FormScore, IntegerColumn, form_score, log10_int
 
 ColumnSource = Callable[[Sequence[int]], Dict[int, Optional[List[sp.Rational]]]]
+JointForm = Tuple[Tuple[int, ...], Tuple[Tuple[int, ...], ...]]     # (q, (p_1, …, p_m))
 
 
 class Reason(str, enum.Enum):
@@ -115,6 +116,10 @@ class Identification:
     dependences: List[Tuple[int, ...]] = field(default_factory=list)
     vanishing_entries: List[int] = field(default_factory=list)
     note: Optional[str] = None                   # how the result was reached (other column, shifted start, …)
+    #: The common-denominator form (q, (p_1, …, p_m)) — for a scalar target m = 1 and ``form`` = (p_1, q).
+    joint_form: Optional["JointForm"] = None
+    #: Correct digits of each member's form at the fit depth (member name → digits).
+    member_digits: Dict[str, float] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -223,62 +228,117 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
     return out
 
 
+@dataclass(frozen=True)
+class _Member:
+    """One target constant of a (possibly joint) identification."""
+    name: str
+    expr: sp.Expr
+    value: float
+
+
 @dataclass
 class _Candidate:
-    form: Form
-    digits: float
-    excess: float
+    """An accepted candidate: every member passed the single-constant checks (rule S)."""
+    joint: JointForm
+    digits: float                                # weakest member's digits at the fit depth
+    excess: float                                # weakest member's excess
+    member_digits: Tuple[float, ...]
+
+    @property
+    def forms(self) -> List[Form]:
+        """:return: The per-member forms (p_j, q)."""
+        q, ps = self.joint
+        return [(p, q) for p in ps]
+
+
+def _canonical(joint: JointForm) -> JointForm:
+    """Integer tuples, primitive over the whole vector, oriented with the first non-zero entry of q positive."""
+    q, ps = joint
+    flat = [int(x) for x in q] + [int(x) for p in ps for x in p]
+    g = math.gcd(*flat) or 1
+    sign = 1 if next((x for x in flat[:len(q)] if x), 1) > 0 else -1
+    flat = [sign * x // g for x in flat]
+    k = len(q)
+    return tuple(flat[:k]), tuple(tuple(flat[k * (j + 1):k * (j + 2)]) for j in range(len(ps)))
 
 
 class _Search:
-    """Form search on one column (fit depth): acceptance checks, ladder, window steps."""
+    """Form search on one column (fit depth): acceptance checks, ladder, window steps — for m ≥ 1 members."""
 
-    def __init__(self, ic: IntegerColumn, constant: sp.Expr, deps, settings: IdentifySettings):
-        self.ic, self.constant, self.deps, self.settings = ic, constant, deps, settings
-        self.constant_value = float(sp.N(constant, 20))
+    def __init__(self, ic: IntegerColumn, members: Sequence[_Member], deps, settings: IdentifySettings):
+        self.ic, self.members, self.deps, self.settings = ic, list(members), deps, settings
+        self.m = len(self.members)
+        # Rule S: every member is one single-constant test, so M counts (trajectory, member) pairs.
+        self.member_lattices = settings.lattices * self.m
         self.lattices = 0
-        #: Every accepted candidate (the final choice is made on the held-out column, see :func:`identify`).
-        self.seen: Dict[Form, _Candidate] = {}
+        #: Every accepted candidate (the final choice is made after ranking, see :func:`identify`).
+        self.seen: Dict[JointForm, _Candidate] = {}
 
-    def accept(self, form: Form, hint: int) -> Optional[_Candidate]:
+    def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
-        Rank safeguard → significance; returns the scored candidate or None.
-        :param form: (p, q).
-        :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved, so the
-            constant is evaluated at ≈ 2× the form's digits, never at the column's full size).
+        Structural checks → rank safeguard → significance, for EVERY member's form (p_j, q) (rule S: a genuine member
+        must not carry a chance one — ``significance/`` §11).  Returns the scored candidate or None.
+        :param joint: (q, (p_1, …, p_m)).
+        :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved).
         """
-        p, q = form
-        if self.ic.dot(q) == 0 or lt._parallel(p, q):       # structural checks (any generator)
+        joint = _canonical(joint)
+        q, ps = joint
+        if len(ps) != self.m or self.ic.dot(q) == 0:
             return None
-        if is_rational_limit_form(form, self.deps):
-            return None
-        s = score(self.ic, form, self.constant, hint)
-        if s is None:
-            return None
-        e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, self.constant_value)
-        H = max(abs(int(c)) for c in list(form[0]) + list(form[1]))
-        P = max(int(s.digits), 0) + 100
-        if e <= sg.required_excess(len(form[0]) * 2, H, self.settings.lattices, self.settings.alpha,
-                                   height_cap=10 ** P):
-            return None
-        cand = _Candidate(form, s.digits, e)
-        self.seen[form] = cand
+        digits, excess = [], []
+        for mem, p in zip(self.members, ps):
+            form = (p, q)
+            if lt._parallel(p, q) or is_rational_limit_form(form, self.deps):
+                return None
+            s = score(self.ic, form, mem.expr, hint)
+            if s is None:
+                return None
+            e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, mem.value)
+            H = max(abs(int(c)) for c in list(p) + list(q))
+            P = max(int(s.digits), 0) + 100
+            if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=10 ** P):
+                return None
+            digits.append(s.digits)
+            excess.append(e)
+        cand = _Candidate(joint, min(digits), min(excess), tuple(digits))
+        self.seen[joint] = cand
         return cand
+
+    def _generate(self, weight: int) -> List[JointForm]:
+        """Candidate forms holding to about ``weight`` digits, from the configured engine."""
+        if self.settings.engine == "lirec":
+            if self.m == 1:
+                from dreamer.utils.identification import lirec
+                return [(q, (p,)) for p, q in lirec.relations(self.ic, self.members[0].expr, weight)]
+            return self._pslq_joint(weight)
+        P = weight + 1
+        lints = [worker_cache().lint(mem.expr, P) for mem in self.members]
+        if self.m == 1:
+            return [(q, (p,)) for p, q in lt.relations(self.ic, lints, P, weight)]
+        return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight)]
+
+    def _pslq_joint(self, weight: int) -> List[JointForm]:
+        """The LIReC engine's joint generator: the dependency-aware homogeneous PSLQ recognition at ``weight``
+        digits."""
+        from dreamer.configs import config
+        from dreamer.utils.joint.recognition import recognise_forms
+        try:
+            found = recognise_forms(self.ic.a, self.ic.a, 0, {mem.name: mem.expr for mem in self.members},
+                                    max(int(weight), 30), int(config.search.JOINT_PSLQ_MAX_COEFF))
+        except Exception:  # noqa: BLE001 — a failed recognition is "no candidate"
+            return []
+        if found is None:
+            return []
+        return [(tuple(found.q_form), tuple(tuple(found.p_forms[mem.name]) for mem in self.members))]
 
     def lll(self, weight: int) -> List[_Candidate]:
         """
-        One call of the candidate generator at weight w (LLL lattice, or LIReC at w digits), then the checks.
+        One call of the candidate generator at weight w (LLL lattice, or LIReC / PSLQ at w digits), then the checks.
         :param weight: w.
         :return: Accepted candidates.
         """
         self.lattices += 1
-        if self.settings.engine == "lirec":
-            from dreamer.utils.identification import lirec
-            forms = lirec.relations(self.ic, self.constant, weight)
-        else:
-            P = weight + 1
-            forms = lt.relations(self.ic, [worker_cache().lint(self.constant, P)], P, weight)
-        return [c for c in (self.accept(f, 2 * weight + 100) for f in forms) if c is not None]
+        return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
     def ladder(self, extra_weights: Sequence[int] = ()) -> Optional[_Candidate]:
         for w in list(self.settings.ladder_weights) + sorted(extra_weights):
@@ -308,43 +368,95 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     Whether the chosen form can still reach ``required_digits`` within the depth ladder: its digits grow at most
     linearly with depth (each step multiplies the error by a bounded factor; sub-exponential convergence grows
     slower), so the slope between the shallowest checked depth and N, extended to the deepest rung, is an upper
-    estimate.  Saves the deeper walks of slow trajectories (e.g. Gompertz-class, ≈ 54 digits at 1000).
+    estimate — for every member (the weakest decides).  Saves the deeper walks of slow trajectories (e.g.
+    Gompertz-class, ≈ 54 digits at 1000).
     :return: False when even that estimate stays below the required digits.
     """
-    shallow = depths[0]
-    s_low = score(cols[shallow], winner.form, search.constant,
-                  2 * max(int(winner.digits), 1) + 100)
-    if s_low is None:
-        return True
-    n = max(depths)
-    slope = (winner.digits - s_low.digits) / (n - shallow)
-    reach = winner.digits + max(slope, 0.0) * (max(settings.depth_ladder) - n)
+    shallow, n = depths[0], max(depths)
+    reach = math.inf
+    for mem, form, d_n in zip(search.members, winner.forms, winner.member_digits):
+        s_low = score(cols[shallow], form, mem.expr, 2 * max(int(d_n), 1) + 100)
+        if s_low is None:
+            continue
+        slope = (d_n - s_low.digits) / (n - shallow)
+        reach = min(reach, d_n + max(slope, 0.0) * (max(settings.depth_ladder) - n))
     return reach >= settings.required_digits
+
+
+def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Member], settings: IdentifySettings,
+              depth: int):
+    """
+    The held-out check of one candidate on the deeper column: every member gains digits there and holds
+    significantly for one fixed vector (no look-elsewhere).
+    :return: ``(digits, delta)`` — weakest member's digits and δ (scalar δ for m = 1; RD's joint δ otherwise) — or
+        None when the check fails.
+    """
+    fixed_bar = math.log10(settings.lattices * len(members) / settings.alpha)
+    digits, delta = [], None
+    for mem, form, d_fit in zip(members, cand.forms, cand.member_digits):
+        s = score(ic_held, form, mem.expr, int(2 * d_fit * settings.delta_depth_factor) + 100,
+                  with_delta=len(members) == 1)
+        if s is None or not s.digits > d_fit:
+            return None
+        if sg.excess_from_score(ic_held, form, s.digits, s.den_abs, mem.value) <= fixed_bar:
+            return None
+        digits.append(s.digits)
+        delta = s.delta
+    if len(members) > 1:
+        from dreamer.utils.joint.approximation import primitive_vector, score_vector
+        q, ps = cand.joint
+        vec = primitive_vector([ic_held.dot(q)] + [ic_held.dot(p) for p in ps])
+        try:
+            delta = float(score_vector(depth, vec, [mem.expr for mem in members]).delta)
+        except Exception:  # noqa: BLE001 — a joint δ that cannot be resolved is "no δ"
+            delta = None
+    return min(digits), delta
+
+
+def _members(constant) -> List[_Member]:
+    """Scalar target → one member "L"; mapping name → value → one member per entry (a joint target)."""
+    if isinstance(constant, dict) or hasattr(constant, "items"):
+        items = list(constant.items())
+    else:
+        items = [("L", constant)]
+    return [_Member(str(n), sp.sympify(e), float(sp.N(sp.sympify(e), 20))) for n, e in items]
 
 
 # ---------------------------------------------------------------------------------------------------------------
 
-def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings,
-             cached_forms: Sequence[Form] = (), eigen: Optional[EigenInfo] = None) -> Identification:
+def identify(source: ColumnSource, constant, settings: IdentifySettings,
+             cached_forms: Sequence = (), eigen: Optional[EigenInfo] = None) -> Identification:
     """
-    Identify one trajectory (see the module docstring for the flow).
+    Identify one trajectory (see the module docstring for the flow), for one constant or a joint target.
     :param source: depths → exact walk columns (None for a failed walk); may walk several depths at once and
         continue a walk from a stored checkpoint.
-    :param constant: Target L (irrational).
+    :param constant: Target L (irrational), or a mapping member name → value for a joint target (one common
+        denominator q, a numerator p_j per member; every member must pass every check — rule S).
     :param settings: Pipeline settings.
-    :param cached_forms: The shard's known forms (P4 start); never a shortcut — always followed by window steps.
+    :param cached_forms: The shard's known forms (P4 start): (p, q) for a scalar target, (q, (p_1, …, p_m)) for a
+        joint one; never a shortcut — always followed by window steps.
     :param eigen: Exact Poincaré data when a fast specialised function exists (pFq): exact tie stop, extra LLL rungs at
         0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
-    :return: The identification (``form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
+    :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
     if settings.engine not in ("lll", "lirec"):
         raise ValueError(f"unknown identification engine {settings.engine!r} (use 'lll' or 'lirec')")
-    constant = sp.sympify(constant)
-    if constant.is_rational:
+    if settings.ranking not in ("excess", "digits", "held_out_digits", "delta"):
+        raise ValueError(f"unknown ranking {settings.ranking!r}")
+    members = _members(constant)
+    if any(mem.expr.is_rational for mem in members):
         return Identification(Reason.RATIONAL_TARGET)
     if eigen is not None and eigen.top_tie:
         return Identification(Reason.NOT_CONVERGING)
-    start = [(tuple(int(x) for x in p), tuple(int(x) for x in q)) for p, q in cached_forms]
+    joint = len(members) > 1
+    start = []
+    for f in cached_forms:
+        if joint:
+            q, ps = f
+            start.append((tuple(int(x) for x in q), tuple(tuple(int(x) for x in p) for p in ps)))
+        else:
+            p, q = f
+            start.append((tuple(int(x) for x in q), (tuple(int(x) for x in p),)))
     lattices, best_seen, last_failure = 0, None, None
     for depth in settings.depth_ladder:
         depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
@@ -359,7 +471,7 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         deps = _dependences(ic, ics[depths[0]], settings)
         vanishing = sorted({next(i for i, c in enumerate(d) if c) for d in deps if sum(1 for c in d if c) == 1}
                            | {i for i, c in enumerate(cols[depth]) if c == 0})
-        search = _Search(ic, constant, deps, settings)
+        search = _Search(ic, members, deps, settings)
 
         levels = eigen.levels(depth) if eigen is not None else []
         top = levels[-1] if levels else None
@@ -378,30 +490,27 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
             return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
                                   best_digits=best_seen)
         held_ranking = settings.ranking in ("held_out_digits", "delta")
-        if settings.ranking not in ("excess", "digits", "held_out_digits", "delta"):
-            raise ValueError(f"unknown ranking {settings.ranking!r}")
         fit_key = (lambda c: c.excess) if settings.ranking == "excess" else (lambda c: c.digits)
         ranked = sorted(search.seen.values(), key=fit_key, reverse=True)
         winner = ranked[0]
         best_seen = winner.digits
-        # Choose the form first, then check its accuracy: a candidate tuned to the fit depth may hold the required
-        # digits there while the genuine form does not yet (then the walk goes deeper, issue 8).
+        # Choose the form first, then check its accuracy (every member ≥ required digits): a candidate tuned to the
+        # fit depth may hold the required digits there while the genuine form does not yet (issue 8).
         if held_ranking:
             ready = [c for c in ranked if c.digits >= settings.required_digits]
         else:
             ready = [c for c in ranked if c.digits >= settings.required_digits] if winner.digits >= \
                 settings.required_digits else []
         if not ready:
-            start = [winner.form]                 # next rung: continue from this form (P4)
+            start = [winner.joint]                # next rung: continue from this form (P4)
             if not _can_reach(winner, search, ics, depths, settings):
                 return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
                                       dependences=deps, vanishing_entries=vanishing)
             continue
 
-        # Convergence of the form's ratio, then the held-out check: every candidate in rank order is scored on the
-        # deeper column it was not fitted to; it must gain digits there and hold significantly for one fixed vector
-        # (no look-elsewhere).  δ is read there.
-        converging = [c for c in ready if form_converges(ics, c.form, settings.limit_diff_bound)]
+        # Convergence of every member's ratio, then the held-out check in rank order; δ is read there.
+        converging = [c for c in ready
+                      if all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms)]
         if not converging:
             return Identification(Reason.NOT_CONVERGING, lattices=lattices, dependences=deps,
                                   vanishing_entries=vanishing, best_digits=best_seen)
@@ -410,32 +519,31 @@ def identify(source: ColumnSource, constant: sp.Expr, settings: IdentifySettings
         if held is None:
             return Identification(Reason.WALK_FAILED, lattices=lattices)
         ic_held = IntegerColumn.from_rationals(held)
-        fixed_bar = math.log10(settings.lattices / settings.alpha)
         passed = []
         for c in converging:
-            s = score(ic_held, c.form, constant, int(2 * c.digits * settings.delta_depth_factor) + 100,
-                      with_delta=True)
-            if s is None or not s.digits > c.digits:
-                continue
-            if sg.excess_from_score(ic_held, c.form, s.digits, s.den_abs, search.constant_value) > fixed_bar:
-                passed.append((s, c))
+            res = _held_out(ic_held, c, members, settings, d_depth)
+            if res is not None:
+                passed.append((res, c))
                 if not held_ranking:
                     break                         # rank order decided on the fit column: first that passes
         if not passed:
             # Forms tuned to N fail here; the genuine form may reach the required digits deeper (validation:
             # big-shard rows 147, 256) — continue the ladder instead of stopping.
             last_failure = Reason.HELD_OUT_FAILED
-            start = [winner.form]
+            start = [winner.joint]
             continue
         if settings.ranking == "held_out_digits":
-            s, best = max(passed, key=lambda t: t[0].digits)
+            (digits_held, delta), best = max(passed, key=lambda t: t[0][0])
         elif settings.ranking == "delta":
-            s, best = max(passed, key=lambda t: -math.inf if t[0].delta is None else t[0].delta)
+            (digits_held, delta), best = max(passed, key=lambda t: -math.inf if t[0][1] is None else t[0][1])
         else:
-            s, best = passed[0]
-        return Identification(Reason.IDENTIFIED, form=best.form, delta=s.delta, fit_depth=depth, delta_depth=d_depth,
-                              digits_fit=best.digits, digits_delta=s.digits, excess=best.excess,
-                              best_digits=best.digits, from_cache=best.form in [c.form for c in cached],
+            (digits_held, delta), best = passed[0]
+        q, ps = best.joint
+        return Identification(Reason.IDENTIFIED, form=None if joint else (ps[0], q), joint_form=best.joint,
+                              member_digits={mem.name: d for mem, d in zip(members, best.member_digits)},
+                              delta=delta, fit_depth=depth, delta_depth=d_depth,
+                              digits_fit=best.digits, digits_delta=digits_held, excess=best.excess,
+                              best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
                               lattices=lattices, dependences=deps, vanishing_entries=vanishing)
     if last_failure is not None:
         return Identification(last_failure, lattices=lattices, best_digits=best_seen)

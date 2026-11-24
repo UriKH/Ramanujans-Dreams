@@ -1836,6 +1836,23 @@ class TrajectoryAttributesHandler:
 
         return self.__get_utility("pq_vector", compute)
 
+    def _identify_settings(self):
+        """:return: The pipeline settings from the ``identification`` config section (shared by scalar and joint)."""
+        from dreamer.utils.identification import pipeline as pl
+        return pl.IdentifySettings(
+            required_digits=int(identification_config.REQUIRED_DIGITS),
+            depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
+            delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
+            ladder_weights=tuple(int(w) for w in identification_config.LADDER_WEIGHTS),
+            window_margin=int(identification_config.WINDOW_MARGIN),
+            max_window_steps=int(identification_config.MAX_WINDOW_STEPS),
+            alpha=float(identification_config.ALPHA),
+            lattices=int(identification_config.MAX_LATTICES),
+            ranking=str(identification_config.RANKING),
+            engine=str(identification_config.ENGINE),
+            limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
+        )
+
     def _identification(self):
         """The identification pipeline's result for this trajectory (``dreamer.utils.identification.pipeline``), with
         the candidate generator chosen by ``identification.ENGINE`` (LLL or LIReC; everything else is the same).
@@ -1849,19 +1866,7 @@ class TrajectoryAttributesHandler:
         """
         def compute():
             from dreamer.utils.identification import pipeline as pl
-            settings = pl.IdentifySettings(
-                required_digits=int(identification_config.REQUIRED_DIGITS),
-                depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
-                delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
-                ladder_weights=tuple(int(w) for w in identification_config.LADDER_WEIGHTS),
-                window_margin=int(identification_config.WINDOW_MARGIN),
-                max_window_steps=int(identification_config.MAX_WINDOW_STEPS),
-                alpha=float(identification_config.ALPHA),
-                lattices=int(identification_config.MAX_LATTICES),
-                ranking=str(identification_config.RANKING),
-                engine=str(identification_config.ENGINE),
-                limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
-            )
+            settings = self._identify_settings()
 
             def source(depths):
                 try:
@@ -1983,9 +1988,17 @@ class TrajectoryAttributesHandler:
         seeded = self._utility_cache.get("seeded_identification")
         if seeded is not None:
             return dict(seeded)
-        if self._constant is None or is_joint_value(self._constant):
+        if self._constant is None:
             return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None,
                     "identify_note": None}
+        if is_joint_value(self._constant):
+            forms = self.joint_forms()
+            r = self._utility_cache.get("joint_identification")
+            if forms is None or r is None:
+                return {"identify_reason": "no form" if forms is None else None, "delta_depth": None,
+                        "identify_digits": None, "identify_excess": None, "identify_note": None}
+            return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth, "identify_digits": r.digits_fit,
+                    "identify_excess": r.excess, "identify_note": f"column {forms.column}"}
         r = self._identification()
         return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
                 "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess,
@@ -2269,32 +2282,43 @@ class TrajectoryAttributesHandler:
             return None
 
         def compute():
-            from dreamer.utils.joint.recognition import forms_hold, recognise_forms
+            from dreamer.utils.identification import pipeline as pl
+            from dreamer.utils.joint.recognition import JointForms
 
-            depth = int(search_config.JOINT_RECOGNITION_DEPTH)
-            verify_depth = int(search_config.JOINT_VERIFY_DEPTH)
-            dps = int(search_config.JOINT_RECOGNITION_DPS)
+            names = list(targets)
             shard_cache = getattr(self._searchable, "joint_forms_cache", None)
             key = tuple(targets)
+            cached = []
+            if search_config.JOINT_REUSE_SHARD_FORMS and shard_cache is not None:
+                cached = [(tuple(f.q_form), tuple(tuple(f.p_forms[n]) for n in names))
+                          for f in shard_cache.get(key, []) if all(n in f.p_forms for n in names)]
+            settings = self._identify_settings()
             try:
-                if search_config.JOINT_REUSE_SHARD_FORMS and shard_cache is not None:
-                    for cached in shard_cache.get(key, []):
-                        if forms_hold(self._oriented_column(depth, cached.column), cached, targets, dps):
-                            return cached
                 for column in range(self.traj_size()):
-                    forms = recognise_forms(
-                        self._oriented_column(depth, column),
-                        self._oriented_column(verify_depth, column),
-                        column, targets, dps, int(search_config.JOINT_PSLQ_MAX_COEFF),
-                        found_depth=depth, verify_depth=verify_depth,
+                    def source(depths, column=column):
+                        try:
+                            self._raw_walks(depths)
+                            return {d: [sp.Rational(int(x.p), int(x.q)) for x in self._oriented_column(d, column)]
+                                    for d in depths}
+                        except Exception:
+                            return {d: None for d in depths}
+                    r = pl.identify(source, targets, settings, cached_forms=cached)
+                    if r.reason != pl.Reason.IDENTIFIED:
+                        continue
+                    q, ps = r.joint_form
+                    forms = JointForms(
+                        column=column, q_form=list(q), p_forms={n: list(p) for n, p in zip(names, ps)},
+                        dependencies=[{i: int(c) for i, c in enumerate(d) if c} for d in r.dependences],
+                        log10_residuals={n: -float(r.member_digits[n]) for n in names},
+                        found_depth=int(r.fit_depth), verify_depth=int(r.delta_depth), dps=0,
                     )
-                    if forms is not None:
-                        if shard_cache is not None:
-                            shard_cache.setdefault(key, []).append(forms)
-                        return forms
+                    self._utility_cache["joint_identification"] = r
+                    if shard_cache is not None:
+                        shard_cache.setdefault(key, []).append(forms)
+                    return forms
             except Exception as e:
                 Logger(
-                    f'joint form recognition failed: {e} {self._trajectory_repr()}',
+                    f'joint identification failed: {e} {self._trajectory_repr()}',
                     Logger.Levels.warning,
                 ).log()
             return None
@@ -2309,7 +2333,11 @@ class TrajectoryAttributesHandler:
         Errors use independent Arb values of the members and the error balls
         must exclude 0.  Numerical evidence, not proof.
         """
-        depth = int(depth or self._depth)
+        if depth is None:
+            forms = self.joint_forms()
+            # The pipeline reads δ at the held-out depth (1.25 × the fit depth), stored as ``verify_depth``.
+            depth = int(forms.verify_depth) if forms is not None and forms.verify_depth else int(self._depth)
+        depth = int(depth)
 
         def compute() -> float:
             from dreamer.utils.joint.approximation import score_vector

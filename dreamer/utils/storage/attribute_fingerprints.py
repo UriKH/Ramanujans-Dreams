@@ -116,9 +116,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.EIGEN",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
-            "search.JOINT_RECOGNITION_DEPTH",
-            "search.JOINT_RECOGNITION_DPS",
-            "search.JOINT_VERIFY_DEPTH",
             "search.JOINT_PSLQ_MAX_COEFF",
             "search.JOINT_REUSE_SHARD_FORMS",
         ),

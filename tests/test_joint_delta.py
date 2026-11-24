@@ -246,7 +246,7 @@ class TestCaseB:
     def test_forms_hold_check(self, case_b):
         from dreamer.configs import config
         dps = 300
-        col = case_b._oriented_column(config.search.JOINT_RECOGNITION_DEPTH, 0)
+        col = case_b._oriented_column(150, 0)
         targets = case_b._joint_targets()
         assert forms_hold(col, CASE_B_FORMS, targets, dps)
         wrong = JointForms(0, [0, 0, 6, 0], {"zeta-3": [0, -3, 4, 0], "zeta-4": [2, -2, 0, 0]})

@@ -143,9 +143,9 @@ The largest category. Shared knobs plus one block per optimiser
 | `NUM_TRAJECTORIES_FROM_DIM` | Trajectory count per shard during search. |
 | `DEPTH_FROM_TRAJECTORY_LEN` | Walk depth as a function of trajectory length + dimension (default: between 1000 and 1500; shorter trajectories walk deeper). |
 | `CONSTANT_NO_DIGITS_HIGH_RES` / `MAX_CONSTANT_RESOLUTION` | Precision of the constant for δ: starts at `HIGH_RES` digits (10 000) and doubles until the estimate's error is clearly larger than the constant's rounding, up to `MAX_CONSTANT_RESOLUTION` (1 000 000). Long trajectories need ~10⁵ digits; constants are evaluated with FLINT's arb, so this is cheap (ζ(3) at 10⁶ digits ≈ 0.4 s, 20 MB). |
-| `JOINT_RECOGNITION_DEPTH` / `JOINT_RECOGNITION_DPS` / `JOINT_VERIFY_DEPTH` / `JOINT_PSLQ_MAX_COEFF` | Joint targets (`joint(zeta(3), zeta(4))`): depth and precision of the homogeneous-PSLQ recognition of the common-denominator forms, the deeper walk every relation is re-verified on (at twice the precision), and the PSLQ coefficient bound. Part of the Tier-1 fingerprint. |
+| `JOINT_PSLQ_MAX_COEFF` | Joint targets (`joint(zeta(3), zeta(4))`) with `identification.ENGINE = 'lirec'`: coefficient bound of the homogeneous-PSLQ recognition, the LIReC engine's joint candidate generator. Joint targets go through the same identification pipeline as scalar ones (depths, checks, δ at the held-out depth: see `identification`); every member must pass every check. Part of the Tier-1 fingerprint. |
 | `JOINT_SERIES_FRACTIONS` | Fractions of the walk depth at which `joint_series` stores the joint δ, interval scores and LS slope. |
-| `JOINT_REUSE_SHARD_FORMS` | Reuse joint forms found on another trajectory of the same shard after a per-trajectory check (default `True`). |
+| `JOINT_REUSE_SHARD_FORMS` | Start the joint search from forms found on another trajectory of the same shard (default `True`; a start, followed by a window step — never a shortcut). |
 | `SEARCH_MAX_TRAJ_LEN` / `SEARCH_TRAJ_NORM` | Cap on trajectory length (bounds symbolic cost) and the norm it's measured in. |
 | `SAMPLING_METHOD` | Sampler for the default hedgehog searcher. |
 | `TIER2_ATTRIBUTES` | Background-worker attributes computed during search (empty ⇒ no subprocesses). |

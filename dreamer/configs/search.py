@@ -495,24 +495,6 @@ class SearchConfig(Configurable):
     )
 
     # ----- joint (common-denominator) δ for JointConstant targets -----
-    JOINT_RECOGNITION_DEPTH: int = field(
-        default=150,
-        metadata={"description": (
-            "Walk depth whose column is used to recognise the joint forms (homogeneous "
-            "PSLQ). The column must be accurate to JOINT_RECOGNITION_DPS digits there."
-        )},
-    )
-    JOINT_RECOGNITION_DPS: int = field(
-        default=1500,
-        metadata={"description": "Working digits of the joint-forms PSLQ (verification runs at twice this)."},
-    )
-    JOINT_VERIFY_DEPTH: int = field(
-        default=300,
-        metadata={"description": (
-            "Deeper, independent walk depth on which every recognised joint relation is "
-            "re-verified at 2*JOINT_RECOGNITION_DPS digits before it is accepted."
-        )},
-    )
     JOINT_PSLQ_MAX_COEFF: int = field(
         default=10 ** 6,
         metadata={"description": "PSLQ coefficient bound for joint-form recognition."},
