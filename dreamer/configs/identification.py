@@ -3,7 +3,7 @@ Identification of p/q forms by LLL (``dreamer/utils/identification/``): every kn
 so a user can tune identification for their CMF without touching the search configuration.
 """
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Optional, Tuple
 
 from .configurable import Configurable
 
@@ -76,5 +76,13 @@ class IdentificationConfig(Configurable):
                   "depth, otherwise the next depth of DEPTH_LADDER is tried."},
     )
 
+    LINE_SURPLUS_MAX: Optional[float] = field(
+        default=None,
+        metadata={"description": "Held-out line rule (user 2026-11-24): a form's digits at 0.9N, 0.95N, N and the delta "
+                  "depth must lie on a line through the origin; a form holding more than this many digits above "
+                  "it (a form tuned to the fit depth N) is rejected. None (default): the surplus is computed and "
+                  "stored (identify_surplus) but not enforced, until the CMF validation test sets the bound "
+                  "(context/investigations/identify_lll/cmf_test/)."},
+    )
 
 identification_config: IdentificationConfig = IdentificationConfig()

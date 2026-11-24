@@ -116,6 +116,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.MAX_LATTICES",
             "identification.RANKING",
             "identification.EIGEN",
+            # Held-out line rule bound (2026-11-24; None = report only, results unchanged).
+            "identification.LINE_SURPLUS_MAX",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
             "search.JOINT_PSLQ_MAX_COEFF",

@@ -176,6 +176,7 @@ version.
 | `LADDER_WEIGHTS` / `WINDOW_MARGIN` / `MAX_WINDOW_STEPS` | LLL search: weights (decimal exponents) until a first accepted form, then window steps at weight = best digits + margin. Speed only — acceptance is the significance rule. |
 | `ALPHA` / `MAX_LATTICES` | Significance: accept iff K·cap·M·10^−E < α, E = digits beyond a chance relation of the same coefficient size; M a fixed bound on a run's LLL lattices (default 10^8; each ×10 adds one digit to the bar). |
 | `RANKING` | How candidates are compared: `'excess'` (default; a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
+| `LINE_SURPLUS_MAX` | Held-out line rule: a form's digits at 0.9N, 0.95N, N and the δ depth must lie on a line through the origin; a form holding more digits than this above it (tuned to the fit depth) is rejected. `None` (default): the surplus is stored per row (`identify_surplus`) but not enforced until the CMF validation test sets the bound. |
 
 ## `post_process`
 
