@@ -253,3 +253,54 @@ class TestEigenLevels:
         src = source_for(start, direction)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction))
         assert r.reason == pl.Reason.IDENTIFIED and r.digits_fit > 2000
+
+
+def planted_scalar_source(L, surplus=0):
+    """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
+    planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
+    ``surplus`` digits above it otherwise (the signature of a form tuned to the fit depth)."""
+    import mpmath as mp
+    p, q = (2, -1, 0), (1, 2, 3)
+    with mp.workdps(12000):
+        l, s3 = mp.mpf(sp.N(L, 12000)), mp.sqrt(3)
+        w = (l * (q[0] + q[1] * s3) - p[0] - p[1] * s3) / (p[2] - l * q[2])
+        exact = [mp.mpf(1), s3, w]
+
+    def source(depths):
+        with mp.workdps(12000):
+            return {d: [sp.Rational(int(mp.nint(x * 10 ** (2 * d + surplus))), 10 ** (2 * d + surplus)) for x in exact]
+                    for d in depths}
+    return source, (p, q)
+
+
+class TestLineRule:
+    """Held-out line rule (user 2026-11-24, R2): a genuine form's digits grow along a line through the origin over
+    0.9N, 0.95N, N and 1.25N; a form tuned to the fit depth holds a constant surplus above it.  The surplus is reported
+    for every identification; ``line_surplus_max`` (None = report only) rejects forms above it."""
+
+    def test_surplus_of_exact_line_is_zero(self):
+        assert pl.line_surplus({900: 1800.0, 950: 1900.0, 1000: 2000.0, 1250: 2500.0}) == pytest.approx(0, abs=1e-9)
+
+    def test_surplus_of_shifted_line(self):
+        assert pl.line_surplus({900: 2100.0, 950: 2200.0, 1000: 2300.0, 1250: 2800.0}) == pytest.approx(300)
+
+    def test_genuine_form_reports_small_surplus(self, src_a):
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.line_surplus is not None and abs(r.line_surplus) < 20
+
+    def test_planted_surplus_is_measured(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=300)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.line_surplus == pytest.approx(300, abs=5)
+
+    def test_surplus_above_the_bound_is_rejected(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=300)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_surplus_max=50))
+        assert r.reason != pl.Reason.IDENTIFIED and r.form is None
+
+    def test_surplus_below_the_bound_passes(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=0)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_surplus_max=50))
+        assert r.reason == pl.Reason.IDENTIFIED and abs(r.line_surplus) < 5
