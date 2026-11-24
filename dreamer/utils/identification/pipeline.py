@@ -81,6 +81,10 @@ class IdentifySettings:
     engine: str = "lll"
     convergence_fractions: Tuple[float, ...] = (0.9, 0.95)
     limit_diff_bound: sp.Rational = sp.Rational(1, 10 ** 10)
+    #: Held-out line rule (user 2026-11-24): reject a form whose digits over 0.9N, 0.95N, N and 1.25N lie more than this
+    #: many digits above a line through the origin (a form tuned to the fit depth).  None = report the surplus only
+    #: (the bound is set from the CMF validation test, ``context/investigations/identify_lll/cmf_test/``).
+    line_surplus_max: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,9 @@ class Identification:
     joint_form: Optional["JointForm"] = None
     #: Correct digits of each member's form at the fit depth (member name → digits).
     member_digits: Dict[str, float] = field(default_factory=dict)
+    #: Held-out line rule: digits of the chosen form above a line through the origin fitted to its digits at 0.9N,
+    #: 0.95N, N and 1.25N (weakest member for a joint target); ≈ 0 for a genuine form.
+    line_surplus: Optional[float] = None
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -383,16 +390,35 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     return reach >= settings.required_digits
 
 
+def line_surplus(digits: Dict[int, float]) -> float:
+    """
+    Digits above a line through the origin: the intercept B of the least-squares line D(d) = s·d + B through a form's
+    digits at several depths.  A genuine form's digits grow with depth from ≈ 0 (B ≈ 0 up to slowly varying prefactor
+    terms; validation: |B| ≤ 17 for every form with coefficients ≤ 10^6); a form tuned to the fit depth holds a
+    constant surplus (B of hundreds to thousands of digits).
+    :param digits: depth → correct digits of the form.
+    :return: B (digits).
+    """
+    xs, ys = list(digits), [digits[d] for d in digits]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    return my - slope * mx
+
+
 def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Member], settings: IdentifySettings,
-              depth: int):
+              depth: int, line_columns: Optional[Dict[int, IntegerColumn]] = None):
     """
     The held-out check of one candidate on the deeper column: every member gains digits there and holds
     significantly for one fixed vector (no look-elsewhere).
-    :return: ``(digits, delta)`` — weakest member's digits and δ (scalar δ for m = 1; RD's joint δ otherwise) — or
-        None when the check fails.
+    Then the line rule: the member's digits at the shallower checked depths (``line_columns``: 0.9N, 0.95N, N) and at
+    the held-out depth must lie on a line through the origin (:func:`line_surplus`), within ``line_surplus_max``.
+    :return: ``(digits, delta, surplus)`` — weakest member's digits, δ (scalar δ for m = 1; RD's joint δ otherwise)
+        and the largest member surplus — or None when the check fails.
     """
     fixed_bar = math.log10(settings.lattices * len(members) / settings.alpha)
-    digits, delta = [], None
+    digits, delta, surplus = [], None, None
     for mem, form, d_fit in zip(members, cand.forms, cand.member_digits):
         s = score(ic_held, form, mem.expr, int(2 * d_fit * settings.delta_depth_factor) + 100,
                   with_delta=len(members) == 1)
@@ -400,6 +426,17 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
             return None
         if sg.excess_from_score(ic_held, form, s.digits, s.den_abs, mem.value) <= fixed_bar:
             return None
+        if line_columns:
+            pts = {depth: s.digits}
+            for d, ic_d in line_columns.items():
+                sd = score(ic_d, form, mem.expr, int(2 * d_fit) + 100)
+                if sd is None:
+                    return None
+                pts[d] = sd.digits
+            b = line_surplus(pts)
+            surplus = b if surplus is None else max(surplus, b)
+            if settings.line_surplus_max is not None and b > settings.line_surplus_max:
+                return None
         digits.append(s.digits)
         delta = s.delta
     if len(members) > 1:
@@ -410,7 +447,7 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
             delta = float(score_vector(depth, vec, [mem.expr for mem in members]).delta)
         except Exception:  # noqa: BLE001 — a joint δ that cannot be resolved is "no δ"
             delta = None
-    return min(digits), delta
+    return min(digits), delta, surplus
 
 
 def _members(constant) -> List[_Member]:
@@ -519,9 +556,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         if held is None:
             return Identification(Reason.WALK_FAILED, lattices=lattices)
         ic_held = IntegerColumn.from_rationals(held)
+        line_columns = {d: ics[d] for d in sorted({round(f * depth) for f in settings.convergence_fractions} | {depth})}
         passed = []
         for c in converging:
-            res = _held_out(ic_held, c, members, settings, d_depth)
+            res = _held_out(ic_held, c, members, settings, d_depth, line_columns)
             if res is not None:
                 passed.append((res, c))
                 if not held_ranking:
@@ -533,18 +571,19 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             start = [winner.joint]
             continue
         if settings.ranking == "held_out_digits":
-            (digits_held, delta), best = max(passed, key=lambda t: t[0][0])
+            (digits_held, delta, surplus), best = max(passed, key=lambda t: t[0][0])
         elif settings.ranking == "delta":
-            (digits_held, delta), best = max(passed, key=lambda t: -math.inf if t[0][1] is None else t[0][1])
+            (digits_held, delta, surplus), best = max(passed, key=lambda t: -math.inf if t[0][1] is None else t[0][1])
         else:
-            (digits_held, delta), best = passed[0]
+            (digits_held, delta, surplus), best = passed[0]
         q, ps = best.joint
         return Identification(Reason.IDENTIFIED, form=None if joint else (ps[0], q), joint_form=best.joint,
                               member_digits={mem.name: d for mem, d in zip(members, best.member_digits)},
                               delta=delta, fit_depth=depth, delta_depth=d_depth,
                               digits_fit=best.digits, digits_delta=digits_held, excess=best.excess,
                               best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
-                              lattices=lattices, dependences=deps, vanishing_entries=vanishing)
+                              lattices=lattices, dependences=deps, vanishing_entries=vanishing,
+                              line_surplus=surplus)
     if last_failure is not None:
         return Identification(last_failure, lattices=lattices, best_digits=best_seen)
     return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen)
