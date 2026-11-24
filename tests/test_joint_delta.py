@@ -244,7 +244,6 @@ class TestCaseB:
         assert len(s["intervals"]) == len(s["depths"]) - 1 and s["note"] == EVIDENCE_LABEL
 
     def test_forms_hold_check(self, case_b):
-        from dreamer.configs import config
         dps = 300
         col = case_b._oriented_column(150, 0)
         targets = case_b._joint_targets()
