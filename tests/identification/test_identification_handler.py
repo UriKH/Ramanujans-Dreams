@@ -47,7 +47,7 @@ def test_identification_section_holds_every_lll_knob():
     """All LLL knobs live in their own config section (user, 2026-11-20), and identification follows them."""
     sec = config.identification
     for knob in ("ENGINE", "REQUIRED_DIGITS", "DEPTH_LADDER", "DELTA_DEPTH_FACTOR", "LADDER_WEIGHTS",
-                 "WINDOW_MARGIN", "MAX_WINDOW_STEPS", "ALPHA", "MAX_LATTICES", "RANKING"):
+                 "WINDOW_MARGIN", "MAX_WINDOW_STEPS", "ALPHA", "MAX_LATTICES", "RANKING", "LINE_SURPLUS_MAX"):
         assert hasattr(sec, knob) and sec.get_configuration_descriptions()[knob]
     assert "identification" in config.SECTION_ORDER
     assert sec.RANKING == "excess"
@@ -57,6 +57,13 @@ def test_handler_follows_the_section(monkeypatch):
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 2000)
     h = _handler()
     assert h.identified() and h.delta_depth() == 2500
+
+
+def test_line_surplus_bound_reaches_the_pipeline(monkeypatch):
+    """The held-out line rule's bound comes from ``identification.LINE_SURPLUS_MAX`` (None = report only)."""
+    assert config.identification.LINE_SURPLUS_MAX is None
+    monkeypatch.setattr(config.identification, "LINE_SURPLUS_MAX", 50.0)
+    assert _handler()._identify_settings().line_surplus_max == 50.0
 
 
 class TestLLLEngine:
@@ -97,6 +104,7 @@ class TestStoredRow:
                                        start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
         assert dto.identify_reason == "identified" and dto.delta_depth == 1250
         assert dto.identify_digits > 1000
+        assert dto.identify_surplus is not None and abs(dto.identify_surplus) < 20
         assert "ramanujantools" in dto.code_version
         assert {"commit", "dirty"} <= set(dto.code_version) or dto.code_version.get("commit") is None
         line = dto.to_json_line()
@@ -108,6 +116,7 @@ class TestStoredRow:
         meta = ATTRIBUTE_META[TIER1]
         assert meta.version >= 5
         for knob in ("identification.ENGINE", "identification.REQUIRED_DIGITS", "identification.DEPTH_LADDER",
+                     "identification.LINE_SURPLUS_MAX",
                      "identification.DELTA_DEPTH_FACTOR", "identification.ALPHA", "identification.MAX_LATTICES"):
             assert knob in meta.config
 
