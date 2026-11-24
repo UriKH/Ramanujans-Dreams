@@ -16,7 +16,7 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    above it), else an LLL ladder of weights, then window steps at weight = best digits + margin until no stronger form
    exists.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
-   rank D + 1), and significance (K·cap·M·10^−E < α).  Forms are ranked by digits.
+   rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
    source continues the walk) — unless even a linear extension of its digit growth cannot reach them within the
    ladder.  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted → unidentified with
