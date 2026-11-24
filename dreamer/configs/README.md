@@ -94,7 +94,7 @@ and stores that direction. Shipped objectives: `delta` (max) and
 common-denominator δ of a joint target such as `joint(zeta(3), zeta(4))` from
 `dreamer.utils.constants.ready_made_consts`; numerical evidence of Q-linear
 independence, not proof — for joint targets "identified" means the joint forms
-were recognised, LIReC is not used). Since a stored result is one flat
+were found by the identification pipeline, every member passing every check). Since a stored result is one flat
 row per `(trajectory, constant)`, the objective is simply a **column** on that row
 (`delta` is the core field; `convergence_rate` etc. are their own key). Ranking
 reads it via `optimization_objectives.score_record`; the objective is **not** part
@@ -130,7 +130,7 @@ with its direction.
 | `IDENTIFY_THRESHOLD` | Minimum identified-fraction to keep a shard (`-1` disables filtering). Independent of the objective — identification is always a prerequisite; the shard is then *ranked* by `system.OPTIMIZATION_OBJECTIVE`. |
 | `SAMPLING_METHOD` | `'pt'` / `'discrete'` / `'raycast'` — sampler for analysis (independent of the search sampler). |
 | `STORE_TRAJECTORIES_SEPARATELY` | Write analysis records to their own store instead of the shared one. |
-| `USE_LIReC` | Use LIReC for identification. |
+| `USE_LIReC` | Legacy δ path only (`SerialSearcher` / `Searchable.compute_trajectory_data`, deprecated). The identification engine of the current pipeline is `identification.ENGINE`. |
 
 ## `search`
 

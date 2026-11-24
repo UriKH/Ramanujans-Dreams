@@ -138,13 +138,19 @@ products are exact rational matrices; the constant is evaluated with FLINT arb.
 ```mermaid
 flowchart TB
     T(["trajectory = direction + start"]) --> M["Trajectory matrix M(n)<br/>cmf.trajectory_matrix — symbolic, entries polynomial in n"]
-    M --> D["Walk depth D = DEPTH_FROM_TRAJECTORY_LEN<br/>(1000 – 1500 steps)"]
-    D --> W1["Walk to min(IDENTIFY_DEPTH, D)<br/>stores W(d) = M(0)···M(d−1) at every depth Tier-1 needs on the way<br/>(0.9D, 0.95D, D and the step before each)"]
-    W1 --> ID{"Identify p, q<br/>shard p/q cache, else LIReC<br/>(local PSLQ on 1000-digit values)"}
-    ID -- "no relation" --> X["δ = −∞ · identified = false<br/>(retry once at depth D, continuing the walk)"]
-    ID -- "p, q found" --> CV{"Converges?<br/>estimates at 0.9D, 0.95D, D agree<br/>(stored products — no new walk)"}
-    CV -- "no" --> X
-    CV -- "yes" --> DL["δ = −1 − log(err) / log(q),  err = abs(p/q − L)<br/>L = constant via arb at 10k digits, doubled until<br/>err ≥ 2⁴⁰ units in the last place of L<br/>(cap MAX_CONSTANT_RESOLUTION = 10⁶ digits)"]
+    M --> W1["Walk to the fit depth N (DEPTH_LADDER 1000 → 2000 → 4000, only as deep as needed)<br/>and to the held-out depth 1.25·N; W(d) = M(0)···M(d−1) stored on the way"]
+    W1 --> FR{"Walk frozen, or a<br/>vanishing column entry?"}
+    FR -- "vanishing" --> VE["other column, else start + one step<br/>(own row, original start noted)"]
+    FR -- "frozen / walk failed" --> X
+    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>start: best shard-cached form + one window step (P4)<br/>else lattice ladder at weights 30 → 1000"}
+    VE --> ID
+    ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at N ·<br/>converges on the form's ratio"}
+    SIG -- "no form / not significant" --> NX["next weight, then the next depth rung"]
+    NX -- "ladder exhausted" --> X["δ = −∞ · identified = false<br/>reason stored (no form, low precision, not converging, …)"]
+    NX --> ID
+    SIG -- "yes" --> HO{"Held out at 1.25·N:<br/>gains digits and stays significant?"}
+    HO -- "no" --> NX
+    HO -- "yes" --> DL["δ at 1.25·N = −1 − log(err) / log(q), err = |p·v/q·v − L|<br/>L from the per-worker arb constant cache, at a precision<br/>above the form's accuracy (never the noise floor)"]
     DL --> T2["Tier-2 attributes (search stage)<br/>eigenvalues, spectral gap, convergence rate, …"]
     X --> ROW
     T2 --> ROW["Row per (trajectory, constant)<br/>values + per-attribute fingerprints"]
@@ -168,7 +174,7 @@ flowchart TB
     H -- "yes" --> F{"Tier-1 fingerprint matches?"}
     F -- "no (config changed)" --> STALE["<b>new</b> — replaces a stale row"]
     F -- "yes" --> T2{"All requested Tier-2/3<br/>attributes fresh?"}
-    T2 -- "yes" --> RE["<b>reused</b><br/>no walk, no LIReC"]
+    T2 -- "yes" --> RE["<b>reused</b><br/>no walk, no identification"]
     T2 -- "no" --> PATCH["<b>Tier-2 only</b><br/>missing attributes computed from the<br/>stored Tier-1 values (seeded), appended as a patch"]
 ```
 
