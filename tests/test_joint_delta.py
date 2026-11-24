@@ -325,20 +325,26 @@ class TestPipelineIntegration:
         from types import SimpleNamespace
         from dreamer.utils.joint import recognition
         target = joint(zeta(3), zeta(4))
+        from dreamer.utils.identification import lattice
+        calls = []
+        real = lattice.joint_relations
+        monkeypatch.setattr(lattice, "joint_relations", lambda *a, **k: calls.append(1) or real(*a, **k))
+        monkeypatch.setattr(recognition, "recognise_forms",
+                            lambda *a, **k: pytest.fail("the LLL engine must not call the PSLQ recognition"))
         shard = SimpleNamespace(joint_forms_cache={})
         h1 = _joint_handler(target, *CASE_B)
         h1._searchable = shard
         assert h1.joint_forms() is not None and len(shard.joint_forms_cache) == 1
-        monkeypatch.setattr(recognition, "recognise_forms",
-                            lambda *a, **k: pytest.fail("cached forms should have been reused"))
+        fresh, calls[:] = len(calls), []
         h2 = _joint_handler(target, *CASE_B)
         h2._searchable = shard
         # P4: the cached form is the start of the search (followed by one window step), never a shortcut — the same
-        # forms come back, found with far fewer generator calls than a fresh search.
+        # forms come back, with fewer lattice reductions than the fresh search.
         f2 = h2.joint_forms()
         cached = shard.joint_forms_cache[("zeta-3", "zeta-4")][0]
         assert (f2.q_form, f2.p_forms) == (cached.q_form, cached.p_forms)
         assert h2._utility_cache["joint_identification"].from_cache
+        assert 1 <= len(calls) < fresh
 
     def test_scalar_rows_unaffected(self):
         h = _handler(*CASE_B)

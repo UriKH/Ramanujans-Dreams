@@ -71,7 +71,7 @@ class TestPlanted:
 @pytest.mark.timeout(600)
 class TestRealJointCases:
     """MeijerG(5,2,5,5,1) cases of ``tests/test_joint_delta.py`` (walk type 1); joint δ at depth 1000 from the
-    verification agent: B 0.01641, C 0.03286 (δ moves ≤ 0.0015 between rungs)."""
+    verification agent: B 0.01641, C 0.03286; the pipeline reads B at its held-out depth 1250: 0.016405."""
 
     @staticmethod
     def _handler(target, case):
@@ -89,7 +89,7 @@ class TestRealJointCases:
         assert f is not None
         assert _canon(f.q_form, [f.p_forms["zeta-3"], f.p_forms["zeta-4"]]) == \
             _canon([0, 0, 6, 0], [[0, -3, 3, 0], [2, -2, 0, 0]])
-        assert h.joint_delta() == pytest.approx(0.0164, abs=3e-3)
+        assert h.joint_delta() == pytest.approx(0.016405, abs=1e-5)
 
     def test_case_b_with_a_wrong_member_is_rejected(self):
         """Agent control: case B's genuine ζ(3) member paired with log 2 instead of ζ(4) → no joint form."""
