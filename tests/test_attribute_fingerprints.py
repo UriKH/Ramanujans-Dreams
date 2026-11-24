@@ -344,3 +344,10 @@ class TestReusePolicy:
         monkeypatch.setattr(config.system, "REUSE_POLICY", "sometimes")
         with pytest.raises(ValueError):
             tier1_is_fresh({}, 1000)
+
+
+def test_exact_eigenvalues_outdate_main_v2_rows():
+    """Rows written by main's numeric pFq eigenvalues (v2, PR #23) differ from the exact-polynomial ones of R2, so
+    the spectral attributes carry a newer version and those rows are recomputed."""
+    from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META
+    assert ATTRIBUTE_META["eigenvalues"].version == 3

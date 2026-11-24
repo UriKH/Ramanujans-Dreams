@@ -83,9 +83,11 @@ class AttributeMeta:
     version: int = 1
 
 
-# v2 (2026-11-21, R2 issue 5): pFq Poincaré eigenvalues from the exact polynomial (identification.eigen); the old
-# coboundary limit was wrong on directions with a zero component (case A: moduli 0.355/0.045 instead of 8/27, 1/64).
-_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,), version=2)
+# v2 on main (2026-11-21, PR #23): walk-type-1 reciprocals at the working precision, not the worker's global mp.dps.
+# v3 (R2 issue 5): pFq Poincaré eigenvalues from the exact polynomial (identification.eigen; certified roots, no
+# global precision at all); the old coboundary limit was wrong on directions with a zero component (case A: moduli
+# 0.355/0.045 instead of 8/27, 1/64).
+_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,), version=3)
 _RECURRENCE = AttributeMeta(config=(WALK_TYPE_KNOB,))
 
 #: Declared dependencies of every built-in attribute (checked against the code).
