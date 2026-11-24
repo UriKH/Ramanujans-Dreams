@@ -97,3 +97,16 @@ class TestRealJointCases:
         from test_joint_delta import CASE_B
         h = self._handler(joint(zeta(3), log(2)), CASE_B)
         assert h.joint_forms() is None
+
+
+@pytest.mark.timeout(600)
+def test_joint_row_carries_the_same_provenance():
+    """A joint row stores the reason, δ depth, the weakest member's digits and excess, like a scalar row."""
+    from dreamer.utils.constants.ready_made_consts import joint, zeta
+    from dreamer.utils.storage.trajectory_attributes import build_trajectory_dtos
+    from test_joint_delta import CASE_B, _handler
+    h = _handler(*CASE_B)
+    (dto,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="MG55", shard_encoding_str="e",
+                                   start=h._start_point, direction=h._trajectory, constants=[joint(zeta(3), zeta(4))])
+    assert dto.identify_reason == "identified" and dto.delta_depth == 1250
+    assert dto.identify_digits >= 1000 and dto.identify_excess > 0
