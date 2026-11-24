@@ -300,3 +300,14 @@ class TestFastKamideltaMatchesProduction:
             slow = h.delta_prediction(d)
             assert slow is not None
             assert abs(float(kf) - float(slow["predicted_delta"])) < 1e-6
+
+
+class TestMain:
+    def test_runs_with_the_identification_config(self, monkeypatch, tmp_path):
+        """``main`` reads only existing config knobs (``search.IDENTIFY_DEPTH`` was replaced by the identification
+        pipeline's ``identification.DEPTH_LADDER``); the heavy δ computation is stubbed."""
+        nan = np.full(3, np.nan)
+        monkeypatch.setattr(dvd, "compute_curves", lambda *a, **k: (nan, nan, None, None))
+        rc = dvd.main(["--cmf", "pFq(2,1,-1)", "--start", "(1,1,1)", "--trajectories", "(1,1,1)",
+                       "--max-depth", "20", "--num-points", "3", "--no-show", "--save", str(tmp_path / "f.png")])
+        assert rc in (0, 1, None)

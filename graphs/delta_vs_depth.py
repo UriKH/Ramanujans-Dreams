@@ -12,7 +12,7 @@ This reuses the production attribute handler, so the δ and kamidelta values mat
 exactly what the search / post-process stages would compute.
 
 This is a testing tool: everything is computed from scratch via the production
-attribute handler, so it uses LIReC to identify the recurrence (finding the p/q
+attribute handler, so it uses the identification pipeline to identify the recurrence (finding the p/q
 ``initial_values`` and the projection column / ``final_projection``) exactly as
 the pipeline does — no precomputed data is required.
 
@@ -920,8 +920,8 @@ def _build_cli():
     p.add_argument("--trajectories", required=True, nargs="+",
                    help='Trajectory directions, e.g. "(-1, 3, 0)" "(-1, 2, -1)".')
     p.add_argument("--max-depth", type=int, default=200,
-                   help="Largest walk depth (must be deep enough for LIReC to "
-                        "identify p/q, else δ stays -inf).")
+                   help="Largest walk depth to plot (p/q come from the identification "
+                        "pipeline's own depth ladder; unidentified → δ stays -inf).")
     p.add_argument("--min-depth", type=int, default=2,
                    help="Smallest walk depth shown (skip the early steps, e.g. "
                         "--min-depth 100 to plot only depths 100..max).")
@@ -975,10 +975,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"CMF {cmf_data.cmf_name!r} (dim {len(symbols)}, symbols "
           f"{[str(s) for s in symbols]}); constant {const.name!r} = "
           f"{const.value_sympy}; walk_type {walk_type} (use_inv_t={args.use_inv_t}).")
-    identify_depth = min(int(config.search.IDENTIFY_DEPTH), max(depths))
+    ident = config.identification
     print(f"{len(trajectories)} trajectory(ies), {len(depths)} depths in "
-          f"[{min(depths)}, {max(depths)}] (LIReC identification at depth {identify_depth}, "
-          f"p/q reused for the deeper δ / kamidelta).")
+          f"[{min(depths)}, {max(depths)}] (identification pipeline, engine {ident.ENGINE!r}, fit depths "
+          f"{tuple(ident.DEPTH_LADDER)}; p/q reused for every δ / kamidelta depth).")
 
     results = []
     for traj in trajectories:
@@ -1005,9 +1005,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     total_finite = sum(int(np.isfinite(d).sum()) for _, d, _, _, _ in results)
     if total_finite == 0:
         print(
-            "WARNING: no trajectory produced a finite δ — LIReC did not identify "
-            f"{const.name!r} for any of them at depth {max(depths)}.  Likely causes: "
-            "the walk is too shallow (raise --max-depth), or this CMF does not "
+            "WARNING: no trajectory produced a finite δ — the identification pipeline did not identify "
+            f"{const.name!r} for any of them.  Likely causes: no form reaches "
+            "config.identification.REQUIRED_DIGITS within its DEPTH_LADDER (low precision), or this CMF does not "
             "approximate the chosen constant along these trajectories (check --const)."
         )
 
