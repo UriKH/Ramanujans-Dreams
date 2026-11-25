@@ -12,11 +12,11 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    ratio converges.  N−1 next to N catches an exact period of any length.
 4. **Column dependences** D (LLL on v alone, < 1 ms): kept when significant and growing with depth.  Used by the
    rank safeguard and reported (vanishing entries d = e_i).
-5. **Form search at N**: the shard's cached forms first (P4: the passing one with the most digits, then window steps
-   above it); while no form holds the required digits, an LLL ladder of weights — the ladder weights, the eigen rungs,
-   and the ladder weights shifted above the digits the column dependences hold (below those the lattice sees only the
-   dependences) — continued past weaker accepted forms; then window steps at weight = best digits + margin until no
-   stronger form exists.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
+5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
+   it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
+   weights, the eigen rungs, and the ladder weights shifted above the digits the column dependences hold (below those
+   the lattice can see only the dependences) — with no early stop; then window steps from the best-ranked form at
+   weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
@@ -384,43 +384,44 @@ class _Search:
         self.lattices += 1
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
-    def ladder(self, weights: Sequence[int], best: Optional[_Candidate] = None,
-               enough: Optional[float] = None) -> Optional[_Candidate]:
+    def rank_key(self, c: _Candidate) -> float:
+        """How candidates compare on the fit column (``ranking``): excess by default, else digits."""
+        return c.excess if self.settings.ranking == "excess" else c.digits
+
+    def ladder(self, weights: Sequence[int], above: Optional[float] = None,
+               stop_at: Optional[float] = None) -> Optional[_Candidate]:
         """
-        LLL at each weight (ascending) until a form holds ``enough`` digits.  It does not stop at the first accepted
-        form: a weaker one (lower convergence level, smaller coefficients) can win the lower weights while the strong
-        form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527 at 1000).
+        LLL at every weight, with no early stop: a weaker form (lower convergence level, smaller coefficients) can win
+        the lower weights while the strong form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527
+        at 1000), and how high depends on the column's dependences in ways no stopping rule predicted (CMF test
+        2026-11-25).  LLL reductions cost ≈ 0.1 s each.
         :param weights: The weights to try.
-        :param best: A form already found (cached start); weights at or below its digits are skipped.
-        :param enough: Stop once the best form holds this many digits (default ``required_digits``).
-        :return: The accepted form with the most digits, or None.
+        :param above: Skip weights at or below this many digits (a cached form already holds them).
+        :param stop_at: Stop once a form holds this many digits (the top eigen level: no form converges faster).
+        :return: The best-ranked accepted candidate seen so far, or None.
         """
-        enough = self.settings.required_digits if enough is None else enough
         for w in sorted(set(weights)):
-            if best is not None and best.digits >= enough:
+            if stop_at is not None and any(c.digits >= stop_at for c in self.seen.values()):
                 break
-            if best is not None and w <= best.digits:
-                continue
-            good = self.lll(w)
-            if good:
-                top = max(good, key=lambda c: c.digits)
-                if best is None or top.digits > best.digits:
-                    best = top
-        return best
+            if above is None or w > above:
+                self.lll(w)
+        return max(self.seen.values(), key=self.rank_key) if self.seen else None
 
     def window(self, best: _Candidate, steps: Optional[int] = None, stop_at: Optional[float] = None) -> _Candidate:
         """
-        Window steps above the best form until no stronger form exists.
+        Window steps from the best-ranked form: LLL at weight = its digits + margin, until no better-ranked form
+        appears.  Starting from the form with the most digits instead can start above the genuine form, from a form
+        tuned along a dependence (4F3(½) shard 7590 at depth 2000).
         :param stop_at: Stop once the best form holds this many digits (the top eigen level: no form converges faster).
         """
         for _ in range(steps if steps is not None else self.settings.max_window_steps):
             if stop_at is not None and best.digits >= stop_at:
                 break
             good = [c for c in self.lll(max(int(best.digits), 0) + self.settings.window_margin)
-                    if c.digits > best.digits]
+                    if self.rank_key(c) > self.rank_key(best)]
             if not good:
                 break
-            best = max(good, key=lambda c: c.digits)
+            best = max(good, key=self.rank_key)
         return best
 
 
@@ -572,13 +573,11 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         dep_digits = int(dependence_digits(ic, deps))
         weights = list(settings.ladder_weights) + rungs + [dep_digits + w for w in settings.ladder_weights if dep_digits]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
-        best = search.window(max(cached, key=lambda c: c.digits), stop_at=top) if cached else None
-        # A form holding fewer digits than the dependences may shadow a stronger one above them (4F3(½) shard 2070 at
-        # depth 4000: weak form 1555 digits, dependences 2396, strong form 18074).
-        enough = max(settings.required_digits, dep_digits)
-        if best is None or best.digits < enough:
-            best = search.ladder(weights, best, enough)
-            best = search.window(best, stop_at=top) if best else None
+        best = search.window(max(cached, key=search.rank_key), stop_at=top) if cached else None
+        # The ladder weights above what a cached form already holds (all of them without one), then window steps from
+        # the best-ranked form.
+        best = search.ladder(weights, above=best.digits if best is not None else None, stop_at=top)
+        best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
         if best is None:

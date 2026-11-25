@@ -172,7 +172,8 @@ class TestTunedForms:
         src = source_for((1, 1, sp.Rational(1, 2), 1, 1), (1, 1, 0, 0, 0), cmf=rt_pFq(3, 2, 4))
         by_digits = pl.identify(src, self.L2CHI, pl.IdentifySettings(ranking="digits"))
         by_excess = pl.identify(src, self.L2CHI, pl.IdentifySettings())
-        assert max(abs(int(c)) for c in by_digits.form[0] + by_digits.form[1]) > 10 ** 50
+        # 10^33.9 since the ladder runs every weight (was > 10^50); the excess pick has H ≈ 3
+        assert max(abs(int(c)) for c in by_digits.form[0] + by_digits.form[1]) > 10 ** 20
         assert by_excess.delta > by_digits.delta
 
     def test_unknown_ranking_raises(self, src_a):
