@@ -241,9 +241,16 @@ def dependence_digits(ic: IntegerColumn, deps: Sequence[Sequence[int]]) -> float
 
 
 def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
-    """Significant column dependences that grow with depth (a chance dependence does not)."""
-    out = []
-    for w in settings.dependence_weights:
+    """
+    Significant column dependences that grow with depth (a chance dependence does not): LLL at the
+    ``dependence_weights``, then window steps at weight = the strongest dependence's digits + ``window_margin`` until
+    no stronger one appears.  A combination of small dependences can hold far more digits and appear only above their
+    digits (4F3(½) shard 2070 at depth 4000: three dependences hold 845 digits, a combination of them 2396); the ladder's
+    weights must reach past it (:func:`dependence_digits`).
+    """
+    out: List[Tuple[int, ...]] = []
+
+    def search(w: int) -> None:
         for d in lt.column_relations(ic, w):
             if d in out:
                 continue
@@ -252,6 +259,16 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
                                      height_cap=10 ** (w + 1))
             if e > bar and e > sg.dependence_excess(ic_shallow, d):
                 out.append(d)
+
+    for w in settings.dependence_weights:
+        search(w)
+    for _ in range(settings.max_window_steps):
+        best = dependence_digits(ic, out)
+        if best < max(settings.dependence_weights):
+            break
+        search(int(best) + settings.window_margin)
+        if dependence_digits(ic, out) <= best:
+            break
     return out
 
 
@@ -367,17 +384,20 @@ class _Search:
         self.lattices += 1
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
-    def ladder(self, weights: Sequence[int], best: Optional[_Candidate] = None) -> Optional[_Candidate]:
+    def ladder(self, weights: Sequence[int], best: Optional[_Candidate] = None,
+               enough: Optional[float] = None) -> Optional[_Candidate]:
         """
-        LLL at each weight (ascending) until a form holds ``required_digits``.  It does not stop at the first accepted
+        LLL at each weight (ascending) until a form holds ``enough`` digits.  It does not stop at the first accepted
         form: a weaker one (lower convergence level, smaller coefficients) can win the lower weights while the strong
         form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527 at 1000).
         :param weights: The weights to try.
         :param best: A form already found (cached start); weights at or below its digits are skipped.
+        :param enough: Stop once the best form holds this many digits (default ``required_digits``).
         :return: The accepted form with the most digits, or None.
         """
+        enough = self.settings.required_digits if enough is None else enough
         for w in sorted(set(weights)):
-            if best is not None and best.digits >= self.settings.required_digits:
+            if best is not None and best.digits >= enough:
                 break
             if best is not None and w <= best.digits:
                 continue
@@ -553,8 +573,11 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         weights = list(settings.ladder_weights) + rungs + [dep_digits + w for w in settings.ladder_weights if dep_digits]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         best = search.window(max(cached, key=lambda c: c.digits), stop_at=top) if cached else None
-        if best is None or best.digits < settings.required_digits:
-            best = search.ladder(weights, best)
+        # A form holding fewer digits than the dependences may shadow a stronger one above them (4F3(½) shard 2070 at
+        # depth 4000: weak form 1555 digits, dependences 2396, strong form 18074).
+        enough = max(settings.required_digits, dep_digits)
+        if best is None or best.digits < enough:
+            best = search.ladder(weights, best, enough)
             best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
