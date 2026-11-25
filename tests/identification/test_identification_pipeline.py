@@ -304,3 +304,40 @@ class TestLineRule:
         src, _ = planted_scalar_source(sp.log(2), surplus=0)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_surplus_max=50))
         assert r.reason == pl.Reason.IDENTIFIED and abs(r.line_surplus) < 5
+
+
+class TestCmfTestFindings:
+    """Regressions from the CMF validation test (``context/investigations/identify_lll/cmf_test/``, 2026-11-25), walk
+    type 1, target log 2."""
+
+    @pytest.mark.timeout(300)
+    def test_ladder_continues_past_a_weak_form(self):
+        """4F3(½) shard 2070 #1: at weight 300 LLL accepts a weak form (389 digits, coefficients ≈ 10^4.9); the strong
+        form (4527 digits at 1000, coefficients ≈ 10^6.9, δ ≈ −0.33) appears only at weight 1000.  The ladder must not
+        stop at the first accepted form: a form below the required digits only sends the trajectory deeper (it was
+        identified at depth 4000 with the weak form, δ −0.94)."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((1, 4, -3, 4, -4, -1, 3), (0, 5, -1, 1, -5, -1, 1), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 1000
+        assert r.digits_fit > 4000
+        assert r.delta == pytest.approx(-0.333, abs=0.01)
+
+    @pytest.mark.timeout(300)
+    def test_weights_reach_past_the_column_dependences(self):
+        """3F2(½) shard 27 #0: the column's dependences hold 1282 digits at depth 2000 — more than the highest ladder
+        weight, so below them the lattice sees only the dependences and found "no form", although the form
+        (961,−464,27)/(1380,−720,60) holds ≈ 5119 digits there.  The weights must start above the dependence digits."""
+        src = source_for((1, -3, 1, -1, -4), (0, -1, 2, -1, -6))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(2000,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((961, -464, 27), (1380, -720, 60)))
+        assert r.digits_fit > 5000
+
+    def test_dependence_digits(self):
+        """Digits held by the inexact dependences (the largest); exact ones (d·v = 0) hide nothing and count 0."""
+        from dreamer.utils.identification.scoring import IntegerColumn
+        ic = IntegerColumn.from_rationals([sp.Integer(1), sp.Rational(1, 3) + sp.Rational(1, 10 ** 500), sp.Integer(0)])
+        assert pl.dependence_digits(ic, [(1, -3, 0)]) == pytest.approx(500 - sp.log(3, 10).evalf(), abs=1)
+        assert pl.dependence_digits(ic, [(0, 0, 1)]) == 0
+        assert pl.dependence_digits(ic, []) == 0
