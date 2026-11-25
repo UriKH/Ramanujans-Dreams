@@ -334,6 +334,20 @@ class TestCmfTestFindings:
         assert _canon(r.form) == _canon(((961, -464, 27), (1380, -720, 60)))
         assert r.digits_fit > 5000
 
+    @pytest.mark.timeout(600)
+    def test_weights_reach_past_hidden_dependences(self):
+        """4F3(½) shard 2070 #1 at depth 4000: the dependence search at weights 100/300 finds three small dependences
+        (≈ 845 digits), but a combination of them (coefficients ≈ 10^2.8) holds 2396 digits and shows up only at weight
+        ≥ 1000.  With the offset at 845 the ladder stopped on the weak form (1555 digits, H ≈ 10^4.9); the strong form
+        (18074 digits, H ≈ 10^6.9, δ ≈ −0.33) is visible only above 2396.  The dependence search must step up like the
+        form search."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((1, 4, -3, 4, -4, -1, 3), (0, 5, -1, 1, -5, -1, 1), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(4000,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.digits_fit > 18000
+        assert r.delta == pytest.approx(-0.333, abs=0.01)
+
     def test_dependence_digits(self):
         """Digits held by the inexact dependences (the largest); exact ones (d·v = 0) hide nothing and count 0."""
         from dreamer.utils.identification.scoring import IntegerColumn
