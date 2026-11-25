@@ -13,8 +13,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
 4. **Column dependences** D (LLL on v alone, < 1 ms): kept when significant and growing with depth.  Used by the
    rank safeguard and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the passing one with the most digits, then window steps
-   above it), else an LLL ladder of weights, then window steps at weight = best digits + margin until no stronger form
-   exists.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
+   above it); while no form holds the required digits, an LLL ladder of weights — the ladder weights, the eigen rungs,
+   and the ladder weights shifted above the digits the column dependences hold (below those the lattice sees only the
+   dependences) — continued past weaker accepted forms; then window steps at weight = best digits + margin until no
+   stronger form exists.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
@@ -220,6 +222,24 @@ def form_converges(cols: Dict[int, Sequence], form: Form, bound: sp.Rational) ->
     return all(abs(n1 * d2 - n2 * d1) * bq < bp * abs(d1 * d2) for (n1, d1), (n2, d2) in zip(vals, vals[1:]))
 
 
+def dependence_digits(ic: IntegerColumn, deps: Sequence[Sequence[int]]) -> float:
+    """
+    Digits the column's inexact dependences hold, −log10(|d·v| / max|v|) — the largest.  Up to that many digits the
+    column lies on a rational subspace and carries no information about L, so a lattice of lower weight sees only the
+    dependences (3F2(½) shard 27: 1282 digits at depth 2000).  Exact dependences (d·v = 0, e.g. a vanishing entry) hide
+    nothing and count 0.
+    :param ic: The column.
+    :param deps: Its dependences.
+    :return: Digits (0 without inexact dependences).
+    """
+    out = 0.0
+    for d in deps:
+        r = abs(ic.dot(d))
+        if r:
+            out = max(out, log10_int(ic.amax) - log10_int(r))
+    return out
+
+
 def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
     """Significant column dependences that grow with depth (a chance dependence does not)."""
     out = []
@@ -347,12 +367,26 @@ class _Search:
         self.lattices += 1
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
-    def ladder(self, extra_weights: Sequence[int] = ()) -> Optional[_Candidate]:
-        for w in list(self.settings.ladder_weights) + sorted(extra_weights):
+    def ladder(self, weights: Sequence[int], best: Optional[_Candidate] = None) -> Optional[_Candidate]:
+        """
+        LLL at each weight (ascending) until a form holds ``required_digits``.  It does not stop at the first accepted
+        form: a weaker one (lower convergence level, smaller coefficients) can win the lower weights while the strong
+        form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527 at 1000).
+        :param weights: The weights to try.
+        :param best: A form already found (cached start); weights at or below its digits are skipped.
+        :return: The accepted form with the most digits, or None.
+        """
+        for w in sorted(set(weights)):
+            if best is not None and best.digits >= self.settings.required_digits:
+                break
+            if best is not None and w <= best.digits:
+                continue
             good = self.lll(w)
             if good:
-                return max(good, key=lambda c: c.digits)
-        return None
+                top = max(good, key=lambda c: c.digits)
+                if best is None or top.digits > best.digits:
+                    best = top
+        return best
 
     def window(self, best: _Candidate, steps: Optional[int] = None, stop_at: Optional[float] = None) -> _Candidate:
         """
@@ -515,11 +549,12 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         # A form at level ℓ holds ≈ ℓ digits; LLL at a weight slightly below ℓ (0.9ℓ) reaches it when the ladder's
         # weights stay below (3F2 row 128: form at the lower level, 2679 digits).
         rungs = [int(0.9 * lv) for lv in levels if 0.9 * lv > max(settings.ladder_weights)]
+        dep_digits = int(dependence_digits(ic, deps))
+        weights = list(settings.ladder_weights) + rungs + [dep_digits + w for w in settings.ladder_weights if dep_digits]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
-        if cached:
-            best = search.window(max(cached, key=lambda c: c.digits), stop_at=top)
-        else:
-            best = search.ladder(rungs)
+        best = search.window(max(cached, key=lambda c: c.digits), stop_at=top) if cached else None
+        if best is None or best.digits < settings.required_digits:
+            best = search.ladder(weights, best)
             best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
