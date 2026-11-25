@@ -348,6 +348,20 @@ class TestCmfTestFindings:
         assert r.digits_fit > 18000
         assert r.delta == pytest.approx(-0.333, abs=0.01)
 
+    @pytest.mark.timeout(600)
+    def test_window_starts_from_the_best_ranked_form(self):
+        """4F3(½) shard 7590 #2 at depth 2000: the dependences hold 4390 digits, more than the genuine form
+        (192,−72,−296,44)/(−768,666,−552,69) (3807 digits, δ ≈ −0.729).  Weights below them return a weaker family
+        (H ≈ 10^1.8, 3383 digits, δ −0.797); weights above return dependence-tuned forms (H ≥ 10^337) with more digits
+        but a lower excess.  Window steps started from the form with the most digits (a tuned one) and never searched
+        just above the weaker form, where the genuine form appears; they must start from the best-ranked form."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((-4, -8, -8, 2, -10, -2, -6), (0, -4, -9, 2, -10, 0, -4), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(2000,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((192, -72, -296, 44), (-768, 666, -552, 69)))
+        assert r.delta == pytest.approx(-0.7287, abs=2e-3)
+
     def test_dependence_digits(self):
         """Digits held by the inexact dependences (the largest); exact ones (d·v = 0) hide nothing and count 0."""
         from dreamer.utils.identification.scoring import IntegerColumn
