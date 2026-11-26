@@ -572,7 +572,8 @@ def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[Li
 
 
 def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: IntegerColumn, depth: int,
-                     d_depth: int, settings: IdentifySettings) -> Optional[Tuple[_Candidate, _Held]]:
+                     d_depth: int, settings: IdentifySettings,
+                     unit_levels: Sequence[float] = ()) -> Optional[Tuple[_Candidate, _Held]]:
     """
     The "level" choice (scalar target): a form that is a property of the trajectory's recurrence, the same at every
     fit depth once it holds the required digits (user 2026-11-26: "only the linear recurrence the trajectory produces
@@ -589,6 +590,9 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        rate, gains differing by prefactor noise only; 4F3(½) shard 4830: 10.3 against 10.0 digits/step — the excess
        ranking chose the slower form at shallow depths).  Measured over the span N → 1.25N, not extrapolated: two
        forms of one level gained 7975.5 and 7967.8 digits·(rate × 1.25N) at depth 8000 but within 2 digits over the span.
+       With the exact eigen levels (``unit_levels``, pFq) each candidate is assigned to its nearest level by its digits
+       per step at 1.25N instead, so close levels separate at every depth (4F3(½) shard 4140: 3.0363 and 3.0622
+       digits/step, 8 digits apart over the span at N = 1000).
     4. **Reduced denominator, then size.**  In the level: the smallest reduced denominator of p·v/q·v at 1.25N (= the
        best δ; user's decision "pick one with better delta at 1.25N") when smaller by more than the margin, else the
        smallest height, then a fixed order.
@@ -635,10 +639,17 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                 break
     # 3. top convergence level; one LLL call at the level's own digits − margin returns its small members (4F3(½)
     # shard 690 at depth 8000: two forms of one level, only the larger returned by the other weights)
+    def exact_level(c: _Candidate) -> int:
+        per_step = held(c).digits / d_depth
+        return min(range(len(unit_levels)), key=lambda k: abs(unit_levels[k] - per_step))
+
     def top_level() -> List[_Candidate]:
         pool = [c for c in search.seen.values() if passes(c)]
         if not pool:
             return []
+        if unit_levels:
+            top_k = max(exact_level(c) for c in pool)
+            return [c for c in pool if exact_level(c) == top_k]
         top = max(rate(c) for c in pool)
         return [c for c in pool if (top - rate(c)) * (d_depth - depth) <= m_digits]
     level = top_level()
@@ -785,7 +796,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             if held is None:
                 return Identification(Reason.WALK_FAILED, lattices=lattices)
             n_lll = search.lattices
-            choice = _choose_by_level(search, ics, IntegerColumn.from_rationals(held), depth, d_depth, settings)
+            choice = _choose_by_level(search, ics, IntegerColumn.from_rationals(held), depth, d_depth, settings,
+                                      eigen.unit_levels if eigen is not None else ())
             lattices += search.lattices - n_lll
             if choice is None:
                 last_failure = Reason.HELD_OUT_FAILED     # tuned forms only; the genuine one may hold deeper
