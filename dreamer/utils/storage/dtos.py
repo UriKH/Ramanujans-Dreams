@@ -186,9 +186,9 @@ class TrajectoryDTO:
     delta_depth: Optional[int] = None
     identify_digits: Optional[float] = None
     identify_excess: Optional[float] = None
-    # ``identify_surplus``: digits of the form above a line through the origin over 0.9N, 0.95N, N, 1.25N (held-out
-    # line rule, 2026-11-24; ≈ 0 for a genuine form, large for a form tuned to the fit depth).
-    identify_surplus: Optional[float] = None
+    # ``identify_line_deficit``: digits the form misses at the delta depth against the line through the origin and its
+    # digits at the fit depth (held-out line rule, 2026-11-26; ≈ 0 genuine, large for a form tuned to the fit depth).
+    identify_line_deficit: Optional[float] = None
     code_version: Optional[Dict[str, Any]] = None
     # ``identify_note``: how identification was reached when not directly (e.g. on another column).
     # ``original_start_point``: set on a row produced from the start shifted one step along the direction (the
@@ -209,7 +209,7 @@ class TrajectoryDTO:
         "identified", "delta", "p_vector", "q_vector",
         "walk_type", "walk_depth", "config_fingerprint", "projection_column",
         "recurrence_relation", "recurrence_order",
-        "identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_surplus", "code_version",
+        "identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_line_deficit", "code_version",
         "identify_note", "original_start_point",
     )
 
@@ -251,7 +251,7 @@ class TrajectoryDTO:
             delta_depth=d.get("delta_depth"),
             identify_digits=d.get("identify_digits"),
             identify_excess=d.get("identify_excess"),
-            identify_surplus=d.get("identify_surplus"),
+            identify_line_deficit=d.get("identify_line_deficit"),
             code_version=d.get("code_version"),
             identify_note=d.get("identify_note"),
             original_start_point=_restore_vec(d.get("original_start_point")),

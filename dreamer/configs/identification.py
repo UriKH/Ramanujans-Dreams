@@ -76,13 +76,13 @@ class IdentificationConfig(Configurable):
                   "depth, otherwise the next depth of DEPTH_LADDER is tried."},
     )
 
-    LINE_SURPLUS_MAX: Optional[float] = field(
-        default=None,
-        metadata={"description": "Held-out line rule (user 2026-11-24): a form's digits at 0.9N, 0.95N, N and the delta "
-                  "depth must lie on a line through the origin; a form holding more than this many digits above "
-                  "it (a form tuned to the fit depth N) is rejected. None (default): the surplus is computed and "
-                  "stored (identify_surplus) but not enforced, until the CMF validation test sets the bound "
-                  "(context/investigations/identify_lll/cmf_test/)."},
+    LINE_MARGIN: Optional[float] = field(
+        default=10.0,
+        metadata={"description": "Held-out line rule (user 2026-11-26): a form must hold at least "
+                  "DELTA_DEPTH_FACTOR * D(N) - LINE_MARGIN digits at the delta depth, D(N) = its digits at the fit "
+                  "depth (line through the origin). One-sided: faster-than-linear growth (e.g. 1F1) passes; a fixed "
+                  "margin in digits, since a genuine form misses at most ~4 digits at any depth while a form tuned "
+                  "to N misses its tuning. The deficit is stored per row (identify_line_deficit). None: report only."},
     )
 
 identification_config: IdentificationConfig = IdentificationConfig()
