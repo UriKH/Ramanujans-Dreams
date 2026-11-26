@@ -171,6 +171,9 @@ class SearcherModV1(SearcherModScheme):
                 pool=pool,
                 shard_idx=shard_idx,
             )
+        # shard consolidation pass, after the writer flushed (no-op unless rows recorded columns)
+        from dreamer.search.searchers.shard_consolidation import consolidate_shard
+        consolidate_shard(output_path, identified_consts)
 
         Logger(
             f"Finished deep search on shard {shard_id}",

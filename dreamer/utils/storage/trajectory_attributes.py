@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from functools import lru_cache, cached_property
 from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 
@@ -379,6 +380,12 @@ def build_trajectory_dtos(
         delta, p, q, ided, extra = handler.compute_for_constant(
             c_sympy, sync_attributes=row_attrs, info=info,
         )
+        if ided and not is_joint_value(c_sympy) and config.system.EXPORT_SEARCH_RESULTS:
+            # shard consolidation pass: this row's columns to the shard's temporary folder (no-op when off)
+            from dreamer.search.searchers.shard_consolidation import record_columns
+            record_columns(handler, info.get("identification_result"), trajectory_id=trajectory_id,
+                           constant_name=c_name,
+                           output_path=os.path.join(config.system.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl"))
         if extra:
             extra["fingerprints"] = computed_fingerprints(extra, walk_depth)
 
@@ -2202,6 +2209,8 @@ class TrajectoryAttributesHandler:
             if info is not None:
                 info.update(self.identification_info())
                 info["shifted_handler"] = self.shifted_start_handler(constant)
+                # the pipeline's result for this constant (cleared from the cache below) — the shard consolidation pass
+                info["identification_result"] = self._utility_cache.get("identification")
             extra: dict = {}
             if sync_attributes:
                 # Local import avoids a module-load cycle with attribute_registry.

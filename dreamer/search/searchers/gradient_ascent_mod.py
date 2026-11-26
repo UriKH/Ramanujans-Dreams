@@ -27,6 +27,7 @@ from dreamer.search.methods.gradient_ascent import (
     SearchStalled,
 )
 from dreamer.search.searchers.micro_climb_finalize import finalize_best_trajectories
+from dreamer.search.searchers.shard_consolidation import consolidate_shard
 from dreamer.utils.constants.constant import Constant
 from dreamer.utils.logger import Logger
 from dreamer.utils.schemes.module import CatchErrorInModule
@@ -160,6 +161,8 @@ class GradientAscentMod(SearcherModScheme):
                 shard_encoding_str=shard_encoding_str,
                 output_path=output_path,
             )
+            # shard consolidation pass (no-op unless rows recorded columns)
+            consolidate_shard(output_path, identified_consts)
         finally:
             if eval_pool is not None:
                 eval_pool.close()

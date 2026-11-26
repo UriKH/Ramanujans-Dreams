@@ -311,6 +311,16 @@ class SearchConfig(Configurable):
     # (K = ceil(log2(SEARCH_MAX_TRAJ_LEN / |primitive ray|))); the final level's
     # probe is projected back down to the nearest in-cone max-length ray by
     # snap_to_trajectory.  No round-count knob — the resolution IS the bound.
+    CONSOLIDATE_SHARD_FORMS: bool = field(
+        default=True,
+        metadata={"description": "Shard consolidation pass (2026-11-26): after a shard's search every identified "
+                  "trajectory is offered the shard's distinct forms; a form enters only if it passes every "
+                  "identification check on that trajectory's own columns, then the same choice decides. The result "
+                  "then does not depend on the order trajectories were identified in (the shard cache shows a "
+                  "trajectory only the forms found before it). Columns go to a temporary file per row "
+                  "(<shard>.jsonl.consolidate/), removed after the pass; changed rows get a patch line."},
+    )
+
     ENABLE_MICRO_HILL_CLIMB: bool = field(
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
