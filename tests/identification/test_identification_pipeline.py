@@ -451,6 +451,17 @@ class TestCmfTestFindings:
             assert r.reason == pl.Reason.IDENTIFIED, direction
             assert _canon(r.form) == _canon(F), direction
 
+    @pytest.mark.timeout(1200)
+    def test_small_member_of_the_level_is_found(self):
+        """4F3(½) shard 690 #1 at depth 8000 (CMF test 2026-11-26, the 4N check): the level holds two different forms,
+        (2,−3,−3,1)/(−4,2,−1,1) and (0,8,8,−3)/(−6,9,0,−3), same digits and δ; at this depth LLL returned only the larger
+        one (the smaller at N and 2N).  One LLL call at the level's own digits − margin returns the smaller one."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((-3, 1, 4, -3, -1, -5, 3), (-2, 1, 5, -4, -1, -4, 5), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(8000,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((2, -3, -3, 1), (-4, 2, -1, 1)))
+
     def test_dependence_levels(self):
         """Distinct digit levels of the inexact dependences, ascending, levels within ``gap`` of the last kept one merged;
         exact dependences hold no level."""
