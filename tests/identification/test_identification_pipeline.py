@@ -363,6 +363,20 @@ class TestCmfTestFindings:
         assert _canon(r.form) == _canon(((192, -72, -296, 44), (-768, 666, -552, 69)))
         assert r.delta == pytest.approx(-0.7287, abs=2e-3)
 
+    @pytest.mark.timeout(1200)
+    def test_weights_above_every_dependence_level(self):
+        """4F3(½) shard 3450 #4 at depth 5493 (depth scan, 2026-11-26): dependences hold ≈ 1162 digits and one,
+        (264, −6, −74, −15), holds 6032; the form (492,3580,2161,347)/(936,5186,3054,485) holds 2986.  The weights jumped
+        from 1000 (the 1162-digit dependences crowd the lattice) to 6032 + w (the form is invisible) and the search found
+        "no form" — the trajectory was identified at shallower depths.  Weights must sit above EVERY dependence level
+        (LLL at 1192 finds the form)."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((2, 2, 10, 6, 8, 8, 4), (1, 1, 5, 2, 4, 2, 1), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(5493,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.digits_fit > 2900
+        assert r.delta == pytest.approx(-0.825, abs=0.01)
+
     def test_dependence_digits(self):
         """Digits held by the inexact dependences (the largest); exact ones (d·v = 0) hide nothing and count 0."""
         from dreamer.utils.identification.scoring import IntegerColumn
