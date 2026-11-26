@@ -259,6 +259,24 @@ class TestEigenLevels:
         assert r.reason == pl.Reason.IDENTIFIED and r.digits_fit > 2000
 
 
+    @pytest.mark.timeout(900)
+    def test_exact_levels_separate_close_rates(self):
+        """4F3(½) shard 4140 #1: exact levels 3.0363 and 3.0622 digits/step.  Over N → 1.25N at N = 1000 the two forms
+        differ by ≈ 8 digits — inside the 10-digit margin, so the smaller (10^7.7, the slower level) won at N and the
+        faster (10^12.4) at 2N and 4N.  With the exact levels each candidate is assigned to its nearest level (digits
+        per step at 1.25N): the faster level wins at every depth."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-10, -4, -10, -6, -2, -8, -2), (-2, -1, -2, 0, 0, -1, 0)
+        fast = ((1748731950000, -1067616735330, 208744794392, -12402655733),
+                (2522886912000, -1540245369600, 301155079680, -17893249920))
+        src = source_for(start, direction, cmf=cmf)
+        info = self._info(start, direction, cmf=cmf)
+        for depth in (1000, 2000):
+            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,)), eigen=info)
+            assert r.reason == pl.Reason.IDENTIFIED, depth
+            assert _canon(r.form) == _canon(fast), depth
+
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
     planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
