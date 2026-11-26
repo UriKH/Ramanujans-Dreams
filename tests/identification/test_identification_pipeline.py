@@ -313,10 +313,22 @@ class TestEigenLevels:
 
     @pytest.mark.timeout(900)
     def test_unresolved_faster_level_is_flagged(self):
-        """4F3(½) shard 4140 #1 at depth 325, where its form first holds 1000 digits: the next faster level (3.0622 vs
-        3.0363 digits/step) is only 8 digits away — no LLL weight separates forms that close.  User 2026-11-26: no
-        deeper walk in production — the form is identified at this depth with a note (lower assurance; the
-        verification run walks deeper)."""
+        """3F2(½) shard 108 #1 at depth 1000: the next faster exact level is 0.0057 digits/step away (5.7 digits) — no
+        LLL weight separates forms that close, so a faster form cannot be excluded.  User 2026-11-26: no deeper walk
+        in production — identified at this depth with a note (lower assurance; verification runs walk deeper).  LIReC
+        finds no form on this trajectory at all."""
+        start, direction = (-1, 1, -1, -2, 3), (-2, 1, -2, -3, 1)
+        src = source_for(start, direction)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction))
+        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 1000
+        assert _canon(r.form) == _canon(((4, 29, 9), (5, 42, 13)))
+        assert r.note is not None and "faster eigen level" in r.note
+
+    @pytest.mark.timeout(900)
+    def test_required_digits_send_close_levels_deeper(self):
+        """4F3(½) shard 4140 #1 at depth 325: no form holds the required 1000 digits there (the faster form is not
+        resolved from the slower level, 8 digits apart) — the digit requirement, not a level rule, sends it deeper; at
+        650 the faster form (10^12.4) is found and the levels are resolved (no note)."""
         from ramanujantools.cmf import pFq as rt_pFq
         cmf = rt_pFq(4, 3, sp.Rational(1, 2))
         start, direction = (-10, -4, -10, -6, -2, -8, -2), (-2, -1, -2, 0, 0, -1, 0)
@@ -325,11 +337,9 @@ class TestEigenLevels:
         src = source_for(start, direction, cmf=cmf)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(325, 650)),
                         eigen=self._info(start, direction, cmf=cmf))
-        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 325
-        assert r.note is not None and "faster eigen level" in r.note
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(650,)),
-                        eigen=self._info(start, direction, cmf=cmf))
-        assert _canon(r.form) == _canon(fast) and (r.note is None or "faster eigen level" not in r.note)
+        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 650
+        assert _canon(r.form) == _canon(fast)
+        assert r.note is None or "faster eigen level" not in r.note
 
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
