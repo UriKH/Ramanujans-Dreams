@@ -295,6 +295,40 @@ class TestEigenLevels:
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(F13)
 
+    @pytest.mark.timeout(900)
+    def test_smallest_member_of_a_level_by_combinations(self):
+        """4F3(½) shard 4830 #0 at depths 129 and 172 (1.5, 2 × the depth of 1000 digits): one level holds three
+        different forms (coefficients 10^7.49, 10^7.6, 10^7.71, equal δ ≈ −0.34); LLL returned the larger ones there and
+        the 10^7.49 form elsewhere.  Small integer combinations of the level's members return the smallest."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-4, -10, -4, -8, -6, -2, 2), (-1, -8, -1, -8, -6, 0, 6)
+        F = ((26294368, 11987522, -6388866, 589725), (-31178560, 30650550, -9427670, 809445))
+        src = source_for(start, direction, cmf=cmf)
+        info = self._info(start, direction, cmf=cmf)
+        for depth in (129, 172):
+            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,), required_digits=1000), eigen=info)
+            assert r.reason == pl.Reason.IDENTIFIED, depth
+            assert _canon(r.form) == _canon(F), depth
+
+    @pytest.mark.timeout(900)
+    def test_unresolved_faster_level_sends_deeper(self):
+        """4F3(½) shard 4140 #1 at depth 325, where its form first holds 1000 digits: the next faster level (3.0622 vs
+        3.0363 digits/step) is only 8 digits away — no LLL weight separates forms that close, and the faster form is
+        not found.  With exact levels the pipeline knows a faster level could hide within the margin and goes deeper
+        (the gap grows with depth: 26 digits at 1000); at 650 the faster form (10^12.4) is found."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-10, -4, -10, -6, -2, -8, -2), (-2, -1, -2, 0, 0, -1, 0)
+        fast = ((1748731950000, -1067616735330, 208744794392, -12402655733),
+                (2522886912000, -1540245369600, 301155079680, -17893249920))
+        src = source_for(start, direction, cmf=cmf)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(325, 650)),
+                        eigen=self._info(start, direction, cmf=cmf))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.fit_depth == 650
+        assert _canon(r.form) == _canon(fast)
+
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
     planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
