@@ -14,7 +14,7 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    rank safeguard and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
    it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
-   weights, the eigen rungs, and the ladder weights shifted above EVERY digit level the column dependences hold (below a
+   weights, the eigen rungs (0.9 × each level and the midpoint of consecutive levels), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
    level the lattice sees those dependences; a form between two levels is visible only just above the lower one) — with no early stop; then window steps from the best-ranked form at
    weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
@@ -763,6 +763,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         # A form at level ℓ holds ≈ ℓ digits; LLL at a weight slightly below ℓ (0.9ℓ) reaches it when the ladder's
         # weights stay below (3F2 row 128: form at the lower level, 2679 digits).
         rungs = [int(0.9 * lv) for lv in levels if 0.9 * lv > max(settings.ladder_weights)]
+        # A form of level k+1 is visible only at weights between level k and level k+1 (below, the level-k forms are
+        # shorter vectors; above, it cannot be seen): one rung at each midpoint (4F3(½) shard 4830 at depth 118:
+        # levels 1196 / 1250, both 0.9 × rungs below 1196).
+        rungs += [int((a + b) / 2) for a, b in zip(levels, levels[1:]) if (a + b) / 2 > max(settings.ladder_weights)]
         dep_levels = dependence_levels(ic, deps, min(settings.ladder_weights))
         weights = list(settings.ladder_weights) + rungs + [int(lv) + w for lv in dep_levels for w in settings.ladder_weights]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
