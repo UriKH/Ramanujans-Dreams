@@ -277,6 +277,24 @@ class TestEigenLevels:
             assert r.reason == pl.Reason.IDENTIFIED, depth
             assert _canon(r.form) == _canon(fast), depth
 
+    @pytest.mark.timeout(900)
+    def test_rung_between_two_close_levels(self):
+        """4F3(½) shard 4830 #2 at depth 118 (depth scan 2026-11-26): exact levels 10.1375 and 10.5907 digits/step,
+        ≈ 1196 and 1250 digits.  The faster form (coefficients ≈ 10^13) is visible to LLL only at a weight between the
+        two: below 1196 the slower forms (≈ 10^7.5) are shorter vectors, above 1250 it cannot be seen.  The rungs at
+        0.9 × each level (1076, 1124) both sat below the lower one, so the slower level won at this depth only (the
+        faster one at 94, 141 and deeper).  A rung between consecutive levels finds it."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-4, -10, -4, -8, -6, -2, 2), (-2, -8, 0, -8, -7, 0, 6)
+        F13 = ((6715846148672, -5446381606878, 1419834539902, -110956929873),
+               (9688917934080, -7857467735040, 2048388249600, -160077012480))
+        src = source_for(start, direction, cmf=cmf)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(118,)),
+                        eigen=self._info(start, direction, cmf=cmf))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(F13)
+
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
     planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
