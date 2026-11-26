@@ -59,11 +59,13 @@ def test_handler_follows_the_section(monkeypatch):
     assert h.identified() and h.delta_depth() == 2500
 
 
-def test_line_surplus_bound_reaches_the_pipeline(monkeypatch):
-    """The held-out line rule's bound comes from ``identification.LINE_SURPLUS_MAX`` (None = report only)."""
-    assert config.identification.LINE_SURPLUS_MAX is None
-    monkeypatch.setattr(config.identification, "LINE_SURPLUS_MAX", 50.0)
-    assert _handler()._identify_settings().line_surplus_max == 50.0
+def test_line_margin_reaches_the_pipeline(monkeypatch):
+    """The held-out line rule's margin comes from ``identification.LINE_MARGIN`` (default 10 digits; None = report
+    only)."""
+    assert config.identification.LINE_MARGIN == 10.0
+    assert _handler()._identify_settings().line_margin == 10.0
+    monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
+    assert _handler()._identify_settings().line_margin is None
 
 
 class TestLLLEngine:

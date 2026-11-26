@@ -277,36 +277,49 @@ def planted_scalar_source(L, surplus=0):
 
 
 class TestLineRule:
-    """Held-out line rule (user 2026-11-24, R2): a genuine form's digits grow along a line through the origin over
-    0.9N, 0.95N, N and 1.25N; a form tuned to the fit depth holds a constant surplus above it.  The surplus is reported
-    for every identification; ``line_surplus_max`` (None = report only) rejects forms above it."""
+    """Held-out line rule (user 2026-11-26, R2 (h)): "the line should be from N to 1.25N".  A genuine form's digits
+    grow along a line through the origin, so it holds about 1.25·D(N) digits at 1.25N; the deficit 1.25·D(N) −
+    D(1.25N) is reported for every identification and a form whose deficit exceeds ``line_margin`` (10 digits,
+    one-sided) is rejected.  Data (``context/investigations/identify_lll/line_rule/``): genuine forms miss ≤ 3.8 digits
+    at any depth; forms tuned to N miss 24 and more; forms converging faster than linearly (1F1, e) hold MORE digits
+    than the line (deficit down to −1087) and must pass — so the rule is one-sided and the margin fixed, not relative."""
 
-    def test_surplus_of_exact_line_is_zero(self):
-        assert pl.line_surplus({900: 1800.0, 950: 1900.0, 1000: 2000.0, 1250: 2500.0}) == pytest.approx(0, abs=1e-9)
+    def test_deficit_of_a_line_is_zero(self):
+        assert pl.line_deficit(2000.0, 2500.0, 1.25) == pytest.approx(0)
 
-    def test_surplus_of_shifted_line(self):
-        assert pl.line_surplus({900: 2100.0, 950: 2200.0, 1000: 2300.0, 1250: 2800.0}) == pytest.approx(300)
+    def test_deficit_of_a_constant_offset(self):
+        """digits = s·d + B: the deficit is 0.25·B."""
+        assert pl.line_deficit(2000.0 + 300, 2500.0 + 300, 1.25) == pytest.approx(75)
 
-    def test_genuine_form_reports_small_surplus(self, src_a):
+    def test_genuine_form_reports_small_deficit(self, src_a):
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
         assert r.reason == pl.Reason.IDENTIFIED
-        assert r.line_surplus is not None and abs(r.line_surplus) < 20
+        assert r.line_deficit is not None and abs(r.line_deficit) < 5
 
-    def test_planted_surplus_is_measured(self):
+    def test_planted_offset_is_measured_when_report_only(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=300)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_margin=None))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.line_deficit == pytest.approx(75, abs=5)
+
+    def test_planted_offset_is_rejected_by_default(self):
         src, _ = planted_scalar_source(sp.log(2), surplus=300)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings())
-        assert r.reason == pl.Reason.IDENTIFIED
-        assert r.line_surplus == pytest.approx(300, abs=5)
-
-    def test_surplus_above_the_bound_is_rejected(self):
-        src, _ = planted_scalar_source(sp.log(2), surplus=300)
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_surplus_max=50))
         assert r.reason != pl.Reason.IDENTIFIED and r.form is None
 
-    def test_surplus_below_the_bound_passes(self):
+    def test_no_offset_passes_by_default(self):
         src, _ = planted_scalar_source(sp.log(2), surplus=0)
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_surplus_max=50))
-        assert r.reason == pl.Reason.IDENTIFIED and abs(r.line_surplus) < 5
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED and abs(r.line_deficit) < 5
+
+    @pytest.mark.timeout(300)
+    def test_faster_than_linear_growth_passes(self):
+        """1F1(1) shard 5 #0 (target e, CMF test): digits grow like d·log d, 240 digits MORE than the line at 1.25N."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for((-1, -2), (-1, -2), cmf=rt_pFq(1, 1, 1))
+        r = pl.identify(src, sp.E, pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.line_deficit < -100
 
 
 class TestCmfTestFindings:
