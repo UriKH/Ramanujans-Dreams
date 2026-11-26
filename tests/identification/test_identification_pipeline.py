@@ -392,6 +392,65 @@ class TestCmfTestFindings:
         assert r.digits_fit > 2900
         assert r.delta == pytest.approx(-0.825, abs=0.01)
 
+    # ----- form choice independent of the fit depth (R2 (m), (n); depth scan + prototype 2026-11-26,
+    # ``context/investigations/identify_lll/family/``).  The chosen p, q must be a property of the trajectory's
+    # recurrence, not of the depth: the same at every fit depth once the form holds the required digits.
+
+    @pytest.mark.timeout(900)
+    def test_faster_level_wins_at_every_depth(self):
+        """4F3(½) shard 4830 #1: the form with coefficients ≈ 10^13 gains ≈ 10.3 digits/step, three forms with ≈ 10^7.5
+        only ≈ 10.0.  The excess ranking traded the rate for the coefficient size and chose a slower form at shallow
+        depths (δ −0.33 instead of −0.04; "low precision" at 96).  The fastest convergence level must win at every
+        depth."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        F13 = ((6715846148672, -5446381606878, 1419834539902, -110956929873),
+               (9688917934080, -7857467735040, 2048388249600, -160077012480))
+        src = source_for((-4, -10, -4, -8, -6, -2, 2), (-2, -8, 0, -7, -7, 0, 7), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        for depth in (96, 192, 1000):
+            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,)))
+            assert r.reason == pl.Reason.IDENTIFIED, depth
+            assert _canon(r.form) == _canon(F13), depth
+            assert r.delta == pytest.approx(-0.04, abs=0.02)
+
+    @pytest.mark.timeout(900)
+    def test_form_hidden_behind_tuned_forms_is_found(self):
+        """4F3(½) shard 7590 #3: at most depths LLL returns forms with coefficients ≈ 10^11 tuned to N along a hidden
+        dependence (≈ 26 digits more at N, exactly the genuine form's digits at 1.25N — the line rule rejects them);
+        the genuine form (192,−72,−296,44)/(−768,666,−552,69) is not among the candidates.  LLL at the weight the
+        held-out digits point to, D(1.25N)/1.25 − margin, finds it — at every depth."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        F = ((192, -72, -296, 44), (-768, 666, -552, 69))
+        src = source_for((-4, -8, -8, 2, -10, -2, -6), (0, -5, -9, 2, -10, 0, -4), cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        for depth in (752, 1000, 1504):
+            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,)))
+            assert r.reason == pl.Reason.IDENTIFIED, depth
+            assert _canon(r.form) == _canon(F), depth
+            assert r.delta == pytest.approx(-0.66, abs=0.01)
+
+    @pytest.mark.timeout(600)
+    def test_smallest_reduced_denominator_among_equivalent_forms(self):
+        """3F2(½) shard 108 #1 (user's decision 2026-11-26: "pick one with better delta at 1.25N"): forms differing by
+        the column dependence (−13, 0, 1) hold the same digits, but their integers p·v, q·v share very different common
+        factors: δ −0.43 for q = (−21,42,15), +0.10 for q = (5,42,13)."""
+        src = source_for((-1, 1, -1, -2, 3), (-2, 1, -2, -3, 1))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((4, 29, 9), (5, 42, 13)))
+        assert r.delta > 0.05
+
+    @pytest.mark.timeout(900)
+    def test_one_fixed_representative(self):
+        """4F3(1) shard 1838 (target ζ(3); user's decision 2026-11-26: one fixed representative): the four
+        trajectories returned four different p, q, all equivalent along the column dependences.  p and q reduced to
+        the nearest lattice points of the dependences the form absorbs give one form for the shard."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        F = ((1156, -2865, 913), (960, -2384, 760))
+        for direction in ((4, 6, -3, -6, 3, 1, -1), (4, 7, -3, -6, 3, 1, -1)):
+            src = source_for((2, 2, -3, -4, 1, 1, -1), direction, cmf=rt_pFq(4, 3, 1))
+            r = pl.identify(src, sp.zeta(3), pl.IdentifySettings())
+            assert r.reason == pl.Reason.IDENTIFIED, direction
+            assert _canon(r.form) == _canon(F), direction
+
     def test_dependence_levels(self):
         """Distinct digit levels of the inexact dependences, ascending, levels within ``gap`` of the last kept one merged;
         exact dependences hold no level."""
