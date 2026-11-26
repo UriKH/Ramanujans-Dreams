@@ -14,8 +14,8 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    rank safeguard and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
    it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
-   weights, the eigen rungs, and the ladder weights shifted above the digits the column dependences hold (below those
-   the lattice can see only the dependences) — with no early stop; then window steps from the best-ranked form at
+   weights, the eigen rungs, and the ladder weights shifted above EVERY digit level the column dependences hold (below a
+   level the lattice sees those dependences; a form between two levels is visible only just above the lower one) — with no early stop; then window steps from the best-ranked form at
    weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
@@ -237,6 +237,26 @@ def dependence_digits(ic: IntegerColumn, deps: Sequence[Sequence[int]]) -> float
         r = abs(ic.dot(d))
         if r:
             out = max(out, log10_int(ic.amax) - log10_int(r))
+    return out
+
+
+def dependence_levels(ic: IntegerColumn, deps: Sequence[Sequence[int]], gap: float) -> List[float]:
+    """
+    The distinct digit levels of the column's inexact dependences, ascending; levels closer than ``gap`` to the last
+    kept one are merged into it (one LLL weight above a level covers the levels just below it).  The form search puts
+    weights above EVERY level, not only the highest: between two levels a form can be visible only there (4F3(½) shard
+    3450 at depth 5493: dependences at 1162 and 6032 digits, the form at 2986 — weight 1000 sees the 1162-digit
+    dependences, weights above 6032 cannot see the form).
+    :param ic: The column.
+    :param deps: Its dependences.
+    :param gap: Merge distance in digits (the smallest ladder weight).
+    :return: Levels in digits (empty without inexact dependences).
+    """
+    levels = sorted(log10_int(ic.amax) - log10_int(abs(ic.dot(d))) for d in deps if ic.dot(d))
+    out: List[float] = []
+    for lv in levels:
+        if not out or lv - out[-1] >= gap:
+            out.append(lv)
     return out
 
 
@@ -570,8 +590,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         # A form at level ℓ holds ≈ ℓ digits; LLL at a weight slightly below ℓ (0.9ℓ) reaches it when the ladder's
         # weights stay below (3F2 row 128: form at the lower level, 2679 digits).
         rungs = [int(0.9 * lv) for lv in levels if 0.9 * lv > max(settings.ladder_weights)]
-        dep_digits = int(dependence_digits(ic, deps))
-        weights = list(settings.ladder_weights) + rungs + [dep_digits + w for w in settings.ladder_weights if dep_digits]
+        dep_levels = dependence_levels(ic, deps, min(settings.ladder_weights))
+        weights = list(settings.ladder_weights) + rungs + [int(lv) + w for lv in dep_levels for w in settings.ladder_weights]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         best = search.window(max(cached, key=search.rank_key), stop_at=top) if cached else None
         # The ladder weights above what a cached form already holds (all of them without one), then window steps from

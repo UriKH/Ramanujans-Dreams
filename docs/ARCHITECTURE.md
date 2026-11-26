@@ -142,7 +142,7 @@ flowchart TB
     W1 --> FR{"Walk frozen, or a<br/>vanishing column entry?"}
     FR -- "vanishing" --> VE["other column, else start + one step<br/>(own row, original start noted)"]
     FR -- "frozen / walk failed" --> X
-    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>start: best shard-cached form + one window step (P4)<br/>else lattice ladder at weights 30 → 1000 (+ eigen rungs, + shifted above the column-dependence digits)<br/>until a form holds the required digits"}
+    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>start: best shard-cached form + one window step (P4)<br/>else lattice ladder at weights 30 → 1000 (+ eigen rungs, + shifted above every column-dependence level)<br/>until a form holds the required digits"}
     VE --> ID
     ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at N ·<br/>converges on the form's ratio"}
     SIG -- "no form / not significant" --> NX["next weight, then the next depth rung"]

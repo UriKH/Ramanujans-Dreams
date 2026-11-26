@@ -12,6 +12,8 @@ Decisions (user, 2026-11-20; ``context/investigations/identify_lll/TODO.md``):
 * shard cache (P4): the cached form with the most digits, then ONE window-LLL step above it;
 * rational targets are refused.
 """
+import math
+
 import pytest
 import sympy as sp
 
@@ -376,6 +378,19 @@ class TestCmfTestFindings:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.digits_fit > 2900
         assert r.delta == pytest.approx(-0.825, abs=0.01)
+
+    def test_dependence_levels(self):
+        """Distinct digit levels of the inexact dependences, ascending, levels within ``gap`` of the last kept one merged;
+        exact dependences hold no level."""
+        from dreamer.utils.identification.scoring import IntegerColumn
+        ic = IntegerColumn.from_rationals([sp.Integer(1), sp.Rational(1, 3) + sp.Rational(1, 10 ** 500),
+                                           sp.Rational(1, 7) + sp.Rational(1, 10 ** 2000),
+                                           sp.Rational(1, 11) + sp.Rational(1, 10 ** 2010), sp.Integer(0)])
+        levels = pl.dependence_levels(ic, [(1, -3, 0, 0, 0), (1, 0, -7, 0, 0), (1, 0, 0, -11, 0), (0, 0, 0, 0, 1)], 30)
+        assert len(levels) == 2                     # 2000 and 2010 digits merge (gap 30)
+        assert levels[0] == pytest.approx(500 - math.log10(3), abs=1)
+        assert levels[1] == pytest.approx(2000 - math.log10(7), abs=1)
+        assert pl.dependence_levels(ic, [(0, 0, 0, 0, 1)], 30) == []
 
     def test_dependence_digits(self):
         """Digits held by the inexact dependences (the largest); exact ones (d·v = 0) hide nothing and count 0."""
