@@ -14,7 +14,7 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    rank safeguard and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
    it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
-   weights, the eigen rungs (0.9 × each level and the midpoint of consecutive levels), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
+   weights, the eigen rungs (0.9 × each level, the midpoint of consecutive levels, each level), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
    level the lattice sees those dependences; a form between two levels is visible only just above the lower one) — with no early stop; then window steps from the best-ranked form at
    weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
@@ -657,6 +657,18 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         return None
     search.lll(int(min(c.digits for c in level) - m_digits))
     level = top_level()
+    # small integer combinations (coefficients −1, 0, 1) of the level's reduced basis: LLL returns a basis of the
+    # level, not necessarily its member with the smallest coefficients (4F3(½) shard 4830: three forms of one level,
+    # 10^7.49 / 10^7.6 / 10^7.71, the smallest missing at some depths)
+    basis = lt.reduce_rows([_flat(c) for c in level])
+    if 1 < len(basis) <= 4:
+        import itertools
+        hint = int(2 * max(c.digits for c in level)) + 100
+        for ks in itertools.product((-1, 0, 1), repeat=len(basis)):
+            v = [sum(k * b[t] for k, b in zip(ks, basis)) for t in range(2 * m)]
+            if any(v[m:]):
+                search.accept((tuple(v[m:]), (tuple(v[:m]),)), hint)
+        level = top_level()
     # 4. reduced denominator, then size
     win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
     # 5. one fixed representative
@@ -673,6 +685,23 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                     reps.append(c)
         win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
     return win, held(win)
+
+
+def _faster_level_unresolved(per_step: float, unit_levels: Sequence[float], depth: int, margin: float) -> bool:
+    """
+    Whether the next faster exact level is too close to the chosen form's level to be resolved at ``depth``: their
+    digits differ by less than ``margin`` there (4F3(½) shard 4140 at depth 325: 3.0363 and 3.0622 digits/step, 8
+    digits apart; 26 at depth 1000).
+    :param per_step: The chosen form's digits per step (at the held-out depth).
+    :param unit_levels: Exact digit levels per step, ascending.
+    :param depth: The fit depth.
+    :param margin: The digit margin.
+    :return: True when a faster level is unresolved.
+    """
+    if not unit_levels:
+        return False
+    k = min(range(len(unit_levels)), key=lambda i: abs(unit_levels[i] - per_step))
+    return k + 1 < len(unit_levels) and (unit_levels[k + 1] - unit_levels[k]) * depth < margin
 
 
 def _flat(c: _Candidate) -> List[int]:
@@ -767,6 +796,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         # shorter vectors; above, it cannot be seen): one rung at each midpoint (4F3(½) shard 4830 at depth 118:
         # levels 1196 / 1250, both 0.9 × rungs below 1196).
         rungs += [int((a + b) / 2) for a, b in zip(levels, levels[1:]) if (a + b) / 2 > max(settings.ladder_weights)]
+        # and one at each level's own digits: the slower level's forms (and their tuned variants) can hold a few
+        # digits above its exact level and shadow the midpoint (4F3(½) shard 4140 at 650: slower forms up to 1985
+        # digits, midpoint 1981; the faster form appears from 1986, its level 1990)
+        rungs += [int(lv) for lv in levels if lv > max(settings.ladder_weights)]
         dep_levels = dependence_levels(ic, deps, min(settings.ladder_weights))
         weights = list(settings.ladder_weights) + rungs + [int(lv) + w for lv in dep_levels for w in settings.ladder_weights]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
@@ -774,6 +807,12 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         # The ladder weights above what a cached form already holds (all of them without one), then window steps from
         # the best-ranked form.
         best = search.ladder(weights, above=best.digits if best is not None else None, stop_at=top)
+        if settings.ranking == "level":
+            # the eigen rungs always run — below what a cached form holds and past the top-level early stop: a weight
+            # between two levels is the only one that shows the faster level's form, and forms tuned to N can hold
+            # more digits than the top level (4F3(½) shard 4140 continued from 325: tuned forms with 2013 digits
+            # against the top level's 1990 stopped the ladder before the rungs)
+            best = search.ladder(rungs) or best
         best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
@@ -809,6 +848,13 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                 continue
             best, h = choice
             best_seen = max(best_seen, best.digits)
+            if eigen is not None and _faster_level_unresolved(h.digits / d_depth, eigen.unit_levels, depth,
+                                                               settings.digit_margin):
+                # A faster exact level lies within the margin of the chosen form's level at this depth: no LLL weight
+                # separates forms that close, so a faster form may hide — deeper (the gap grows with depth).
+                start = [best.joint]
+                last_failure = Reason.LOW_PRECISION
+                continue
             if best.digits < settings.required_digits:
                 start = [best.joint]
                 if not _can_reach(best, search, ics, depths, settings):
