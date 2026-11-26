@@ -90,11 +90,10 @@ class TestConsolidateShard:
         out = os.path.join(str(tmp_path), f"{shard_id}.jsonl")
         with open(out, "w") as fh:
             for direction in (DIR_2, DIR_4):
-                h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, direction))),
-                                                         Position(dict(zip(keys, START))),
-                                                         constant=const.value_sympy, walk_type=1)
+                d_pos, s_pos = Position(dict(zip(keys, direction))), Position(dict(zip(keys, START)))
+                h = TrajectoryAttributesHandler.from_cmf(cmf, d_pos, s_pos, constant=const.value_sympy, walk_type=1)
                 for dto in build_trajectory_dtos(h, cmf_id="cmf", shard_id=shard_id, cmf_name="4f3",
-                                                 shard_encoding_str="enc", start=START, direction=direction,
+                                                 shard_encoding_str="enc", start=s_pos, direction=d_pos,
                                                  constants=[const]):
                     write_jsonl_line(dto, fh)
         assert os.path.isdir(sc.consolidation_dir(out))
