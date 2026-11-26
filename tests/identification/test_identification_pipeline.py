@@ -312,11 +312,11 @@ class TestEigenLevels:
             assert _canon(r.form) == _canon(F), depth
 
     @pytest.mark.timeout(900)
-    def test_unresolved_faster_level_sends_deeper(self):
+    def test_unresolved_faster_level_is_flagged(self):
         """4F3(½) shard 4140 #1 at depth 325, where its form first holds 1000 digits: the next faster level (3.0622 vs
-        3.0363 digits/step) is only 8 digits away — no LLL weight separates forms that close, and the faster form is
-        not found.  With exact levels the pipeline knows a faster level could hide within the margin and goes deeper
-        (the gap grows with depth: 26 digits at 1000); at 650 the faster form (10^12.4) is found."""
+        3.0363 digits/step) is only 8 digits away — no LLL weight separates forms that close.  User 2026-11-26: no
+        deeper walk in production — the form is identified at this depth with a note (lower assurance; the
+        verification run walks deeper)."""
         from ramanujantools.cmf import pFq as rt_pFq
         cmf = rt_pFq(4, 3, sp.Rational(1, 2))
         start, direction = (-10, -4, -10, -6, -2, -8, -2), (-2, -1, -2, 0, 0, -1, 0)
@@ -325,9 +325,11 @@ class TestEigenLevels:
         src = source_for(start, direction, cmf=cmf)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(325, 650)),
                         eigen=self._info(start, direction, cmf=cmf))
-        assert r.reason == pl.Reason.IDENTIFIED
-        assert r.fit_depth == 650
-        assert _canon(r.form) == _canon(fast)
+        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 325
+        assert r.note is not None and "faster eigen level" in r.note
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(650,)),
+                        eigen=self._info(start, direction, cmf=cmf))
+        assert _canon(r.form) == _canon(fast) and (r.note is None or "faster eigen level" not in r.note)
 
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
@@ -373,9 +375,19 @@ class TestLineRule:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.line_deficit == pytest.approx(75, abs=5)
 
-    def test_planted_offset_is_rejected_by_default(self):
+    def test_line_check_reports_only_by_default(self):
+        """User 2026-11-26: the line check is a verification (R36, post-process), not a production filter — the level
+        choice already prefers the form that gains the most digits N → 1.25N (CMF test 1ff086a: identical forms and
+        stability with the check off).  The deficit is reported."""
+        assert pl.IdentifySettings().line_margin is None
         src, _ = planted_scalar_source(sp.log(2), surplus=300)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.line_deficit == pytest.approx(75, abs=5)
+
+    def test_planted_offset_is_rejected_with_a_margin(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=300)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_margin=10))
         assert r.reason != pl.Reason.IDENTIFIED and r.form is None
 
     def test_no_offset_passes_by_default(self):
