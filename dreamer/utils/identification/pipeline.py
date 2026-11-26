@@ -90,8 +90,10 @@ class IdentifySettings:
     #: Held-out line rule (user 2026-11-26: "the line should be from N to 1.25N"): reject a form holding fewer than
     #: ``delta_depth_factor``·D(N) − line_margin digits at the held-out depth (a form tuned to the fit depth).  One-sided
     #: (faster-than-linear growth, e.g. 1F1, passes) and fixed in digits (the noise of a genuine form does not grow with
-    #: depth: ≤ 3.8 digits, ``context/investigations/identify_lll/line_rule/``).  None = report the deficit only.
-    line_margin: Optional[float] = 10.0
+    #: depth: ≤ 3.8 digits, ``context/investigations/identify_lll/line_rule/``).  None (default) = report the deficit
+    #: only: the "level" choice already prefers the form gaining the most digits N → 1.25N, and the check is a
+    #: verification (post-process, R36; user 2026-11-26).
+    line_margin: Optional[float] = None
     #: Noise margin in digits when forms are compared by the "level" choice (convergence level, reduced denominator,
     #: representative): the same 10 digits as the line rule — a genuine form's digits are known to a few digits.
     digit_margin: float = 10.0
@@ -848,13 +850,12 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                 continue
             best, h = choice
             best_seen = max(best_seen, best.digits)
-            if eigen is not None and _faster_level_unresolved(h.digits / d_depth, eigen.unit_levels, depth,
-                                                               settings.digit_margin):
-                # A faster exact level lies within the margin of the chosen form's level at this depth: no LLL weight
-                # separates forms that close, so a faster form may hide — deeper (the gap grows with depth).
-                start = [best.joint]
-                last_failure = Reason.LOW_PRECISION
-                continue
+            # A faster exact level within the margin of the chosen form's level at this depth: no LLL weight
+            # separates forms that close, so a faster form cannot be excluded.  No deeper walk in production (user
+            # 2026-11-26): identified, with a note (lower assurance; verification runs walk deeper).
+            note = ("faster eigen level within the margin (unresolved at this depth)"
+                    if eigen is not None and _faster_level_unresolved(h.digits / d_depth, eigen.unit_levels, depth,
+                                                                      settings.digit_margin) else None)
             if best.digits < settings.required_digits:
                 start = [best.joint]
                 if not _can_reach(best, search, ics, depths, settings):
@@ -867,7 +868,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                                   delta=h.delta, fit_depth=depth, delta_depth=d_depth,
                                   digits_fit=best.digits, digits_delta=h.digits, excess=best.excess,
                                   best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
-                                  lattices=lattices, dependences=deps, vanishing_entries=vanishing,
+                                  lattices=lattices, dependences=deps, vanishing_entries=vanishing, note=note,
                                   line_deficit=h.deficit)
         held_ranking = settings.ranking in ("held_out_digits", "delta")
         fit_key = (lambda c: c.excess) if settings.ranking in ("excess", "level") else (lambda c: c.digits)
