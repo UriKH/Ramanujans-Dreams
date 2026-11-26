@@ -1854,6 +1854,7 @@ class TrajectoryAttributesHandler:
             limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
             line_margin=(None if identification_config.LINE_MARGIN is None
                          else float(identification_config.LINE_MARGIN)),
+            digit_margin=float(identification_config.DIGIT_MARGIN),
         )
 
     def _identification(self):

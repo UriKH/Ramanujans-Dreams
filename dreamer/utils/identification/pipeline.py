@@ -23,13 +23,16 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    source continues the walk) — unless even a linear extension of its digit growth cannot reach them within the
    ladder.  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted → unidentified with
    reason "low precision identification" and no p, q or δ.  A held-out failure also continues to the next rung.
-7. **Choice, held-out check and δ.**  Candidates are ranked (``ranking``, default by excess E: digits beyond a chance
-   relation of the same coefficient size).  Along a column dependence the lattice holds a family of same-rate forms
-   (the genuine one plus multiples along the dependence, larger coefficients) whose larger members are tuned to the
-   fit depth N: they hold up to hundreds of digits more at N only, and have a worse δ elsewhere (row #24 as a type-1
-   ray).  Excess picks the genuine member.  The chosen form must hold ``required_digits`` at N (else deeper); it is
-   then scored at N_δ = 1.25·N, a column it was not fitted to: it must gain digits and hold significantly for one fixed
-   vector.  δ is computed at N_δ (deeper δ is less noisy) at a precision above the form's accuracy.
+7. **Choice, held-out check and δ.**  Default ``ranking="level"`` (scalar target, :func:`_choose_by_level`): every
+   candidate is scored at N_δ = 1.25·N, a column it was not fitted to — it must gain digits, hold significantly for
+   one fixed vector, pass the line rule (≥ 1.25·D(N) − ``line_margin`` digits there; one-sided) and converge.  A form
+   tuned to N fails the line rule and points to the weight of the genuine form it was tuned from (one more LLL there);
+   the lattice of all candidates adds short members.  Then the fastest convergence level (digits gained N → N_δ), the
+   smallest reduced denominator (best δ), the smallest coefficients, as one fixed representative along the
+   dependences — so the form does not depend on N.  It must hold ``required_digits`` at N (else deeper).  The other
+   rankings (``excess``: digits beyond a chance relation of the same coefficient size; ``digits``;
+   ``held_out_digits``; ``delta``) — and joint targets — choose on the fit column first and run the held-out check in
+   rank order.  δ is computed at N_δ (deeper δ is less noisy) at a precision above the form's accuracy.
 
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
@@ -76,8 +79,9 @@ class IdentifySettings:
     max_window_steps: int = 10
     alpha: float = 1e-6
     lattices: int = 10 ** 8
-    #: How accepted candidates are compared: "excess" | "digits" (fit depth) | "held_out_digits" | "delta".
-    ranking: str = "excess"
+    #: How accepted candidates are compared: "level" (default; see :func:`_choose_by_level` — scalar targets, a joint
+    #: target falls back to "excess") | "excess" | "digits" (fit depth) | "held_out_digits" | "delta".
+    ranking: str = "level"
     #: Candidate generator: "lll" (relation lattice at weight 10^w) | "lirec" (LIReC ``identify`` at w digits).  The
     #: rest of the pipeline is identical for both (interchangeable engines).
     engine: str = "lll"
@@ -88,6 +92,9 @@ class IdentifySettings:
     #: (faster-than-linear growth, e.g. 1F1, passes) and fixed in digits (the noise of a genuine form does not grow with
     #: depth: ≤ 3.8 digits, ``context/investigations/identify_lll/line_rule/``).  None = report the deficit only.
     line_margin: Optional[float] = 10.0
+    #: Noise margin in digits when forms are compared by the "level" choice (convergence level, reduced denominator,
+    #: representative): the same 10 digits as the line rule — a genuine form's digits are known to a few digits.
+    digit_margin: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -480,6 +487,39 @@ def line_deficit(digits_fit: float, digits_held: float, factor: float) -> float:
     return factor * digits_fit - digits_held
 
 
+@dataclass(frozen=True)
+class _Held:
+    """A candidate on the held-out column: weakest member's digits, δ, largest member line deficit, and (scalar
+    target) log10 of the reduced denominator of p·v/q·v."""
+    digits: float
+    delta: Optional[float]
+    deficit: float
+    log_den: Optional[float]
+
+
+def _held_scores(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Member],
+                 settings: IdentifySettings) -> Optional[_Held]:
+    """
+    The held-out gain and significance of one candidate (every member gains digits at the deeper column and holds
+    significantly for one fixed vector), WITHOUT the line rule; None when that fails.
+    """
+    fixed_bar = math.log10(settings.lattices * len(members) / settings.alpha)
+    digits, delta, deficit, log_den = [], None, -math.inf, None
+    for mem, form, d_fit in zip(members, cand.forms, cand.member_digits):
+        s = score(ic_held, form, mem.expr, int(2 * d_fit * settings.delta_depth_factor) + 100,
+                  with_delta=len(members) == 1)
+        if s is None or not s.digits > d_fit:
+            return None
+        if sg.excess_from_score(ic_held, form, s.digits, s.den_abs, mem.value) <= fixed_bar:
+            return None
+        deficit = max(deficit, line_deficit(d_fit, s.digits, settings.delta_depth_factor))
+        digits.append(s.digits)
+        delta = s.delta
+        if s.denominator:
+            log_den = log10_int(abs(int(s.denominator)))
+    return _Held(min(digits), delta, deficit, log_den)
+
+
 def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Member], settings: IdentifySettings,
               depth: int):
     """
@@ -515,6 +555,128 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
     return min(digits), delta, deficit
 
 
+def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[List[int]]:
+    """x − k·B for k = round(Babai coefficients) + {−1, 0, 1}^r (r = rank of B ≤ 3; Babai's point only above)."""
+    import itertools
+    if not basis:
+        return [list(x)]
+    B = sp.Matrix([list(b) for b in basis])
+    c = (B * B.T).inv() * B * sp.Matrix(list(x))
+    k0 = [int(sp.floor(v + sp.Rational(1, 2))) for v in c]
+    steps = itertools.product((-1, 0, 1), repeat=len(basis)) if len(basis) <= 3 else [(0,) * len(basis)]
+    out = []
+    for st in steps:
+        k = [a + b for a, b in zip(k0, st)]
+        out.append([int(x[t]) - sum(kk * b[t] for kk, b in zip(k, basis)) for t in range(len(x))])
+    return out
+
+
+def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: IntegerColumn, depth: int,
+                     d_depth: int, settings: IdentifySettings) -> Optional[Tuple[_Candidate, _Held]]:
+    """
+    The "level" choice (scalar target): a form that is a property of the trajectory's recurrence, the same at every
+    fit depth once it holds the required digits (user 2026-11-26: "only the linear recurrence the trajectory produces
+    describes the approximation and not the current depth"; depth scan + prototype,
+    ``context/investigations/identify_lll/family/``).  Margins are ``digit_margin`` (10 digits).
+
+    1. **Held-out-guided weights.**  A candidate the line rule rejects (tuned to N) drops back at the held-out depth to
+       the digits of the genuine form it was tuned from, so that form holds ≈ D(1.25N)/1.25 at N: LLL at that weight
+       − margin (4F3(½) shard 7590: the genuine form hidden behind forms with coefficients ≈ 10^11).
+    2. **Family lattice.**  The LLL-reduced basis (plain norm) of all accepted candidates and the dependences lifted to
+       (d, 0), (0, d) joins the candidates: short members LLL did not return at this depth.
+    3. **Top convergence level.**  Among candidates passing the held-out check, the line rule and the convergence
+       check: rate = (D(1.25N) − D(N)) / (1.25N − N); keep the rates within the margin (at 1.25N) of the fastest (4F3(½)
+       shard 4830: 10.3 against 10.0 digits/step — the excess ranking chose the slower form at shallow depths).
+    4. **Reduced denominator, then size.**  In the level: the smallest reduced denominator of p·v/q·v at 1.25N (= the
+       best δ; user's decision "pick one with better delta at 1.25N") when smaller by more than the margin, else the
+       smallest height, then a fixed order.
+    5. **One fixed representative.**  p and q are each moved to the nearest points of the lattice of the dependences
+       the form absorbs (holding ≥ its digits − margin): the smallest reduced denominator (> margin), then the
+       smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).
+    :return: The chosen candidate and its held-out scores, or None when no candidate passes.
+    """
+    members, m_digits = search.members, settings.digit_margin
+    factor = settings.delta_depth_factor
+    cache: Dict[JointForm, Optional[_Held]] = {}
+
+    def held(c: _Candidate) -> Optional[_Held]:
+        if c.joint not in cache:
+            cache[c.joint] = _held_scores(ic_held, c, members, settings)
+        return cache[c.joint]
+
+    def passes(c: _Candidate) -> bool:
+        h = held(c)
+        return (h is not None and (settings.line_margin is None or h.deficit <= settings.line_margin)
+                and all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms))
+
+    def rate(c: _Candidate) -> float:
+        return (held(c).digits - c.digits) / (d_depth - depth)
+
+    # 1. held-out-guided weights
+    guided = set()
+    for c in list(search.seen.values()):
+        h = held(c)
+        if h is not None and h.deficit > m_digits:
+            guided.add(int(h.digits / factor - m_digits))
+    for w in sorted(guided)[-3:]:
+        search.lll(w)
+    # 2. family lattice
+    q0, (p0,) = next(iter(search.seen.values())).joint
+    m = len(p0)
+    rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
+    rows += [list(d) + [0] * m for d in search.deps] + [[0] * m + list(d) for d in search.deps]
+    hint = int(2 * max(c.digits for c in search.seen.values())) + 100
+    for v in lt.reduce_rows(rows):
+        for u in (v, [-x for x in v]):
+            if search.accept((tuple(u[m:]), (tuple(u[:m]),)), hint) is not None:
+                break
+    # 3. top convergence level
+    pool = [c for c in search.seen.values() if passes(c)]
+    if not pool:
+        return None
+    top = max(rate(c) for c in pool)
+    level = [c for c in pool if (top - rate(c)) * d_depth <= m_digits]
+    # 4. reduced denominator, then size
+    win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
+    # 5. one fixed representative
+    absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
+    if absorbed:
+        basis = lt.reduce_rows(absorbed)
+        reps = [win]
+        for p in _nearest_points(win.joint[1][0], basis):
+            for q in _nearest_points(win.joint[0], basis):
+                if not any(q) or (tuple(q), (tuple(p),)) == win.joint:
+                    continue
+                c = search.accept((tuple(q), (tuple(p),)), int(2 * win.digits) + 100)
+                if c is not None and abs(c.digits - win.digits) <= m_digits and passes(c):
+                    reps.append(c)
+        win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
+    return win, held(win)
+
+
+def _flat(c: _Candidate) -> List[int]:
+    q, ps = c.joint
+    return [int(x) for p in ps for x in p] + [int(x) for x in q]
+
+
+def _height(c: _Candidate) -> int:
+    return max(abs(x) for x in _flat(c))
+
+
+def _smallest(cands: Sequence[_Candidate], held: Callable, margin: float, key: Callable) -> _Candidate:
+    """The smallest reduced denominator when it is smaller by more than ``margin`` digits, else the smallest ``key``."""
+    dens = [held(c).log_den for c in cands]
+    if None not in dens and max(dens) - min(dens) > margin:
+        cands = [c for c, d in zip(cands, dens) if d <= min(dens) + margin]
+    return min(cands, key=key)
+
+
+def _dep_digits(ic: IntegerColumn, d: Sequence[int]) -> float:
+    """Digits one dependence holds (inf when exact)."""
+    r = abs(ic.dot(d))
+    return math.inf if r == 0 else log10_int(ic.amax) - log10_int(r)
+
+
 def _members(constant) -> List[_Member]:
     """Scalar target → one member "L"; mapping name → value → one member per entry (a joint target)."""
     if isinstance(constant, dict) or hasattr(constant, "items"):
@@ -543,7 +705,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     """
     if settings.engine not in ("lll", "lirec"):
         raise ValueError(f"unknown identification engine {settings.engine!r} (use 'lll' or 'lirec')")
-    if settings.ranking not in ("excess", "digits", "held_out_digits", "delta"):
+    if settings.ranking not in ("level", "excess", "digits", "held_out_digits", "delta"):
         raise ValueError(f"unknown ranking {settings.ranking!r}")
     members = _members(constant)
     if any(mem.expr.is_rational for mem in members):
@@ -593,8 +755,50 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         if best is None:
             return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
                                   best_digits=best_seen)
+        if settings.ranking == "level" and not joint:
+            most = max(search.seen.values(), key=lambda c: c.digits)
+            best_seen = most.digits
+            if most.digits < settings.required_digits:
+                # No form holds the required digits yet: deeper (from the strongest form), or "low precision" when
+                # even a linear extension cannot reach them — before any held-out walk (Gompertz-class trajectories).
+                start = [most.joint]
+                if not _can_reach(most, search, ics, depths, settings):
+                    return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                          dependences=deps, vanishing_entries=vanishing)
+                continue
+            if not any(all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms)
+                       for c in search.seen.values()):
+                return Identification(Reason.NOT_CONVERGING, lattices=lattices, dependences=deps,
+                                      vanishing_entries=vanishing, best_digits=best_seen)
+            d_depth = round(settings.delta_depth_factor * depth)
+            held = source([d_depth]).get(d_depth)
+            if held is None:
+                return Identification(Reason.WALK_FAILED, lattices=lattices)
+            n_lll = search.lattices
+            choice = _choose_by_level(search, ics, IntegerColumn.from_rationals(held), depth, d_depth, settings)
+            lattices += search.lattices - n_lll
+            if choice is None:
+                last_failure = Reason.HELD_OUT_FAILED     # tuned forms only; the genuine one may hold deeper
+                start = [max(search.seen.values(), key=lambda c: c.excess).joint]
+                continue
+            best, h = choice
+            best_seen = max(best_seen, best.digits)
+            if best.digits < settings.required_digits:
+                start = [best.joint]
+                if not _can_reach(best, search, ics, depths, settings):
+                    return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                          dependences=deps, vanishing_entries=vanishing)
+                continue
+            q, ps = best.joint
+            return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint,
+                                  member_digits={mem.name: d for mem, d in zip(members, best.member_digits)},
+                                  delta=h.delta, fit_depth=depth, delta_depth=d_depth,
+                                  digits_fit=best.digits, digits_delta=h.digits, excess=best.excess,
+                                  best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
+                                  lattices=lattices, dependences=deps, vanishing_entries=vanishing,
+                                  line_deficit=h.deficit)
         held_ranking = settings.ranking in ("held_out_digits", "delta")
-        fit_key = (lambda c: c.excess) if settings.ranking == "excess" else (lambda c: c.digits)
+        fit_key = (lambda c: c.excess) if settings.ranking in ("excess", "level") else (lambda c: c.digits)
         ranked = sorted(search.seen.values(), key=fit_key, reverse=True)
         winner = ranked[0]
         best_seen = winner.digits

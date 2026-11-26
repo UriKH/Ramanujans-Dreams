@@ -163,3 +163,18 @@ def column_relations(column: IntegerColumn, weight: int) -> List[Tuple[int, ...]
             d = [-c for c in d]
         out.append(tuple(d))
     return out
+
+
+def reduce_rows(rows: Sequence[Sequence[int]]) -> List[List[int]]:
+    """
+    LLL-reduced basis (plain Euclidean norm) of the integer span of ``rows`` — the rows may be linearly dependent.
+    :param rows: Integer vectors of one length.
+    :return: The non-zero reduced vectors, shortest first.
+    """
+    from fpylll import IntegerMatrix, LLL
+    if not rows:
+        return []
+    B = IntegerMatrix.from_matrix([[int(x) for x in r] for r in rows])
+    LLL.reduction(B)
+    out = [[int(B[i, j]) for j in range(B.ncols)] for i in range(B.nrows)]
+    return [r for r in out if any(r)]

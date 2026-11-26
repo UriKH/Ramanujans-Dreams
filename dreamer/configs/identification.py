@@ -67,10 +67,13 @@ class IdentificationConfig(Configurable):
                   "the top level."},
     )
     RANKING: str = field(
-        default="excess",
+        default="level",
         metadata={"description": "How accepted candidate forms are compared (shard cache and LLL candidates alike): "
-                  "'excess' (default) — digits beyond a chance relation of the same coefficient size, so a form tuned "
-                  "to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
+                  "'level' (default) — a form independent of the fit depth: the fastest convergence level (digits "
+                  "gained per step N -> delta depth), then the smallest reduced denominator (best delta, when smaller "
+                  "by > 10 digits), then the smallest coefficients, as one fixed representative along the column "
+                  "dependences (scalar targets; a joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
+                  "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
                   "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
                   "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS at the fit "
                   "depth, otherwise the next depth of DEPTH_LADDER is tried."},
@@ -83,6 +86,13 @@ class IdentificationConfig(Configurable):
                   "depth (line through the origin). One-sided: faster-than-linear growth (e.g. 1F1) passes; a fixed "
                   "margin in digits, since a genuine form misses at most ~4 digits at any depth while a form tuned "
                   "to N misses its tuning. The deficit is stored per row (identify_line_deficit). None: report only."},
+    )
+
+    DIGIT_MARGIN: float = field(
+        default=10.0,
+        metadata={"description": "Noise margin in digits when the 'level' ranking compares forms: convergence levels "
+                  "within it at the delta depth are one level, reduced denominators within it are equal, a "
+                  "representative must keep the form's digits within it. The same 10 digits as LINE_MARGIN."},
     )
 
 identification_config: IdentificationConfig = IdentificationConfig()

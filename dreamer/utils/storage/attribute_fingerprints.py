@@ -118,6 +118,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.EIGEN",
             # Held-out line rule margin (2026-11-26: one-sided N → 1.25N, enforced by default).
             "identification.LINE_MARGIN",
+            "identification.DIGIT_MARGIN",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
             "search.JOINT_PSLQ_MAX_COEFF",
@@ -144,8 +145,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # v6 (2026-11-21, R2): LIReC is a candidate generator of the same pipeline (engines interchangeable); the
         # old LIReC path (low-precision retry, form search) is removed — LIReC-engine rows change.
         # v7 (2026-11-26, R2): LLL weights above every column-dependence level (forms between two levels were missed)
-        # and the held-out line rule enforced (one-sided N → 1.25N, 10 digits; forms tuned to N rejected) — stored
-        # forms / δ change on some trajectories.
+        # and the held-out line rule enforced (one-sided N → 1.25N, 10 digits; forms tuned to N rejected); the
+        # "level" choice (fastest convergence level, smallest reduced denominator, one fixed representative) — the
+        # form no longer depends on the fit depth; stored forms / δ change on some trajectories.
         version=7,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},

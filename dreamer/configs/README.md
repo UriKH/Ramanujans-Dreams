@@ -175,8 +175,9 @@ version.
 | `DELTA_DEPTH_FACTOR` | δ is computed at this multiple of the fit depth (default 1.25), on a column the form was not fitted to. |
 | `LADDER_WEIGHTS` / `WINDOW_MARGIN` / `MAX_WINDOW_STEPS` | LLL search: weights (decimal exponents), also shifted above every digit level the column dependences hold (the dependence search steps up like the form search), at every weight (no early stop; the top eigen level stops it), then window steps from the best-ranked form at weight = its digits + margin. Speed only — acceptance is the significance rule. |
 | `ALPHA` / `MAX_LATTICES` | Significance: accept iff K·cap·M·10^−E < α, E = digits beyond a chance relation of the same coefficient size; M a fixed bound on a run's LLL lattices (default 10^8; each ×10 adds one digit to the bar). |
-| `RANKING` | How candidates are compared: `'excess'` (default; a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
+| `RANKING` | How candidates are compared: `'level'` (default; a form independent of the fit depth — fastest convergence level, then smallest reduced denominator, then smallest coefficients, one fixed representative along the column dependences; joint targets use `'excess'`), `'excess'` (a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
 | `LINE_MARGIN` | Held-out line rule (default 10): a form must hold at least `DELTA_DEPTH_FACTOR`·D(N) − margin digits at the δ depth (line through the origin and its digits at the fit depth N). One-sided — faster-than-linear growth (1F1) passes — and fixed in digits: a genuine form misses ≤ 4 digits at any depth, a form tuned to N misses its tuning. The deficit is stored per row (`identify_line_deficit`). `None`: report only. |
+| `DIGIT_MARGIN` | Noise margin (default 10 digits) of the `level` ranking: convergence levels within it at the δ depth are one level, reduced denominators within it are equal, a representative must keep the form's digits within it. |
 
 ## `post_process`
 
