@@ -123,7 +123,8 @@ class TestShardCache:
         """P4: start from the best cached form; one window-LLL step above it finds the strong form."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A])
         assert _canon(r.form) == _canon(STRONG_A)
-        assert r.lattices <= 3          # column dependence + one window step (+ at most one more step)
+        # column dependence + one window step (+ at most one more step) + the level's own-digits LLL call (level choice)
+        assert r.lattices <= 4
 
     def test_cached_strong_form_is_kept(self, src_a):
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A, STRONG_A])

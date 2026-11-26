@@ -585,11 +585,14 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     2. **Family lattice.**  The LLL-reduced basis (plain norm) of all accepted candidates and the dependences lifted to
        (d, 0), (0, d) joins the candidates: short members LLL did not return at this depth.
     3. **Top convergence level.**  Among candidates passing the held-out check, the line rule and the convergence
-       check: rate = (D(1.25N) − D(N)) / (1.25N − N); keep the rates within the margin (at 1.25N) of the fastest (4F3(½)
-       shard 4830: 10.3 against 10.0 digits/step — the excess ranking chose the slower form at shallow depths).
+       check: the digits gained from N to 1.25N; keep the gains within the margin of the largest (one level: the same
+       rate, gains differing by prefactor noise only; 4F3(½) shard 4830: 10.3 against 10.0 digits/step — the excess
+       ranking chose the slower form at shallow depths).  Measured over the span N → 1.25N, not extrapolated: two
+       forms of one level gained 7975.5 and 7967.8 digits·(rate × 1.25N) at depth 8000 but within 2 digits over the span.
     4. **Reduced denominator, then size.**  In the level: the smallest reduced denominator of p·v/q·v at 1.25N (= the
        best δ; user's decision "pick one with better delta at 1.25N") when smaller by more than the margin, else the
        smallest height, then a fixed order.
+    LLL once more at the level's digits − margin: the level's small members (a level can hold several forms).
     5. **One fixed representative.**  p and q are each moved to the nearest points of the lattice of the dependences
        the form absorbs (holding ≥ its digits − margin): the smallest reduced denominator (> margin), then the
        smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).
@@ -630,12 +633,19 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         for u in (v, [-x for x in v]):
             if search.accept((tuple(u[m:]), (tuple(u[:m]),)), hint) is not None:
                 break
-    # 3. top convergence level
-    pool = [c for c in search.seen.values() if passes(c)]
-    if not pool:
+    # 3. top convergence level; one LLL call at the level's own digits − margin returns its small members (4F3(½)
+    # shard 690 at depth 8000: two forms of one level, only the larger returned by the other weights)
+    def top_level() -> List[_Candidate]:
+        pool = [c for c in search.seen.values() if passes(c)]
+        if not pool:
+            return []
+        top = max(rate(c) for c in pool)
+        return [c for c in pool if (top - rate(c)) * (d_depth - depth) <= m_digits]
+    level = top_level()
+    if not level:
         return None
-    top = max(rate(c) for c in pool)
-    level = [c for c in pool if (top - rate(c)) * d_depth <= m_digits]
+    search.lll(int(min(c.digits for c in level) - m_digits))
+    level = top_level()
     # 4. reduced denominator, then size
     win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
     # 5. one fixed representative
