@@ -438,6 +438,22 @@ class TestLineRule:
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(((7, -21, 3), (14, -29, 4)))
 
+    @pytest.mark.timeout(1200)
+    def test_margin_grows_with_the_coefficient_size(self):
+        """6F5(1), target ζ(5), the user's trajectory (11,12,13,14,15,16,30,29,28,27,26) from (1,…,1;2,…,2) moved one
+        step along it (the first step is singular), walk type 1 (user 2026-11-28): one form with coefficients 10^65.5
+        at N = 500, 1000, 2000 (δ −0.168), whose digits fall a constant 13–15 short of the line at 1.25N — the
+        constant offset of a genuine form grows with its coefficient size.  The 10-digit margin rejected it; the margin
+        LINE_MARGIN + (δ-depth factor − 1)·log10 H (here 10 + 16.4) passes it, while the tuned forms stay rejected
+        (3F2(½) shard 13 #2: H 10^471, deficit 350 > 128)."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        start = tuple(a + b for a, b in zip((1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2), (11, 12, 13, 14, 15, 16, 30, 29, 28, 27, 26)))
+        src = source_for(start, (11, 12, 13, 14, 15, 16, 30, 29, 28, 27, 26), cmf=rt_pFq(6, 5, 1))
+        r = pl.identify(src, sp.zeta(5), pl.IdentifySettings(depth_ladder=(500,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert math.log10(max(abs(x) for f in r.form for x in f)) == pytest.approx(65.5, abs=0.1)
+        assert r.delta == pytest.approx(-0.168, abs=0.002)
+
     def test_planted_offset_is_reported_with_the_check_off(self):
         src, _ = planted_scalar_source(sp.log(2), surplus=300)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_margin=None))
