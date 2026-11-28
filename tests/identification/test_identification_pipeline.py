@@ -123,8 +123,9 @@ class TestShardCache:
         """P4: start from the best cached form; one window-LLL step above it finds the strong form."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A])
         assert _canon(r.form) == _canon(STRONG_A)
-        # column dependence + one window step (+ at most one more step) + the level's own-digits LLL call (level choice)
-        assert r.lattices <= 4
+        # column dependence + one window step (+ at most one more step) + the level's own-digits LLL call + the two
+        # congruence-constrained calls (level choice)
+        assert r.lattices <= 6
 
     def test_cached_strong_form_is_kept(self, src_a):
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A, STRONG_A])
@@ -307,7 +308,10 @@ class TestEigenLevels:
         src = source_for(start, direction, cmf=cmf)
         info = self._info(start, direction, cmf=cmf)
         for depth in (129, 172):
-            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,), required_digits=1000), eigen=info)
+            # the congruence-constrained calls off: they find a better-δ form here (δ ≈ −0.20, the common-factor
+            # member) — this test is about the combinations step among the three equal members
+            r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(depth,), required_digits=1000,
+                                                                 modular_lcm_factors=()), eigen=info)
             assert r.reason == pl.Reason.IDENTIFIED, depth
             assert _canon(r.form) == _canon(F), depth
 

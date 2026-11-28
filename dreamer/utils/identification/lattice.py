@@ -178,3 +178,54 @@ def reduce_rows(rows: Sequence[Sequence[int]]) -> List[List[int]]:
     LLL.reduction(B)
     out = [[int(B[i, j]) for j in range(B.ncols)] for i in range(B.nrows)]
     return [r for r in out if any(r)]
+
+
+def relations_modular(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int, modulus: int,
+                      congruence_weight: int = 10 ** 20) -> List[Form]:
+    """
+    Single-constant candidate forms (p, q) with p·v/q·v ≈ L AND p·a ≡ q·a ≡ 0 (mod ``modulus``), a = the column's
+    integers — one LLL reduction (ledger R2 (z), ``context/investigations/identify_lll/common_factor/``).
+
+    The best-δ form of a level can be one whose P = p·a and Q = q·a share a large factor (4F3(½) shard 4140 at depth N:
+    lcm(1, …, 2N)), which shrinks the reduced denominator; the plain lattice minimises the coefficients and returns
+    another member of the level.  Rows: q_i, p_i (identity part, the relation column 10^w·(p·x − L·q·x) as in
+    :func:`joint_relations`, and two congruence columns C·(a_i mod M) for p·a and q·a) plus two rows C·M; a short
+    vector has both congruences exact.  C = ``congruence_weight`` only needs to exceed the norms of interest (10^30
+    made floating-point LLL fail on 4F3 columns; 10^20 works).
+    :param column: The column as integers.
+    :param lints: [round(L·10^P)] (one constant).
+    :param precision: P (must exceed ``weight``).
+    :param weight: w.
+    :param modulus: M ≥ 1.
+    :param congruence_weight: C.
+    :return: List of (p, q) satisfying both congruences.
+    """
+    from fpylll import IntegerMatrix, LLL
+    if len(lints) != 1:
+        raise ValueError("relations_modular() takes exactly one constant")
+    k = column.k
+    X, LX = _lattice_entries(column, lints, precision, weight)
+    am = [int(x) % modulus for x in column.a]
+    dim = 2 * k
+    B = IntegerMatrix(dim + 2, dim + 3)
+    for i in range(k):                          # q_i
+        B[i, i] = 1
+        B[i, dim] = -LX[0][i]
+        B[i, dim + 2] = congruence_weight * am[i]
+    for i in range(k):                          # p_i
+        r = k + i
+        B[r, r] = 1
+        B[r, dim] = X[i]
+        B[r, dim + 1] = congruence_weight * am[i]
+    B[dim, dim + 1] = congruence_weight * modulus
+    B[dim + 1, dim + 2] = congruence_weight * modulus
+    LLL.reduction(B)
+    out = []
+    for r in range(dim + 2):
+        u = [int(B[r, c]) for c in range(dim + 3)]
+        if u[dim + 1] or u[dim + 2]:
+            continue
+        q, p = tuple(u[:k]), tuple(u[k:dim])
+        if any(q) and any(p) and not _parallel(p, q):
+            out.append((p, q))
+    return out

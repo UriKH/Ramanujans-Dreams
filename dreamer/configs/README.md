@@ -179,6 +179,7 @@ version.
 | `RANKING` | How candidates are compared: `'level'` (default; a form independent of the fit depth — fastest convergence level, then smallest reduced denominator, then smallest coefficients, one fixed representative along the column dependences; joint targets use `'excess'`), `'excess'` (a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
 | `LINE_MARGIN` | Held-out line rule (default `None` = report only; the `level` ranking already prefers the form gaining the most digits, the check is a verification — set e.g. 10 to reject): a form must hold at least `DELTA_DEPTH_FACTOR`·D(N) − margin digits at the δ depth (line through the origin and its digits at the fit depth N). One-sided — faster-than-linear growth (1F1) passes — and fixed in digits: a genuine form misses ≤ 4 digits at any depth, a form tuned to N misses its tuning. The deficit is stored per row (`identify_line_deficit`). |
 | `DIGIT_MARGIN` | Noise margin (default 10 digits) of the `level` ranking: convergence levels within it at the δ depth are one level, reduced denominators within it are equal, a representative must keep the form's digits within it. |
+| `MODULAR_LCM_FACTORS` | Congruence-constrained LLL calls of the `level` ranking (default `(1, 2)`; `()` = off): one call per k with p·a ≡ q·a ≡ 0 (mod lcm(1, …, k·N)) at the top level's weight — finds same-level forms whose P, Q share that factor (much better δ, e.g. 4F3(½) shard 4140: −0.07 → +0.15). |
 
 ## `post_process`
 

@@ -83,6 +83,8 @@ class TestConsolidateShard:
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
         monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
         monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+        # the congruence-constrained calls off: with them #2 finds the better form by itself (nothing to consolidate)
+        monkeypatch.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
         cmf = _cmf()
         keys = list(cmf.matrices.keys())
         const = R.log(2)

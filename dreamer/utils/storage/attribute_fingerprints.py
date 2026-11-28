@@ -119,6 +119,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             # Held-out line rule margin (2026-11-26: one-sided N → 1.25N, enforced by default).
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
+            "identification.MODULAR_LCM_FACTORS",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form

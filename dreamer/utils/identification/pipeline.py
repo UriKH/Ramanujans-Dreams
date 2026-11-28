@@ -97,6 +97,10 @@ class IdentifySettings:
     #: Noise margin in digits when forms are compared by the "level" choice (convergence level, reduced denominator,
     #: representative): the same 10 digits as the line rule — a genuine form's digits are known to a few digits.
     digit_margin: float = 10.0
+    #: Congruence-constrained LLL calls of the "level" choice (scalar target, LLL engine): one call per k with
+    #: p·a ≡ q·a ≡ 0 (mod lcm(1, …, k·N)) at the top level's weight — finds same-level forms whose P, Q share that
+    #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off.
+    modular_lcm_factors: Tuple[int, ...] = (1, 2)
 
 
 @dataclass(frozen=True)
@@ -415,6 +419,22 @@ class _Search:
         self.lattices += 1
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
+    def lll_modular(self, weight: int, modulus: int) -> List[_Candidate]:
+        """
+        One congruence-constrained LLL call (:func:`~dreamer.utils.identification.lattice.relations_modular`), then
+        the usual checks (scalar target, LLL engine only).
+        :param weight: w.
+        :param modulus: M.
+        :return: Accepted candidates.
+        """
+        if self.m != 1 or self.settings.engine != "lll":
+            return []
+        self.lattices += 1
+        P = weight + 1
+        lints = [worker_cache().lint(self.members[0].expr, P)]
+        forms = lt.relations_modular(self.ic, lints, P, weight, modulus)
+        return [c for c in (self.accept((q, (p,)), 2 * weight + 100) for p, q in forms) if c is not None]
+
     def rank_key(self, c: _Candidate) -> float:
         """How candidates compare on the fit column (``ranking``): excess by default, else digits."""
         return c.excess if self.settings.ranking == "excess" else c.digits
@@ -664,6 +684,13 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         return None
     search.lll(int(min(c.digits for c in level) - m_digits))
     level = top_level()
+    # congruence-constrained calls at the level's weight: same-level forms whose P, Q share lcm(1, …, kN) (best δ;
+    # ledger R2 (z) — the general common-factor structure per CMF is open research, see common_factor/)
+    if level and settings.modular_lcm_factors:
+        w = int(min(c.digits for c in level) - m_digits)
+        for k in settings.modular_lcm_factors:
+            search.lll_modular(w, math.lcm(*range(1, int(k * depth) + 1)))
+        level = top_level()
     # small integer combinations (coefficients −1, 0, 1) of the level's reduced basis: LLL returns a basis of the
     # level, not necessarily its member with the smallest coefficients (4F3(½) shard 4830: three forms of one level,
     # 10^7.49 / 10^7.6 / 10^7.71, the smallest missing at some depths)
