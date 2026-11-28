@@ -99,8 +99,9 @@ class IdentifySettings:
     digit_margin: float = 10.0
     #: Congruence-constrained LLL calls of the "level" choice (scalar target, LLL engine): one call per k with
     #: p·a ≡ q·a ≡ 0 (mod lcm(1, …, k·N)) at the top level's weight — finds same-level forms whose P, Q share that
-    #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off.
-    modular_lcm_factors: Tuple[int, ...] = (1, 2)
+    #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off — the default (user 2026-11-28: a
+    #: heuristic tested on two shards only; ledger R37 studies the general common factor).
+    modular_lcm_factors: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

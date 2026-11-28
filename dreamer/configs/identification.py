@@ -98,11 +98,12 @@ class IdentificationConfig(Configurable):
     )
 
     MODULAR_LCM_FACTORS: Tuple[int, ...] = field(
-        default=(1, 2),
+        default=(),
         metadata={"description": "Congruence-constrained LLL calls of the 'level' ranking (LLL engine, scalar "
                   "targets): one call per k with p.a = q.a = 0 mod lcm(1..k*N) at the top level's weight. Finds "
-                  "same-level forms whose P, Q share that factor (much better delta; 2026-11-28). () = off. The "
-                  "general common-factor structure per CMF is open research."},
+                  "same-level forms whose P, Q share that factor (much better delta; 2026-11-28). () = off "
+                  "(default): a heuristic tested on two shards only; the general common-factor structure per CMF is "
+                  "open research (R37). Try (1, 2) to enable."},
     )
 
 identification_config: IdentificationConfig = IdentificationConfig()
