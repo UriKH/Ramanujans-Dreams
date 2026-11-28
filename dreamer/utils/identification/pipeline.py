@@ -90,10 +90,10 @@ class IdentifySettings:
     #: Held-out line rule (user 2026-11-26: "the line should be from N to 1.25N"): reject a form holding fewer than
     #: ``delta_depth_factor``·D(N) − line_margin digits at the held-out depth (a form tuned to the fit depth).  One-sided
     #: (faster-than-linear growth, e.g. 1F1, passes) and fixed in digits (the noise of a genuine form does not grow with
-    #: depth: ≤ 3.8 digits, ``context/investigations/identify_lll/line_rule/``).  None (default) = report the deficit
-    #: only: the "level" choice already prefers the form gaining the most digits N → 1.25N, and the check is a
-    #: verification (post-process, R36; user 2026-11-26).
-    line_margin: Optional[float] = None
+    #: depth: ≤ 3.8 digits, ``context/investigations/identify_lll/line_rule/``).  Default 10 — necessary in production
+    #: (user 2026-11-28): with the check off the control set's 3F2(½) shard 13 #2 chose a form with coefficients
+    #: 10^471 tuned to N (350 digits missing at 1.25N).  None = report the deficit only.
+    line_margin: Optional[float] = 10.0
     #: Noise margin in digits when forms are compared by the "level" choice (convergence level, reduced denominator,
     #: representative): the same 10 digits as the line rule — a genuine form's digits are known to a few digits.
     digit_margin: float = 10.0
