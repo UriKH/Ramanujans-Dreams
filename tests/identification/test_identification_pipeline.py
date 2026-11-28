@@ -123,9 +123,8 @@ class TestShardCache:
         """P4: start from the best cached form; one window-LLL step above it finds the strong form."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A])
         assert _canon(r.form) == _canon(STRONG_A)
-        # column dependence + one window step (+ at most one more step) + the level's own-digits LLL call + the two
-        # congruence-constrained calls (level choice)
-        assert r.lattices <= 6
+        # column dependence + one window step (+ at most one more step) + the level's own-digits LLL call (level choice)
+        assert r.lattices <= 4
 
     def test_cached_strong_form_is_kept(self, src_a):
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A, STRONG_A])
@@ -357,7 +356,9 @@ class TestEigenLevels:
         better = ((1748731950000, -1067616735330, 208744794392, -12402655733),
                   (2522886912000, -1540245369600, 301155079680, -17893249920))
         src = source_for(start, direction, cmf=cmf)
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction, cmf=cmf))
+        assert pl.IdentifySettings().modular_lcm_factors == ()      # off by default (user 2026-11-28: a heuristic)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(modular_lcm_factors=(1, 2)),
+                        eigen=self._info(start, direction, cmf=cmf))
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(better)
         assert r.delta > 0.1
@@ -370,7 +371,8 @@ class TestEigenLevels:
         cmf = rt_pFq(4, 3, sp.Rational(1, 2))
         start, direction = (-4, -10, -4, -8, -6, -2, 2), (-2, -8, -1, -8, -7, 0, 6)
         src = source_for(start, direction, cmf=cmf)
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction, cmf=cmf))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(modular_lcm_factors=(1, 2)),
+                        eigen=self._info(start, direction, cmf=cmf))
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.delta == pytest.approx(-0.080, abs=0.01)
 
