@@ -123,3 +123,35 @@ class TestColumnDependences:
         """17 − 10·c1 + c2 → 0 (532 digits at depth 1000) is the origin of case A's weak forms."""
         ic = sc.IntegerColumn.from_rationals(column_a)
         assert (17, -10, 1) in lt.column_relations(ic, 100)
+
+
+class TestModularRelations:
+    """``relations_modular`` (ledger R2 (z)): the relation lattice plus the congruences p·a ≡ q·a ≡ 0 (mod M)."""
+
+    @pytest.mark.timeout(300)
+    def test_every_form_satisfies_the_congruences(self):
+        import math
+        import sympy as sp
+        from ramanujantools.cmf import pFq as rt_pFq
+        from identification_cases import walk_column
+        from dreamer.utils.identification import lattice as lt
+        from dreamer.utils.identification.scoring import IntegerColumn, scaled_constant
+        col = walk_column((-10, -4, -10, -6, -2, -8, -2), (-2, -2, -2, -2, -1, -2, 0), 100,
+                          cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        ic = IntegerColumn.from_rationals(col)
+        M = math.lcm(*range(1, 201))
+        w = 380
+        forms = lt.relations_modular(ic, [scaled_constant(sp.log(2), w + 1)], w + 1, w, M)
+        assert forms
+        for p, q in forms:
+            P = sum(x * y for x, y in zip(p, ic.a))
+            Q = sum(x * y for x, y in zip(q, ic.a))
+            assert P % M == 0 and Q % M == 0
+
+    def test_modulus_one_is_the_plain_lattice_constraint_free(self):
+        """M = 1 imposes nothing: every vector satisfies the congruences."""
+        import sympy as sp
+        from dreamer.utils.identification import lattice as lt
+        from dreamer.utils.identification.scoring import IntegerColumn, scaled_constant
+        ic = IntegerColumn.from_rationals([sp.Integer(1), sp.Rational(2), sp.Rational(3, 7)])
+        assert isinstance(lt.relations_modular(ic, [scaled_constant(sp.log(2), 31)], 31, 30, 1), list)

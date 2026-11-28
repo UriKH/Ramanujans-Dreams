@@ -341,6 +341,35 @@ class TestEigenLevels:
         assert _canon(r.form) == _canon(fast)
         assert r.note is None or "faster eigen level" not in r.note
 
+    @pytest.mark.timeout(900)
+    def test_common_factor_form_found_without_a_sibling(self):
+        """4F3(½) shard 4140 #2 at N = 1000 (ledger R2 (z)): the best-δ form (coefficients 10^12.4, δ +0.15) has
+        gcd(P, Q) = lcm(1..2N)·10^10.6; the plain search returns a same-level form with gcd 10^8.7 (δ −0.07) and only
+        a sibling's form (shard cache / consolidation) brought the better one.  LLL with the congruences p·a ≡ q·a ≡ 0
+        mod lcm(1..kN) at the top level returns it on the trajectory itself."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-10, -4, -10, -6, -2, -8, -2), (-2, -2, -2, -2, -1, -2, 0)
+        better = ((1748731950000, -1067616735330, 208744794392, -12402655733),
+                  (2522886912000, -1540245369600, 301155079680, -17893249920))
+        src = source_for(start, direction, cmf=cmf)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction, cmf=cmf))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(better)
+        assert r.delta > 0.1
+
+    @pytest.mark.timeout(900)
+    def test_common_factor_form_on_a_second_shard(self):
+        """4F3(½) shard 4830 #3 at N = 1000: plain search δ −0.282; with the congruence calls δ ≈ −0.080 (the form the
+        sibling trajectories found)."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        start, direction = (-4, -10, -4, -8, -6, -2, 2), (-2, -8, -1, -8, -7, 0, 6)
+        src = source_for(start, direction, cmf=cmf)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=self._info(start, direction, cmf=cmf))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.delta == pytest.approx(-0.080, abs=0.01)
+
 def planted_scalar_source(L, surplus=0):
     """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
     planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
