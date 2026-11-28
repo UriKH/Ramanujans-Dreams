@@ -82,8 +82,9 @@ class IdentificationConfig(Configurable):
     LINE_MARGIN: Optional[float] = field(
         default=10.0,
         metadata={"description": "Held-out line rule (user 2026-11-26): a form must hold at least "
-                  "DELTA_DEPTH_FACTOR * D(N) - LINE_MARGIN digits at the delta depth, D(N) = its digits at the fit "
-                  "depth (line through the origin). One-sided: faster-than-linear growth (e.g. 1F1) passes; a fixed "
+                  "DELTA_DEPTH_FACTOR * D(N) - (LINE_MARGIN + (DELTA_DEPTH_FACTOR - 1) * log10 H) digits at the delta "
+                  "depth, D(N) = its digits at the fit depth (line through the origin), H = its largest coefficient "
+                  "(a genuine form's constant digit offset grows with its coefficient size; 2026-11-28). One-sided: faster-than-linear growth (e.g. 1F1) passes; a fixed "
                   "margin in digits, since a genuine form misses at most ~4 digits at any depth while a form tuned "
                   "to N misses its tuning. The deficit is stored per row (identify_line_deficit). Default 10 (necessary in production: a "
                   "form with coefficients 10^471 tuned to N was chosen without it). None: report only."},

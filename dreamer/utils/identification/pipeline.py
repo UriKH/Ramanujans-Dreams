@@ -25,7 +25,7 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    reason "low precision identification" and no p, q or δ.  A held-out failure also continues to the next rung.
 7. **Choice, held-out check and δ.**  Default ``ranking="level"`` (scalar target, :func:`_choose_by_level`): every
    candidate is scored at N_δ = 1.25·N, a column it was not fitted to — it must gain digits, hold significantly for
-   one fixed vector, pass the line rule (≥ 1.25·D(N) − ``line_margin`` digits there; one-sided) and converge.  A form
+   one fixed vector, pass the line rule (≥ 1.25·D(N) − :func:`line_tolerance` digits there; one-sided) and converge.  A form
    tuned to N fails the line rule and points to the weight of the genuine form it was tuned from (one more LLL there);
    the lattice of all candidates adds short members.  Then the fastest convergence level (digits gained N → N_δ), the
    smallest reduced denominator (best δ), the smallest coefficients, as one fixed representative along the
@@ -497,6 +497,23 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     return reach >= settings.required_digits
 
 
+def line_tolerance(settings: "IdentifySettings", form: Form) -> Optional[float]:
+    """
+    The largest line deficit a form may have: ``line_margin`` + (``delta_depth_factor`` − 1)·log10 H, H = its largest
+    |coefficient| (None when the rule is off).  A genuine form's digits run s·d + b with a constant offset b that grows
+    with its coefficient size (b ≲ log10 H), and the deficit of a constant offset is (factor − 1)·b (user 2026-11-28;
+    6F5(1) ζ(5): H 10^65.5, deficit 13–15 at N = 500…2000, the same form; tuned forms: 3F2(½) shard 13 H 10^471
+    deficit 350 > 128, 4F3(½) shard 7590 H 10^11 deficit ≈ 31 > 13).
+    :param settings: Pipeline settings.
+    :param form: (p, q).
+    :return: The tolerance in digits, or None.
+    """
+    if settings.line_margin is None:
+        return None
+    H = max(abs(int(x)) for f in form for x in f)
+    return settings.line_margin + (settings.delta_depth_factor - 1) * math.log10(max(H, 1))
+
+
 def line_deficit(digits_fit: float, digits_held: float, factor: float) -> float:
     """
     Digits a form misses at the held-out depth against the line through the origin and its digits at the fit depth N:
@@ -548,7 +565,7 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
     """
     The held-out check of one candidate on the deeper column: every member gains digits there and holds
     significantly for one fixed vector (no look-elsewhere).
-    Then the line rule: every member's deficit (:func:`line_deficit`) is at most ``line_margin``.
+    Then the line rule: every member's deficit (:func:`line_deficit`) is at most its :func:`line_tolerance`.
     :return: ``(digits, delta, deficit)`` — weakest member's digits, δ (scalar δ for m = 1; RD's joint δ otherwise)
         and the largest member deficit — or None when the check fails.
     """
@@ -563,7 +580,8 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
             return None
         b = line_deficit(d_fit, s.digits, settings.delta_depth_factor)
         deficit = b if deficit is None else max(deficit, b)
-        if settings.line_margin is not None and b > settings.line_margin:
+        tol = line_tolerance(settings, form)
+        if tol is not None and b > tol:
             return None
         digits.append(s.digits)
         delta = s.delta
@@ -639,7 +657,9 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
 
     def passes(c: _Candidate) -> bool:
         h = held(c)
-        return (h is not None and (settings.line_margin is None or h.deficit <= settings.line_margin)
+        tol = None if h is None else max((line_tolerance(settings, f) for f in c.forms),
+                                         key=lambda t: -math.inf if t is None else t)
+        return (h is not None and (tol is None or h.deficit <= tol)
                 and all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms))
 
     def rate(c: _Candidate) -> float:
@@ -651,7 +671,8 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     guided = set()
     for c in list(search.seen.values()):
         h = held(c)
-        if h is not None and h.deficit > m_digits:
+        tol = line_tolerance(settings, c.forms[0])
+        if h is not None and h.deficit > (m_digits if tol is None else tol):
             guided.add(int(h.digits / factor - m_digits))
     for w in sorted(guided)[-3:]:
         search.lll(w)
