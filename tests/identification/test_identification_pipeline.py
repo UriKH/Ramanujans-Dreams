@@ -238,8 +238,32 @@ class TestEigenLevels:
         return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
 
     def test_exact_tie_stops_before_any_lll(self, src_a):
+        """A tie with no root below the top modulus (no lower level): no form converges geometrically — stop."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=pl.EigenInfo(top_tie=True, unit_levels=()))
         assert r.reason == pl.Reason.NOT_CONVERGING and r.lattices == 0
+
+    def test_tie_with_a_lower_level_does_not_stop(self, src_a):
+        """A tie on the top modulus with roots below it: a form can cancel the top components and converge at the
+        next level (user 2026-11-28, "Let's reconsider the tie test") — the search runs."""
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(),
+                        eigen=pl.EigenInfo(top_tie=True, unit_levels=(1.8,)))
+        assert r.lattices > 0
+
+    @pytest.mark.timeout(1500)
+    def test_paper_8f7_zeta5_trajectory(self):
+        """8F7(1), ζ(5), the user's trajectory from a paper: start (8,3,3,3,3,3,3,3; 6,…,6), direction
+        (3,1,1,1,1,1,1,1; 2,…,2), walk type 1.  Its top eigenvalue 0.9757… is a DOUBLE root, with lower roots
+        (0.000139…): the tie test stopped it before any LLL call, although the walk converges (known δ −0.221; LLL
+        finds −0.219 at depth 1250)."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        cmf = rt_pFq(8, 7, 1)
+        start, direction = (8, 3, 3, 3, 3, 3, 3, 3, 6, 6, 6, 6, 6, 6, 6), (3, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2)
+        info = self._info(start, direction, cmf=cmf)
+        assert info.top_tie and info.unit_levels
+        r = pl.identify(source_for(start, direction, cmf=cmf), sp.zeta(5), pl.IdentifySettings(depth_ladder=(1000,)),
+                        eigen=info)
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.delta == pytest.approx(-0.221, abs=0.005)
 
     def test_early_stop_at_the_top_level(self, src_a):
         """Case A: the top level 1806 at depth 1000 predicts the strong form (1814): once it is reached the window
