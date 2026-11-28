@@ -90,6 +90,7 @@ class TestConsolidateShard:
         const = R.log(2)
         shard_id = "shard-test"
         out = os.path.join(str(tmp_path), f"{shard_id}.jsonl")
+        sc.start_consolidation(out)                 # what a searcher does at the start of a shard
         with open(out, "w") as fh:
             for direction in (DIR_2, DIR_4):
                 d_pos, s_pos = Position(dict(zip(keys, direction))), Position(dict(zip(keys, START)))
@@ -107,3 +108,24 @@ class TestConsolidateShard:
         assert _canon((tuple(int(x) for x in r2["p_vector"]), tuple(int(x) for x in r2["q_vector"]))) == _canon(BETTER)
         assert r2["delta"] > 0.1 and "consolidated" in (r2.get("identify_note") or "")
         assert not os.path.exists(sc.consolidation_dir(out))
+
+    @pytest.mark.timeout(300)
+    def test_rows_built_outside_a_search_leave_no_files(self, tmp_path, monkeypatch):
+        """Only a shard whose search started the pass (:func:`start_consolidation`) records columns: rows built
+        elsewhere (tests, analysis, any other caller of ``build_trajectory_dtos``) must not leave a temporary folder
+        that no pass will remove (found 2026-11-28: ``search_results.tempdir/*.jsonl.consolidate``)."""
+        from ramanujantools import Position
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.constants import ready_made_consts as R
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
+        monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+        monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+        cmf = _cmf()
+        keys = list(cmf.matrices.keys())
+        d_pos, s_pos = Position(dict(zip(keys, DIR_2))), Position(dict(zip(keys, START)))
+        h = TrajectoryAttributesHandler.from_cmf(cmf, d_pos, s_pos, constant=R.log(2).value_sympy, walk_type=1)
+        dtos = build_trajectory_dtos(h, cmf_id="cmf", shard_id="no-search", cmf_name="4f3", shard_encoding_str="enc",
+                                     start=s_pos, direction=d_pos, constants=[R.log(2)])
+        assert dtos[0].identified
+        assert os.listdir(str(tmp_path)) == []
