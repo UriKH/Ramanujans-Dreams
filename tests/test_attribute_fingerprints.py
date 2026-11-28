@@ -222,7 +222,7 @@ def _bump(monkeypatch, knob):
     elif isinstance(cur, (int, float)):
         new = cur * 2 + 1
     elif isinstance(cur, tuple):
-        new = tuple(x * 2 + 1 for x in cur)
+        new = tuple(x * 2 + 1 for x in cur) if cur else (1,)       # an empty tuple (a knob that is off) gets a value
     else:
         new = f"{cur}-changed"
     monkeypatch.setattr(sec, name, new)
