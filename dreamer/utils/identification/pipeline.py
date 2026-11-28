@@ -108,8 +108,8 @@ class IdentifySettings:
 class EigenInfo:
     """Exact Poincaré data of the trajectory (``identification.eigen``; pFq unless forced).
 
-    ``top_tie``: the top modulus is attained by ≥ 2 roots → the column has no limit (or converges sub-exponentially):
-    stopped before any LLL.  ``unit_levels``: digit levels per walk step, log10|λ1/λk| for each distinct lower modulus
+    ``top_tie``: the top modulus is attained by ≥ 2 roots; with no lower level (``unit_levels`` empty) no form converges
+    geometrically: stopped before any LLL.  ``unit_levels``: digit levels per walk step, log10|λ1/λk| for each distinct lower modulus
     (ascending); at depth N a form of level k holds ≈ N·unit_levels[k] digits, the last one ≈ the best form's.
     """
     top_tie: bool
@@ -879,7 +879,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     members = _members(constant)
     if any(mem.expr.is_rational for mem in members):
         return Identification(Reason.RATIONAL_TARGET)
-    if eigen is not None and eigen.top_tie:
+    # The exact tie test stops only when no root lies below the top modulus: with a lower level a form can cancel the
+    # top components and converge at the next rate (user 2026-11-28: the paper's 8F7 ζ(5) trajectory has a DOUBLE
+    # top root and lower roots, converges, δ −0.221; test sets: 0/35 tied trajectories without a lower level identify).
+    if eigen is not None and eigen.top_tie and not eigen.unit_levels:
         return Identification(Reason.NOT_CONVERGING)
     joint = len(members) > 1
     start = []
