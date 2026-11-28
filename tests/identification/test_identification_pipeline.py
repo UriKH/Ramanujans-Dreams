@@ -420,13 +420,27 @@ class TestLineRule:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.line_deficit == pytest.approx(75, abs=5)
 
-    def test_line_check_reports_only_by_default(self):
-        """User 2026-11-26: the line check is a verification (R36, post-process), not a production filter — the level
-        choice already prefers the form that gains the most digits N → 1.25N (CMF test 1ff086a: identical forms and
-        stability with the check off).  The deficit is reported."""
-        assert pl.IdentifySettings().line_margin is None
+    def test_line_check_rejects_by_default(self):
+        """User 2026-11-28 ("go ahead with the line check"): the check is necessary in production — the control set's
+        3F2(½) shard 13 #2 chose a form with coefficients 10^471 tuned to N (350 digits missing at 1.25N) with the check
+        off.  Default margin 10 digits."""
+        assert pl.IdentifySettings().line_margin == 10
         src, _ = planted_scalar_source(sp.log(2), surplus=300)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason != pl.Reason.IDENTIFIED and r.form is None
+
+    @pytest.mark.timeout(600)
+    def test_tuned_form_with_huge_coefficients_is_rejected(self):
+        """3F2(½) shard 13 #2 (control set, 2026-11-28): with the check off, LLL chose a form with coefficients 10^471
+        (δ −0.385) that misses 350 digits at 1.25N; the form found at 2N and 4N is (7,−21,3)/(14,−29,4) (δ −0.585)."""
+        src = source_for((2, 2, 2, 1, 1), (3, 3, 3, 1, 3))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((7, -21, 3), (14, -29, 4)))
+
+    def test_planted_offset_is_reported_with_the_check_off(self):
+        src, _ = planted_scalar_source(sp.log(2), surplus=300)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(line_margin=None))
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.line_deficit == pytest.approx(75, abs=5)
 

@@ -60,12 +60,12 @@ def test_handler_follows_the_section(monkeypatch):
 
 
 def test_line_margin_reaches_the_pipeline(monkeypatch):
-    """The held-out line rule's margin comes from ``identification.LINE_MARGIN`` (default None = report only; the check
-    is a verification, user 2026-11-26)."""
-    assert config.identification.LINE_MARGIN is None
-    assert _handler()._identify_settings().line_margin is None
-    monkeypatch.setattr(config.identification, "LINE_MARGIN", 10.0)
+    """The held-out line rule's margin comes from ``identification.LINE_MARGIN`` (default 10 digits — necessary in
+    production, user 2026-11-28; None = report only)."""
+    assert config.identification.LINE_MARGIN == 10.0
     assert _handler()._identify_settings().line_margin == 10.0
+    monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
+    assert _handler()._identify_settings().line_margin is None
 
 
 class TestLLLEngine:
