@@ -10,6 +10,7 @@ coefficients, does not find it on that trajectory.  The pass makes the result in
 
 How:
 
+* a searcher calls :func:`start_consolidation` at the start of a shard (creates the folder);
 * while searching, :func:`record_columns` writes, per identified (trajectory, constant) row, the integer walk columns
   the pipeline used (0.9N, 0.95N, N−1, N and the held-out depth), the settings and the eigen levels to a temporary
   file ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory (user: "Use a
@@ -43,6 +44,21 @@ def consolidation_dir(output_path: str) -> str:
     return output_path + ".consolidate"
 
 
+def start_consolidation(output_path: str) -> None:
+    """
+    Mark a shard as consolidated: create its temporary folder (searchers call this at the start of a shard, when
+    ``search.CONSOLIDATE_SHARD_FORMS`` is on).  :func:`record_columns` writes only into an existing folder, so rows
+    built outside a shard search (tests, analysis, other callers of ``build_trajectory_dtos``) leave nothing that no
+    pass would remove.  A leftover folder of an interrupted run is cleared first.
+    :param output_path: The shard's JSONL path.
+    """
+    if not getattr(config.search, "CONSOLIDATE_SHARD_FORMS", False) or not output_path:
+        return
+    folder = consolidation_dir(output_path)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:120]
 
@@ -63,6 +79,8 @@ def record_columns(handler, result, *, output_path: str, trajectory_id: str, con
     r = result
     if r is None or r.form is None or r.fit_depth is None or r.delta_depth is None:
         return None
+    if not os.path.isdir(consolidation_dir(output_path)):      # no shard search started the pass
+        return None
     from dreamer.utils.identification.scoring import IntegerColumn
     settings = handler._identify_settings()
     N, dd = int(r.fit_depth), int(r.delta_depth)
@@ -80,7 +98,8 @@ def record_columns(handler, result, *, output_path: str, trajectory_id: str, con
            "columns": cols, "settings": settings,
            "unit_levels": tuple(eig.unit_levels) if eig is not None else None}
     folder = consolidation_dir(output_path)
-    os.makedirs(folder, exist_ok=True)
+    if not os.path.isdir(folder):          # no shard search started the pass (see start_consolidation)
+        return None
     path = os.path.join(folder, f"{_safe(trajectory_id)}__{_safe(constant_name)}.pkl")
     tmp = path + f".{os.getpid()}.tmp"
     with open(tmp, "wb") as fh:
