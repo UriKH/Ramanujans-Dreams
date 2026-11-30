@@ -37,6 +37,37 @@ def relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[For
         mp.mp.prec = prec
 
 
+def _plain_inputs(column: IntegerColumn, constant: sp.Expr, weight: int) -> list:
+    """
+    The constant and the column ratios v_i / v_ref as sympy Floats at ``max(weight, 15)`` digits — what LIReC would
+    have to parse.
+    :param column: The column as integers.
+    :param constant: Target L.
+    :param weight: Digits.
+    :return: [L, v_i / v_ref for i ≠ ref].
+    """
+    a, k = column.a, column.k
+    ref = next(i for i in range(k) if a[i] != 0)
+    digits = max(int(weight), 15)
+    return [high_precision(sp.sympify(constant), digits)] + \
+           [sp.Rational(a[i], a[ref]).evalf(digits) for i in range(k) if i != ref]
+
+
+def _lirec_inputs(column: IntegerColumn, constant: sp.Expr, weight: int) -> list:
+    """
+    :func:`_plain_inputs` as the ``PreciseConstant``s LIReC builds from them itself (``LIReC/db/access.py:277``: the
+    value, precision = the count of digits in its string, name ``c<i>``), so LIReC skips parsing each ≈ 2000-digit
+    string with sympy's ``parse_expr`` (``access.py:270``, ≈ 20% of LIReC's time) and its answers are unchanged (R40).
+    :param column: The column as integers.
+    :param constant: Target L.
+    :param weight: Digits.
+    :return: The PreciseConstants, in the same order.
+    """
+    from LIReC.lib.pslq_utils import PreciseConstant
+    return [PreciseConstant(v, len(str(v).replace('.', '').rstrip('0')), f'c{i}')
+            for i, v in enumerate(_plain_inputs(column, constant, weight))]
+
+
 def _relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[Form]:
     """
     Candidate forms from LIReC at ``weight`` digits.
@@ -49,9 +80,7 @@ def _relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[Fo
     a, k = column.a, column.k
     ref = next(i for i in range(k) if a[i] != 0)            # the entry LIReC sees as "1"
     others = [i for i in range(k) if i != ref]
-    digits = max(int(weight), 15)
-    values = [high_precision(sp.sympify(constant), digits)] + \
-             [sp.Rational(a[i], a[ref]).evalf(digits) for i in others]
+    values = _lirec_inputs(column, constant, weight)
     try:
         res = db.identify(values)
     except Exception as exc:  # noqa: BLE001 — LIReC failures are "no candidate"
