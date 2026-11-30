@@ -6,7 +6,9 @@ over heights, M: lattices searched).  Derivation and verification:
 ``context/investigations/identify_lll/significance/significance.ipynb``.
 """
 import random
+import time
 
+import mpmath as mp
 import pytest
 import sympy as sp
 
@@ -25,6 +27,33 @@ class TestLookElsewhere:
         """E* = log10(K·M/α): 8.2 per trajectory, 14.2 per run of 10^6 lattices (α = 1e−6, n = 6, H = 10^12)."""
         assert sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6) == pytest.approx(8.2, abs=0.05)
         assert sg.required_excess(6, 10 ** 12, lattices=10 ** 6, alpha=1e-6) == pytest.approx(14.2, abs=0.05)
+
+
+class TestGlobalPrecision:
+    """R39: the threshold must not depend on, or change, the caller's global mpmath precision (LIReC leaves it at its
+    input precision; a caller may set anything)."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_dps(self):
+        old = mp.mp.prec
+        yield
+        mp.mp.prec = old
+
+    def test_same_value_at_any_global_precision(self):
+        values = []
+        for dps in (3, 15, 1000):
+            mp.mp.dps = dps
+            values.append(sg.look_elsewhere(6, 10 ** 6 + dps))
+        mp.mp.dps = 15
+        assert values == [sg.look_elsewhere(6, 10 ** 6 + d) for d in (3, 15, 1000)]
+
+    def test_fast_at_a_huge_global_precision(self):
+        """ψ at 20 000 digits takes seconds; the threshold needs a float."""
+        mp.mp.dps = 20000
+        t0 = time.perf_counter()
+        sg.look_elsewhere(6, 10 ** 9 + 7)
+        assert time.perf_counter() - t0 < 0.5
+        assert mp.mp.dps == 20000                    # the caller's precision is left as it was
 
 
 class TestExcess:

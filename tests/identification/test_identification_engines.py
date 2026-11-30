@@ -7,6 +7,7 @@ digits, rank safeguard, significance, ranking, held-out check, δ at the held-ou
 same code, so the engines may differ only in which forms they propose.  Measured (``delta_issues/lll_vs_lirec/``):
 LIReC never finds a stronger form than LLL.
 """
+import mpmath as mp
 import pytest
 import sympy as sp
 
@@ -34,6 +35,16 @@ class TestLirecGenerator:
         assert max(sc.form_score(ic, f, lint, 2000).digits for f in forms) > 300
         for p, q in forms:
             assert len(p) == len(q) == ic.k and all(isinstance(int(x), int) for x in p + q)
+
+    def test_global_precision_is_restored(self, column_a):
+        """R39: LIReC's ``poly_get`` sets mp.dps to its input precision and never restores it."""
+        old = mp.mp.prec
+        try:
+            mp.mp.dps = 15
+            lirec.relations(sc.IntegerColumn.from_rationals(column_a), sp.log(2), 300)
+            assert mp.mp.dps == 15
+        finally:
+            mp.mp.prec = old
 
     def test_nothing_for_a_wrong_constant(self, column_a):
         ic = sc.IntegerColumn.from_rationals(column_a)
