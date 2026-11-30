@@ -46,6 +46,29 @@ class TestLirecGenerator:
         finally:
             mp.mp.prec = old
 
+    def test_inputs_skip_lirecs_string_parsing(self, column_a, monkeypatch):
+        """R40: LIReC parses every non-PreciseConstant input from its string (sympy ``parse_expr``, ≈ 20% of its time on
+        ≈ 2000-digit inputs); RD hands it PreciseConstants, so the parser is never reached."""
+        import LIReC.db.access as access
+
+        def forbidden(*a, **k):
+            raise AssertionError("LIReC parsed an input string")
+        monkeypatch.setattr(access, "parse_expr", forbidden)
+        assert lirec.relations(sc.IntegerColumn.from_rationals(column_a), sp.log(2), 300)
+
+    def test_inputs_equal_what_lirec_builds_itself(self, column_a):
+        """R40: the PreciseConstants carry the values, precisions and names LIReC builds from plain inputs
+        (``LIReC/db/access.py:277``), so its answers are unchanged."""
+        from LIReC.db.access import db
+        ic = sc.IntegerColumn.from_rationals(column_a)
+        old = mp.mp.prec
+        try:
+            plain = lirec._plain_inputs(ic, sp.log(2), 300)
+            precise = lirec._lirec_inputs(ic, sp.log(2), 300)
+            assert [str(r) for r in db.identify(plain)] == [str(r) for r in db.identify(precise)]
+        finally:
+            mp.mp.prec = old
+
     def test_nothing_for_a_wrong_constant(self, column_a):
         ic = sc.IntegerColumn.from_rationals(column_a)
         lint = sc.scaled_constant(sp.log(3), 2000)
