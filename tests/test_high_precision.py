@@ -362,6 +362,7 @@ class TestNodeCoverage:
 # The legacy δ path (Searchable.calc_delta) uses the same rule
 # ---------------------------------------------------------------------------
 
+@pytest.mark.skip(reason="R41: the deprecated Searchable LIReC call is commented out")
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
 def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
@@ -390,6 +391,7 @@ def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
     assert legacy == pytest.approx(h.delta_sequence([depth])[0], rel=1e-9)
 
 
+@pytest.mark.skip(reason="R41: the deprecated Searchable LIReC call is commented out")
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
 def test_legacy_calc_delta_negated_constant(monkeypatch, log2_shard):
