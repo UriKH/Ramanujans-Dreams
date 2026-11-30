@@ -11,6 +11,7 @@ LIReC's PSLQ is bounded by :mod:`dreamer.utils.constants.lirec_pslq_bound` (impo
 import math
 from typing import List
 
+import mpmath as mp
 import sympy as sp
 
 from dreamer.utils.constants import lirec_pslq_bound  # noqa: F401  (bounds LIReC's PSLQ)
@@ -20,6 +21,23 @@ from dreamer.utils.logger import Logger
 
 
 def relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[Form]:
+    """
+    Candidate forms from LIReC at ``weight`` digits (:func:`_relations`), leaving the caller's global mpmath precision
+    as it was: LIReC sets mp.dps to its input precision and never restores it — in ``identify`` (``poly_get``) and
+    again when a relation is printed — which slowed everything after it in the process (R39).
+    :param column: The column as integers.
+    :param constant: Target L.
+    :param weight: LIReC's input precision in digits.
+    :return: As :func:`_relations`.
+    """
+    prec = mp.mp.prec
+    try:
+        return _relations(column, constant, weight)
+    finally:
+        mp.mp.prec = prec
+
+
+def _relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[Form]:
     """
     Candidate forms from LIReC at ``weight`` digits.
     :param column: The column as integers (only ratios matter: forms are homogeneous).

@@ -23,6 +23,7 @@ and α the accepted probability of one false identification.  Significance alone
 (column dependences, 0/0 forms, vanishing entries, exact relations of finite columns pass it): it is applied together
 with the structural checks, the rank safeguard and the held-out check (:mod:`.pipeline`).
 """
+import functools
 import math
 from typing import Optional, Sequence
 
@@ -111,14 +112,23 @@ def dependence_excess(column: IntegerColumn, d: Sequence[int]) -> float:
     return chance_excess(digits, len(d), max(abs(int(c)) for c in d), _log10_norm(column))
 
 
+#: Working precision of K (digits): the result is a float (17 significant digits), so 30 leaves 13 guard digits
+#: against cancellation in ψ(H + 3/2) − ψ(3/2).  Fixed, not the caller's global mp.dps, which LIReC leaves at its input
+#: precision (thousands of digits — ψ there costs seconds per call) and a caller may set below 15 (R39).
+LOOK_ELSEWHERE_DPS = 30
+
+
+@functools.lru_cache(maxsize=4096)
 def look_elsewhere(n: int, height: int) -> float:
     """
     K = n·(ψ(H + 3/2) − ψ(3/2)): expected chance relations with excess ≥ e over all heights ≤ H is ≤ K·10^−e.
+    Computed at :data:`LOOK_ELSEWHERE_DPS` digits whatever the global mpmath precision; cached (called per candidate).
     :param n: Number of coefficients (2k for one constant).
     :param height: H.
     :return: K.
     """
-    return float(n * (mp.digamma(mp.mpf(height) + 1.5) - mp.digamma(1.5)))
+    with mp.workdps(LOOK_ELSEWHERE_DPS):
+        return float(n * (mp.digamma(mp.mpf(height) + mp.mpf(3) / 2) - mp.digamma(mp.mpf(3) / 2)))
 
 
 def required_excess(n: int, height: int, lattices: int, alpha: float, height_cap: Optional[int] = None) -> float:
