@@ -46,7 +46,7 @@ def test_default_engine_is_lll():
 def test_identification_section_holds_every_lll_knob():
     """All LLL knobs live in their own config section (user, 2026-11-20), and identification follows them."""
     sec = config.identification
-    for knob in ("ENGINE", "REQUIRED_DIGITS", "DEPTH_LADDER", "DELTA_DEPTH_FACTOR", "LADDER_WEIGHTS",
+    for knob in ("ENGINE", "REQUIRED_DIGITS", "DEPTH_LADDER", "DELTA_DEPTH_FACTOR",
                  "WINDOW_MARGIN", "MAX_WINDOW_STEPS", "ALPHA", "MAX_LATTICES", "RANKING", "LINE_MARGIN", "DIGIT_MARGIN"):
         assert hasattr(sec, knob) and sec.get_configuration_descriptions()[knob]
     assert "identification" in config.SECTION_ORDER

@@ -664,3 +664,82 @@ class TestCmfTestFindings:
         assert pl.dependence_digits(ic, [(1, -3, 0)]) == pytest.approx(500 - sp.log(3, 10).evalf(), abs=1)
         assert pl.dependence_digits(ic, [(0, 0, 1)]) == 0
         assert pl.dependence_digits(ic, []) == 0
+
+
+class TestDerivedSchedule:
+    """R43 (user 2026-11-30: "should be mathematically derived instead of hard coded: weights in LLL"; 2026-12-01:
+    "This seems good! Impelement it").  One reduction at weight w returns a form with D digits and coefficients 10^h only
+    for w ∈ (D_slow + O(h), n/(n−1)·D) (lattice model, measured on 114 multi-level forms:
+    ``context/investigations/identify_lll/weights/``), so the schedule is read from the column and the forms."""
+
+    @pytest.fixture(scope="class")
+    def cols(self):
+        src = source_for(START_A, DIR_A)
+        c = src([900, 1000])
+        return pl.IntegerColumn.from_rationals(c[900]), pl.IntegerColumn.from_rationals(c[1000])
+
+    def test_no_fixed_ladder_weights(self):
+        from dreamer.configs import config
+        assert not hasattr(pl.IdentifySettings(), "ladder_weights")
+        assert not hasattr(config.identification, "LADDER_WEIGHTS")
+
+    def test_first_weight_is_the_columns_own_digits(self, cols):
+        """The slowest form's window (n·h, n/(n−1)·ℓ₁) holds ℓ₁ ≈ the column's convergence digits."""
+        shallow, ic = cols
+        weights, _ = pl.schedule(ic, shallow, [], [], pl.IdentifySettings())
+        assert weights[0] == pl.walk_correct_digits(shallow, ic)
+
+    def test_one_rung_per_eigen_level_at_its_digits(self, cols):
+        """A level-k form is visible on (ℓ_{k−1} + O(h), n/(n−1)·ℓ_k) ∋ ℓ_k: one rung each (not 0.9ℓ or midpoints)."""
+        shallow, ic = cols
+        weights, _ = pl.schedule(ic, shallow, [], [500.4, 1200.7], pl.IdentifySettings())
+        assert 500 in weights and 1200 in weights
+        assert int(0.9 * 1200.7) not in weights and int((500.4 + 1200.7) / 2) not in weights
+
+    def test_dependence_levels_plus_the_margin(self, cols):
+        shallow, ic = cols
+        s = pl.IdentifySettings()
+        deps = pl._dependences(ic, shallow, s)
+        levels = pl.dependence_levels(ic, deps, s.digit_margin)
+        assert levels
+        weights, _ = pl.schedule(ic, shallow, deps, [], s)
+        assert all(int(lv + s.digit_margin) in weights for lv in levels)
+
+    def test_step_bound_is_one_per_level(self, cols):
+        shallow, ic = cols
+        s = pl.IdentifySettings()
+        deps = pl._dependences(ic, shallow, s)
+        n_dep = len(pl.dependence_levels(ic, deps, s.digit_margin))
+        assert pl.schedule(ic, shallow, deps, [500.4, 1200.7], s)[1] == 2 + n_dep + 1
+        assert pl.schedule(ic, shallow, deps, [], s)[1] == ic.k + n_dep + 1
+
+    def test_step_margin_from_the_forms_size(self, cols):
+        """The next faster form starts ≈ h + h_r above the found form's digits (measured median Δ − h ≈ 5)."""
+        _, ic = cols
+        s = pl.IdentifySettings()
+        (p, q) = WEAK_A
+        h = 0.5 * math.log10(sum(x * x for x in list(p) + list(q)))
+        hr = h - (math.log10(abs(ic.dot(q))) - math.log10(ic.amax))
+        assert pl.step_margin(ic, ((q, (p,))), s) == pytest.approx(h + max(hr, 0.0) + s.digit_margin, abs=1e-6)
+
+    def test_window_steps_at_digits_plus_the_derived_margin(self, cols, monkeypatch):
+        _, ic = cols
+        s = pl.IdentifySettings()
+        search = pl._Search(ic, pl._members(sp.log(2)), [], s)
+        best = search.accept((WEAK_A[1], (WEAK_A[0],)), 2000)
+        asked = []
+        monkeypatch.setattr(pl._Search, "lll", lambda self, w: asked.append(w) or [])
+        search.window(best)
+        assert asked == [int(best.digits) + math.ceil(pl.step_margin(ic, best.joint, s))]
+
+    def test_identify_runs_the_schedule(self, monkeypatch):
+        src = source_for(START_A, DIR_A)
+        s = pl.IdentifySettings()
+        asked, real = [], pl._Search.lll
+        monkeypatch.setattr(pl._Search, "lll", lambda self, w: asked.append(w) or real(self, w))
+        r = pl.identify(src, sp.log(2), s)
+        assert r.reason == pl.Reason.IDENTIFIED
+        c = src([900, 1000])
+        shallow, ic = pl.IntegerColumn.from_rationals(c[900]), pl.IntegerColumn.from_rationals(c[1000])
+        weights, _ = pl.schedule(ic, shallow, pl._dependences(ic, shallow, s), [], s)
+        assert asked[:len(weights)] == sorted(weights)
