@@ -3,6 +3,7 @@ from ramanujantools.cmf.meijer_g import MeijerG as rt_mg
 from dreamer.utils.constants.constant import Constant
 from dreamer.loading.funcs.formatter import Formatter
 from dreamer.utils.types import CMFData
+from dreamer.utils.walk_type import resolve_walk_type
 from ramanujantools import Position
 from typing import Optional, List, Tuple, Union
 import sympy as sp
@@ -14,7 +15,7 @@ class MeijerG(Formatter):
                  m: int, n: int, p: int, q: int, z: sp.Expr | int, shifts: Optional[list] = None,
                  selected_start_points: Optional[List[Tuple[Union[int, sp.Rational], ...]]] = None,
                  only_selected: bool = False,
-                 use_inv_t: bool = None,
+                 use_inv_t: Optional[bool] = None,
                  selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
                  ):
         """
@@ -29,8 +30,9 @@ class MeijerG(Formatter):
         While 0 indicates no shift (None if not doesn't matter).
         :param selected_start_points: Optional list of start points to extract shards from.
         :param only_selected: If True, only extract shards from the selected start points.
-        :param use_inv_t: Walk type (True = type 1, M^-T). ``None`` = read
-            ``config.search.DEFAULT_USES_INV_T`` when the object is built.
+        :param use_inv_t: Walk type of this CMF: ``True`` = type 1 (``W^-T``), ``False`` = type 2
+            (``W``); overrides ``config.search.DEFAULT_USES_INV_T``. ``None`` = follow that
+            global setting at walk time.
         """
         self.m = m
         self.n = n
@@ -90,6 +92,10 @@ class MeijerG(Formatter):
         Converts the MeijerG to a CMF.
         :return: A tuple (CMF, shifts)
         """
+        if resolve_walk_type(self.use_inv_t) == 2:
+            # A type-2 request is walked as type 1 on the formal-adjoint CMF (REQUESTS R1).
+            from dreamer.loading.funcs.walk_type_conversion import convert_type2_request
+            return convert_type2_request(self)
         cmf = rt_mg(self.m, self.n, self.p, self.q, self.z)
         shifts = Position({k: v for k, v in zip(cmf.matrices.keys(), self.shifts)})
         return CMFData(cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,

@@ -140,9 +140,11 @@ The largest category. Shared knobs plus one block per optimiser
 | Field | Meaning |
 |-------|---------|
 | `GLOBAL_SEED` | Master RNG seed for all samplers + search methods. |
+| `DEFAULT_USES_INV_T` | Global walk type: `True` (default) = type 1 (`W^-T`), `False` = type 2 (`W`). A CMF's own `use_inv_t=True/False` overrides it for that CMF; `use_inv_t=None` follows it at walk time (see the [loading README](../loading/README.md)). Part of the fingerprints, as the row's resolved walk type. A type-2 `pFq` / `MeijerG` is walked as type 1 on its formal-adjoint CMF; rows keep the type-2 coordinates under `type2`. |
 | `NUM_TRAJECTORIES_FROM_DIM` | Trajectory count per shard during search. |
 | `DEPTH_FROM_TRAJECTORY_LEN` | Walk depth as a function of trajectory length + dimension (default: between 1000 and 1500; shorter trajectories walk deeper). |
 | `CONSTANT_NO_DIGITS_HIGH_RES` / `MAX_CONSTANT_RESOLUTION` | Precision of the constant for δ: starts at `HIGH_RES` digits (10 000) and doubles until the estimate's error is clearly larger than the constant's rounding, up to `MAX_CONSTANT_RESOLUTION` (1 000 000). Long trajectories need ~10⁵ digits; constants are evaluated with FLINT's arb, so this is cheap (ζ(3) at 10⁶ digits ≈ 0.4 s, 20 MB). |
+| `MAX_CONSTANT_CACHE_MB` | Memory (MB, default 50) a constant may leave in mpmath's caches. Only constants arb cannot evaluate use mpmath, which keeps ≈ 0.42 MB·(digits/1000)² per precision and never frees it. Above `1000·√(MB/0.42)` digits (50 MB → ~10 900; 20 MB → ~6 900; 0 = always) RD logs a warning and frees those caches after the evaluation. Limits what stays after the call, not the peak during it; values are unchanged. |
 | `JOINT_PSLQ_MAX_COEFF` | Joint targets (`joint(zeta(3), zeta(4))`) with `identification.ENGINE = 'lirec'`: coefficient bound of the homogeneous-PSLQ recognition, the LIReC engine's joint candidate generator. Joint targets go through the same identification pipeline as scalar ones (depths, checks, δ at the held-out depth: see `identification`); every member must pass every check. Part of the Tier-1 fingerprint. |
 | `JOINT_SERIES_FRACTIONS` | Fractions of the walk depth at which `joint_series` stores the joint δ, interval scores and LS slope. |
 | `JOINT_REUSE_SHARD_FORMS` | Start the joint search from forms found on another trajectory of the same shard (default `True`; a start, followed by a window step — never a shortcut). |
@@ -154,6 +156,7 @@ The largest category. Shared knobs plus one block per optimiser
 | `GA_*` | Genetic-algorithm knobs. |
 | `SA_*` | Small-Angle search knobs. |
 | `ANNEAL_*` | Simulated-Annealing knobs. `ANNEAL_LOOKAHEAD` (`auto`/`on`/`off`) speculatively pre-walks the next step's candidate neighbourhoods on idle eval workers — same search path and rows; fills both the workers a step does not use and those idle while the step waits for its slowest walk (`auto` = the pool may run more than d_flat workers). |
+| `ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE` | Shards searched at once by simulated annealing (0 = auto: min(#shards, cores × `ANNEAL_OVERSUBSCRIBE` // workers per shard, shard processes that fit in memory); 1 = one after another) and workers per shard process (0 = max(D + 1, cores // #shards): one shard gains little from many workers, so many shards get small pools and more run at once). `ANNEAL_OVERSUBSCRIBE` > 1 runs more workers than cores so the cores one shard leaves idle are used (default 1.25: fastest measured, together with `ANNEAL_LOOKAHEAD` on; ~20 % more memory). Each shard process gets its share of `TOTAL_CORES` and of the memory budget (`MEMORY_LIMIT_MB`). Results per shard are unchanged (up to the known order effect of the shard's (p, q) form cache). |
 | `GRAD_*` | Gradient-Ascent knobs. |
 | `SPSA_*` | Hybrid SPSA + Adam knobs. |
 

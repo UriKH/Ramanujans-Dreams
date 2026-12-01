@@ -28,7 +28,8 @@ class Shard(Searchable, JSONable):
                  use_inv_t: Optional[bool] = None,
                  cmf_name: str = 'UnknownCMF',
                  hyperplanes_already_shifted: bool = False,
-                 selected_trajectory: Optional[Position] = None
+                 selected_trajectory: Optional[Position] = None,
+                 type2_source=None,
                  ):
         """
         :param cmf: The CMF this shard is a part of
@@ -37,7 +38,9 @@ class Shard(Searchable, JSONable):
         :param encoding: The indicator vector that indicates whether the shard is below or above the hyperplanes
         :param shift: The shift in start points required
         :param interior_point: A point within the shard
-        :param use_inv_t: Whether to use inverse transpose when preforming walk or not
+        :param use_inv_t: Per-CMF walk type: ``True`` = type 1 (``W^-T``), ``False`` = type 2
+            (``W``), ``None`` = follow ``search.DEFAULT_USES_INV_T`` at walk time
+            (see :mod:`dreamer.utils.walk_type`).
         :param cmf_name: The name of the CMF
         :param selected_trajectory: An optional user-supplied trajectory direction
             (real-space ``Position`` over the CMF symbols) associated with this shard.
@@ -45,6 +48,9 @@ class Shard(Searchable, JSONable):
             stage evaluates it alongside the sampled trajectories and the search methods
             use it as the initial optimiser seed (instead of a reservoir-sampled seed).
             Kept in-memory only (not serialised to the shard DTO/cache).
+        :param type2_source: Set when the CMF is the type-1 formal adjoint of a type-2
+            request (:class:`~dreamer.loading.funcs.walk_type_conversion.Type2Source`);
+            stored rows then also carry the ray's type-2 coordinates.
         :param hyperplanes_already_shifted: When True, ``hyperplanes`` are
             already in shifted coordinates, so the (expensive, sympy)
             per-hyperplane ``apply_shift`` is skipped.  The shift is the
@@ -52,9 +58,7 @@ class Shard(Searchable, JSONable):
             and reuse the result across all shards instead of re-shifting
             in each ``Shard.__init__``.
         """
-        use_inv_t_value: bool = bool(config.search.DEFAULT_USES_INV_T if use_inv_t is None else use_inv_t)
-
-        super().__init__(cmf, constants, shift, use_inv_t_value, cmf_name)
+        super().__init__(cmf, constants, shift, use_inv_t, cmf_name)
         self.symbols = list(cmf.matrices.keys())
         self.A, self.b = None, None
         # Sign vector relative to the parent CMF's hyperplane list:
@@ -72,6 +76,7 @@ class Shard(Searchable, JSONable):
             self.A, self.b, self.symbols = self.generate_matrices(shifted_hyperplanes, encoding)
         self.start_coord = interior_point
         self.selected_trajectory = selected_trajectory
+        self.type2_source = type2_source
         self.is_whole_space = self.A is None or self.b is None
 
     @classmethod
@@ -86,6 +91,7 @@ class Shard(Searchable, JSONable):
             interior_point, cmf_data.use_inv_t, cmf_data.cmf_name,
             hyperplanes_already_shifted=hyperplanes_already_shifted,
             selected_trajectory=selected_trajectory,
+            type2_source=cmf_data.type2_source,
         )
 
     @classmethod

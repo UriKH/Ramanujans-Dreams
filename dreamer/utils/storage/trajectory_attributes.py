@@ -140,7 +140,7 @@ def walk_depth_for(cmf, direction) -> int:
     return int(search_config.DEPTH_FROM_TRAJECTORY_LEN(_trajectory_norm(direction), cmf.dim()))
 
 
-def tier1_config_fingerprint(walk_depth: int) -> str:
+def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -> str:
     """Stable fingerprint of the config knobs that influence Tier-1 values.
 
     Two trajectory computations with the same ``trajectory_id`` are
@@ -173,13 +173,15 @@ def tier1_config_fingerprint(walk_depth: int) -> str:
     Identification knobs live in the ``identification`` section (all Tier-1).
 
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
+    :param walk_type: The trajectory's resolved walk type (1 or 2; a per-CMF
+        ``use_inv_t`` overrides the global).  ``None`` = the global setting.
     :return: A 16-hex-char stable fingerprint string.
     """
     # Delegates to the per-attribute fingerprint machinery: the Tier-1 core is
     # the "tier1" group of attribute_fingerprints.ATTRIBUTE_META (its knobs are
     # checked against the code by tests/test_attribute_fingerprints.py).
     from dreamer.utils.storage.attribute_fingerprints import tier1_fingerprint
-    return tier1_fingerprint(walk_depth)
+    return tier1_fingerprint(walk_depth, walk_type=walk_type)
 
 
 def derive_trajectory_id(
@@ -207,7 +209,8 @@ def derive_trajectory_id(
 # DTO factory
 # ---------------------------------------------------------------------------
 
-def computed_fingerprints(values: dict, walk_depth: Optional[int]) -> Dict[str, str]:
+def computed_fingerprints(values: dict, walk_depth: Optional[int],
+                          walk_type: Optional[int] = None) -> Dict[str, str]:
     """Fingerprints for the attributes present in a computed *values* dict.
 
     ``<name>_error`` entries are fingerprinted as ``<name>`` (an error under the
@@ -216,11 +219,12 @@ def computed_fingerprints(values: dict, walk_depth: Optional[int]) -> Dict[str, 
     :param values: ``{attr or attr_error: value}`` as returned by
         :func:`compute_attributes`.
     :param walk_depth: The trajectory's walk depth.
+    :param walk_type: The trajectory's resolved walk type (``None`` = global).
     :return: ``{attr: fingerprint}``.
     """
     from dreamer.utils.storage.attribute_fingerprints import attribute_fingerprint
     names = {k[: -len("_error")] if k.endswith("_error") else k for k in values if k != "fingerprints"}
-    return {n: attribute_fingerprint(n, walk_depth) for n in sorted(names)}
+    return {n: attribute_fingerprint(n, walk_depth, walk_type=walk_type) for n in sorted(names)}
 
 
 def attributes_patch(
@@ -253,7 +257,7 @@ def attributes_patch(
     patch = {"trajectory_id": record.get("trajectory_id"), "constant": record.get("constant")}
     patch.update(values)
     if values:
-        patch["fingerprints"] = computed_fingerprints(values, handler.walk_depth())
+        patch["fingerprints"] = computed_fingerprints(values, handler.walk_depth(), handler.walk_type())
     return patch
 
 
@@ -360,7 +364,8 @@ def build_trajectory_dtos(
 
     walk_type = int(handler.walk_type())
     walk_depth = int(handler.walk_depth())
-    fingerprint = tier1_config_fingerprint(handler.walk_depth())
+    type2_source = getattr(getattr(handler, "_searchable", None), "type2_source", None)
+    fingerprint = tier1_config_fingerprint(handler.walk_depth(), walk_type=walk_type)
 
     dtos: List[TrajectoryDTO] = []
     for c in constants_list:
@@ -387,7 +392,11 @@ def build_trajectory_dtos(
                            constant_name=c_name,
                            output_path=os.path.join(config.system.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl"))
         if extra:
-            extra["fingerprints"] = computed_fingerprints(extra, walk_depth)
+            extra["fingerprints"] = computed_fingerprints(extra, walk_depth, walk_type)
+        if type2_source is not None:
+            # A converted type-2 request: the ray in the requested (type-2) coordinates.
+            extra = dict(extra or {})
+            extra["type2"] = type2_source.row_entry(start_t, dir_t)
 
         dtos.append(TrajectoryDTO(
             trajectory_id=trajectory_id,
@@ -499,8 +508,9 @@ class TrajectoryAttributesHandler:
         walk_type : int, optional
             ``1`` → walk uses ``M.inv().T`` (the dual recurrence);
             ``2`` → walk uses ``M`` directly.
-            When omitted, resolved from ``search.DEFAULT_USES_INV_T``
-            (``True`` → 1, ``False`` → 2).
+            When omitted: the per-CMF walk type of *searchable*
+            (``use_inv_t``), else ``search.DEFAULT_USES_INV_T`` (``True`` → 1,
+            ``False`` → 2); see :mod:`dreamer.utils.walk_type`.
         searchable : Searchable, optional
             The ``Searchable`` (typically the ``Shard``) this trajectory was
             sampled from.  When provided, its ``cache`` is consulted/updated
@@ -521,8 +531,10 @@ class TrajectoryAttributesHandler:
         self._depth = walk_depth
         self._cache: dict = {}
         if walk_type is None:
-            walk_type = 1 if search_config.DEFAULT_USES_INV_T else 2
-        self._walk_type = walk_type
+            # The searchable's per-CMF walk type (use_inv_t), else the global setting.
+            from dreamer.utils.walk_type import searchable_walk_type
+            walk_type = searchable_walk_type(searchable)
+        self._walk_type = int(walk_type)
         self._searchable = searchable
         self._utility_cache: dict = {}  # separate cache for non-core attributes like p/q vectors
         # Per-instance constant resolution state — avoids the class-level shared-state
@@ -751,15 +763,7 @@ class TrajectoryAttributesHandler:
         def compute():
             try:
                 walked = self._raw_walks([depth])[depth]
-                if self.walk_type() == 2:
-                    return walked
-                numeric = self._checkpoints.get(depth)
-                if numeric is not None:
-                    # Exact FLINT inverse transpose (fmpq), then one conversion — sympy's inverse of the huge
-                    # rational product cost more than the walk itself.
-                    from ramanujantools.flint_core import NumericMatrix
-                    return NumericMatrix(numeric.inv().transpose()).to_rt()
-                return walked.inv().T
+                return walked if self.walk_type() == 2 else self._inverse_transpose(depth, walked)
             except Exception as e:
                 Logger(
                     f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}',
@@ -767,6 +771,54 @@ class TrajectoryAttributesHandler:
                 ).log()
                 return None
         return self.__get_utility(f"walked_{depth}", compute)
+
+    def _inverse_transpose(self, depth: int, walked: Matrix) -> Matrix:
+        """``W(depth)^{-T}`` as a ramanujantools ``Matrix`` — exactly ``walked.inv().T``.
+
+        For a numeric walk it inverts the stored FLINT checkpoint (``fmpq_mat``)
+        instead of the sympy copy: 1.3–2.3× faster including the conversion back
+        (R30, ``context/investigations/big_walk_memory`` §7).  Symbolic walks use
+        sympy.  Raises ``ZeroDivisionError`` (FLINT) or sympy's
+        ``NonInvertibleMatrixError`` when ``W`` is singular; callers catch both.
+
+        :param depth: Walk depth of *walked*.
+        :param walked: ``W(depth)`` as returned by :meth:`_raw_walks`.
+        """
+        if self._numeric_walk_possible() and depth in self._checkpoints:
+            from ramanujantools.flint_core import NumericMatrix
+            return NumericMatrix(self._checkpoints[depth].inv().transpose()).to_rt()
+        return walked.inv().T
+
+    def _type1_raw_column(self, depth: int):
+        """Column ``j`` of ``W(depth)^{-T}`` from the FLINT checkpoint (numeric walks, walk type 1).
+
+        Column ``j`` of ``W^{-T}`` is ``x`` with ``Wᵀ x = e_j``.  When the
+        projection column is already known (it is chosen once, on the first
+        walk) this is **one linear solve** — no inverse; otherwise the FLINT
+        inverse is computed once and the column is chosen from it by
+        :meth:`_projection_column_rule` (and stored).  Exact rationals
+        throughout, so the result equals sympy's ``inv().T`` column bit for bit;
+        6–12× faster than the sympy path on 2F1–8F7 (R30).
+
+        :return: ``(raw column as a list of fmpq, column index)``; ``(None, None)``
+            when no column is normalisable.
+        :raises ZeroDivisionError: the walk hits a pole or ``W`` is singular.
+        """
+        from flint import fmpq_mat
+
+        self._extend_checkpoints([depth])
+        W = self._checkpoints[depth]
+        d = W.nrows()
+        col_index = self._projection_column
+        if col_index is None:
+            S = W.inv().transpose()
+            col_index = self._projection_column_rule([[S[i, j] for i in range(d)] for j in range(d)])
+            if col_index is None:
+                return None, None
+            self._projection_column = col_index
+            return [S[i, col_index] for i in range(d)], col_index
+        x = W.transpose().solve(fmpq_mat(d, 1, [int(i == col_index) for i in range(d)]))
+        return [x[i, 0] for i in range(d)], col_index
 
     def _initial_values(self) -> Optional[Matrix]:
         """The ``[[p], [q]]`` initial-values matrix for the ``Limit`` machinery.
@@ -1144,15 +1196,30 @@ class TrajectoryAttributesHandler:
         otherwise falls back to the first normalisable column.  Returns the column
         index, or ``None`` when no column is normalisable.
         """
+        return self._projection_column_rule([list(walked.col(j)) for j in range(sp.shape(walked)[1])])
+
+    @staticmethod
+    def _projection_column_rule(columns: list) -> Optional[int]:
+        """The column rule of :meth:`_select_projection_column` on raw columns.
+
+        Normalising a column by its (non-zero) top entry does not change which
+        entries are zero, so the rule needs no division (it used to divide the
+        whole matrix once per candidate column).
+
+        :param columns: Columns as sequences of exact entries (sympy or FLINT ``fmpq``).
+        :return: Column index, or ``None`` when every top entry is zero.
+        """
+        def is_zero(v):
+            return bool(v.is_zero) if isinstance(v, sp.Basic) else v == 0
+
         first_normalizable = None
-        for col_ind in range(sp.shape(walked)[1]):
-            if walked[0, col_ind].is_zero:
+        for j, col in enumerate(columns):
+            if is_zero(col[0]):
                 continue
-            col = (walked / walked[0, col_ind]).col(col_ind)
             if first_normalizable is None:
-                first_normalizable = col_ind
-            if all(not v.is_zero for v in col):
-                return col_ind  # no-zero column preferred
+                first_normalizable = j
+            if not any(is_zero(v) for v in col):
+                return j  # no-zero column preferred
         return first_normalizable
 
     def _effective_walk_values(
@@ -1169,8 +1236,9 @@ class TrajectoryAttributesHandler:
         ``Limit`` path silently defaulted to the last column (``e_{-1}``),
         yielding ``zoo`` / ``mpf`` errors when that column was degenerate.
 
-        Pass ``depth`` to walk internally (cached, ``inv().T`` applied after the
-        walk for ``walk_type==1``).  ``walk_matrix`` may be an already-transformed
+        Pass ``depth`` to walk internally (cached; for ``walk_type==1`` the column
+        of ``W^{-T}`` comes from the FLINT walk product — one solve once the
+        column is known, see :meth:`_type1_raw_column`).  ``walk_matrix`` may be an already-transformed
         ``Limit.current`` snapshot — used as-is.
 
         Returns ``(None, None)`` when the walk fails, no column is normalisable,
@@ -1186,7 +1254,45 @@ class TrajectoryAttributesHandler:
 
         depth = depth or self._depth
 
+        def no_column():
+            Logger(
+                'Could not normalize any walk matrix column. '
+                f'Skipping trajectory... {self._trajectory_repr()}',
+                Logger.Levels.warning,
+            ).log()
+            return None, None
+
+        def degenerate(col_index):
+            # The established projection column is degenerate at this depth —
+            # a legitimate, non-fatal outcome (e.g. a non-converging tail).
+            Logger(
+                f'Projection column {col_index} is degenerate at depth {depth}; '
+                f'skipping this depth. {self._trajectory_repr()}',
+                Logger.Levels.debug,
+            ).log()
+            return None, None
+
+        def compute_type1_numeric():
+            # Walk type 1, numeric walk: the column straight from the FLINT checkpoint (R30) —
+            # one solve once the column is known, never sympy's inverse.  Same values as below.
+            try:
+                raw, col_index = self._type1_raw_column(depth)
+            except Exception as e:
+                Logger(
+                    f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}',
+                    Logger.Levels.warning,
+                ).log()
+                return None, None
+            if raw is None:
+                return no_column()
+            top = raw[0]
+            if top == 0:
+                return degenerate(col_index)
+            return [sp.Rational(int(v.p), int(v.q)) for v in (c / top for c in raw)], col_index
+
         def compute():
+            if walk_matrix is None and self.walk_type() == 1 and self._numeric_walk_possible():
+                return compute_type1_numeric()
             walked = walk_matrix if walk_matrix is not None else self._walked_matrix(depth)
             if walked is None:
                 return None, None
@@ -1195,27 +1301,14 @@ class TrajectoryAttributesHandler:
             if col_index is None:
                 col_index = self._select_projection_column(walked)
                 if col_index is None:
-                    Logger(
-                        'Could not normalize any walk matrix column. '
-                        f'Skipping trajectory... {self._trajectory_repr()}',
-                        Logger.Levels.warning,
-                    ).log()
-                    return None, None
+                    return no_column()
                 self._projection_column = col_index
 
             top = walked[0, col_index]
             if top.is_zero:
-                # The established projection column is degenerate at this depth —
-                # a legitimate, non-fatal outcome (e.g. a non-converging tail).
-                Logger(
-                    f'Projection column {col_index} is degenerate at depth {depth}; '
-                    f'skipping this depth. {self._trajectory_repr()}',
-                    Logger.Levels.debug,
-                ).log()
-                return None, None
+                return degenerate(col_index)
 
-            col = (walked / top).col(col_index)
-            return [item for item in col], col_index
+            return [item / top for item in walked.col(col_index)], col_index
 
         if walk_matrix is not None:
             return compute()
@@ -1270,8 +1363,8 @@ class TrajectoryAttributesHandler:
             ]
 
             if self.walk_type() == 1:
-                for i, l in enumerate(limits):
-                    limits[i].current = l.current.inv().T
+                for i, (d, l) in enumerate(zip(depths, limits)):
+                    limits[i].current = self._inverse_transpose(d, l.current)
             return limits
         except Exception as e:
             Logger(

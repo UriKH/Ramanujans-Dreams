@@ -3,6 +3,7 @@ from ramanujantools.cmf import pFq as rt_pFq
 from dreamer.utils.constants.constant import Constant
 from dreamer.loading.funcs.formatter import Formatter
 from dreamer.utils.types import CMFData
+from dreamer.utils.walk_type import resolve_walk_type
 from typing import Optional, List, Tuple, Union
 import sympy as sp
 from ramanujantools import Position
@@ -14,7 +15,7 @@ class pFq(Formatter):
                  p: int, q: int, z: sp.Expr | int, shifts: Optional[list] = None,
                  selected_start_points: Optional[List[Tuple[Union[int, sp.Rational], ...]]] = None,
                  only_selected: bool = False,
-                 use_inv_t: bool = None,
+                 use_inv_t: Optional[bool] = None,
                  selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
                  ):
         """
@@ -27,6 +28,9 @@ class pFq(Formatter):
         While 0 indicates no shift (None if not doesn't matter).
         :var selected_start_points: Optional list of start points to extract shards from.
         :var only_selected: If True, only extract shards from the selected start points.
+        :var use_inv_t: Walk type of this CMF: ``True`` = type 1 (``W^-T``), ``False`` = type 2
+            (``W``); overrides ``config.search.DEFAULT_USES_INV_T``. ``None`` = follow that
+            global setting at walk time.
         :var selected_trajectories: Optional list of trajectories paired 1:1 with
             ``selected_start_points``.  A non-None trajectory lets a border start point
             resolve to the correct shard via one step; a None entry uses the start point
@@ -87,6 +91,10 @@ class pFq(Formatter):
         Converts the pFq to a CMF.
         :return: A tuple (CMF, shifts)
         """
+        if resolve_walk_type(self.use_inv_t) == 2:
+            # A type-2 request is walked as type 1 on the formal-adjoint CMF (REQUESTS R1).
+            from dreamer.loading.funcs.walk_type_conversion import convert_type2_request
+            return convert_type2_request(self)
         cmf = rt_pFq(self.p, self.q, self.z)
         shifts = Position({k: v for k, v in zip(cmf.matrices.keys(), self.shifts)})
         return CMFData(cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,

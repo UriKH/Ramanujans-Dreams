@@ -82,7 +82,7 @@ class SearchConfig(Configurable):
     )
     DEFAULT_USES_INV_T: bool = field(
         default=True,
-        metadata={"description": "Default toggle for using inverse-transformed trajectories in search."},
+        metadata={"description": "Global walk type: True = type 1 (the inverse transpose W^-T of the walk, RD's default), False = type 2 (W itself). A CMF's own use_inv_t (True/False) overrides it for that CMF; use_inv_t=None follows this setting at walk time. A type-2 pFq / MeijerG is walked as type 1 on its formal-adjoint CMF (dreamer/loading/funcs/walk_type_conversion.py)."},
     )
 
     # ============================== Delta calculation and validation settings ==============================
@@ -257,6 +257,18 @@ class SearchConfig(Configurable):
     ANNEAL_RESERVOIR_SIZE: int = field(
         default=10,
         metadata={"description": "Number of initial candidate trajectories sampled for the SA seed selection."},
+    )
+    ANNEAL_CONCURRENT_SHARDS: int = field(
+        default=0,
+        metadata={"description": "Shards searched at the same time, each in its own process with its own eval pool. 0 = auto: min(#shards, cores // workers per shard, what memory allows); 1 = one shard after another. Every shard's search and rows are the same either way (shards are independent); only the wall time changes."},
+    )
+    ANNEAL_WORKERS_PER_SHARD: int = field(
+        default=0,
+        metadata={"description": "Workers per shard process when shards run concurrently. 0 = max(D+1, cores // #shards) (D = largest CMF dimension): many shards get small pools and more run at once — measured, a 5-D shard with D+1 = 6 workers was as fast as with 9 and did 1.7x more work per core than with 18; few shards share out all cores."},
+    )
+    ANNEAL_OVERSUBSCRIBE: float = field(
+        default=1.25,
+        metadata={"description": "Run up to cores x this factor workers in total when shards run concurrently (K = cores*factor // workers per shard). > 1 lets the extra workers use cores that one shard leaves idle (waiting for its slowest walk, start-up, seeding) — with look-ahead on, its speculative walks run there. Measured on Zeus (5-D, two rounds): 1.25 with look-ahead on was fastest (~16 % faster than look-ahead off, ~35 % faster than 1.0 with look-ahead on); 1.5 was slower; without look-ahead it gives nothing. Costs ~20 % more memory (each shard's pool still caps itself to its memory share). 1.0 = one worker per core."},
     )
     ANNEAL_NUM_EVAL_WORKERS: int = field(
         default=0,
@@ -501,6 +513,19 @@ class SearchConfig(Configurable):
             "trajectories need ~2-3x10^5 digits.  Cheap with the arb evaluator (zeta(3) at "
             "10^6 digits: ~0.4 s, ~20 MB); constants arb cannot evaluate fall back to "
             "sympy evalf, which is far more expensive at this size."
+        )},
+    )
+
+    MAX_CONSTANT_CACHE_MB: float = field(
+        default=50,
+        metadata={"description": (
+            "Approximate memory (MB) a constant may leave behind in mpmath's caches.  Only constants "
+            "arb cannot evaluate use mpmath (sympy evalf); mpmath keeps ~0.42 MB x (digits/1000)^2 "
+            "per precision (zeta(n), its largest cache), never freed.  From this budget RD derives the "
+            "precision above which it frees mpmath's caches after such an evaluation: "
+            "digits = 1000 x sqrt(MB / 0.42) (50 MB -> ~10 900 digits, 20 MB -> ~6 900; 0 = always). "
+            "Above it a warning is logged; re-evaluating then costs one cold evaluation per precision. "
+            "Bounds the memory kept after the call, not the peak during it.  Does not change any value."
         )},
     )
 
