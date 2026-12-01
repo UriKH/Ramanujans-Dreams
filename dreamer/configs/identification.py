@@ -47,20 +47,15 @@ class IdentificationConfig(Configurable):
         metadata={"description": "delta is computed at this multiple of the fit depth, on a column "
                   "the form was not fitted to (held-out check; deeper delta is less noisy)."},
     )
-    LADDER_WEIGHTS: Tuple[int, ...] = field(
-        default=(30, 100, 300, 1000),
-        metadata={"description": "LLL weights (decimal exponents) tried until a first accepted form. The lowest "
-                  "rung (30) finds slow forms (e.g. ≈ 54 digits at depth 1000) so they are reported as "
-                  "'low precision identification', not 'no form'; acceptance is still the significance rule."},
-    )
     WINDOW_MARGIN: int = field(
         default=30,
-        metadata={"description": "window steps search at weight = best form's digits + this margin "
-                  "(search efficiency only; acceptance is decided by the significance rule)."},
+        metadata={"description": "column-dependence finder only: its window steps search at weight = the strongest "
+                  "dependence's digits + this margin. The form search's LLL weights are derived from the column and "
+                  "the forms found (pipeline.schedule / step_margin, R43)."},
     )
     MAX_WINDOW_STEPS: int = field(
         default=10,
-        metadata={"description": "most window steps (one LLL reduction each)."},
+        metadata={"description": "column-dependence finder only: most window steps (one LLL reduction each)."},
     )
     ALPHA: float = field(
         default=1e-6,
@@ -77,7 +72,7 @@ class IdentificationConfig(Configurable):
         metadata={"description": "Exact Poincaré eigenvalue data (identification.eigen): 'auto' (default) — only for "
                   "CMFs with a specialised fast function (pFq); 'off' — never; 'force' — for any CMF (generic exact "
                   "path, may be slow for large matrices). Used for an exact eigenvalue-tie stop (no tolerance), LLL "
-                  "rungs at 0.9 × each digit level above LADDER_WEIGHTS, and an early stop of the window search at "
+                  "rungs at each digit level (one per level, R43), and an early stop of the window search at "
                   "the top level."},
     )
     RANKING: str = field(

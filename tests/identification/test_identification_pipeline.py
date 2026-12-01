@@ -265,14 +265,22 @@ class TestEigenLevels:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.delta == pytest.approx(-0.221, abs=0.005)
 
-    def test_early_stop_at_the_top_level(self, src_a):
+    def test_early_stop_at_the_top_level(self, src_a, monkeypatch):
         """Case A: the top level 1806 at depth 1000 predicts the strong form (1814): once it is reached the window
-        search stops (one LLL reduction fewer), same form and δ."""
+        search stops — no LLL weight above the schedule's (R43: with the derived schedule eigen data no longer saves a
+        reduction against the cold run, whose schedule is already minimal; the stop itself is what is tested), same
+        form and δ."""
         info = self._info(START_A, DIR_A)
         cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings())
+        asked, real = [], pl._Search.lll
+        monkeypatch.setattr(pl._Search, "lll", lambda self, w: asked.append(w) or real(self, w))
         fast = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
         assert _canon(fast.form) == _canon(cold.form) and fast.delta == pytest.approx(cold.delta, abs=1e-12)
-        assert fast.lattices < cold.lattices
+        c = src_a([900, 1000])
+        shallow, ic = pl.IntegerColumn.from_rationals(c[900]), pl.IntegerColumn.from_rationals(c[1000])
+        s = pl.IdentifySettings()
+        weights, _ = pl.schedule(ic, shallow, pl._dependences(ic, shallow, s), info.levels(1000), s)
+        assert fast.fit_depth == 1000 and max(asked) <= max(weights)
 
     def test_eigen_rungs_find_a_form_beyond_the_ladder(self):
         """3F2(½) row 128 (start (1,−3,1,−1,−4), direction (0,−2,2,−2,−7)): levels 2672 / 3889 at depth 1000; its form

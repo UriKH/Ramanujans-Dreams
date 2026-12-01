@@ -74,10 +74,9 @@ class IdentifySettings:
     required_digits: int = 1000
     depth_ladder: Tuple[int, ...] = (1000, 2000, 4000)
     delta_depth_factor: float = 1.25
-    ladder_weights: Tuple[int, ...] = (30, 100, 300, 1000)
+    #: The column-dependence finder (:func:`_dependences`) only: its weights, window margin and step bound.  The form
+    #: search's weights are derived (:func:`schedule`, :func:`step_margin`; R43); these three are still fixed (open).
     dependence_weights: Tuple[int, ...] = (100, 300)
-    #: Window steps search at weight = best digits + margin.  Search efficiency only — acceptance is decided by the
-    #: significance rule, so this is not an acceptance threshold.
     window_margin: int = 30
     max_window_steps: int = 10
     alpha: float = 1e-6
@@ -360,6 +359,8 @@ class _Search:
         # Rule S: every member is one single-constant test, so M counts (trajectory, member) pairs.
         self.member_lattices = settings.lattices * self.m
         self.lattices = 0
+        #: Most window steps (:func:`schedule`: one per convergence level and dependence level, plus one).
+        self.step_bound = settings.max_window_steps
         #: Every accepted candidate (the final choice is made after ranking, see :func:`identify`).
         self.seen: Dict[JointForm, _Candidate] = {}
 
@@ -470,20 +471,79 @@ class _Search:
 
     def window(self, best: _Candidate, steps: Optional[int] = None, stop_at: Optional[float] = None) -> _Candidate:
         """
-        Window steps from the best-ranked form: LLL at weight = its digits + margin, until no better-ranked form
-        appears.  Starting from the form with the most digits instead can start above the genuine form, from a form
+        Window steps from the best-ranked form: LLL at weight = its digits + :func:`step_margin`, until no better-ranked
+        form appears (at most ``step_bound`` steps).  Starting from the form with the most digits instead can start above the genuine form, from a form
         tuned along a dependence (4F3(½) shard 7590 at depth 2000).
         :param stop_at: Stop once the best form holds this many digits (the top eigen level: no form converges faster).
         """
-        for _ in range(steps if steps is not None else self.settings.max_window_steps):
+        for _ in range(steps if steps is not None else self.step_bound):
             if stop_at is not None and best.digits >= stop_at:
                 break
-            good = [c for c in self.lll(max(int(best.digits), 0) + self.settings.window_margin)
+            w = max(int(best.digits), 0) + math.ceil(step_margin(self.ic, best.joint, self.settings))
+            good = [c for c in self.lll(w)
                     if self.rank_key(c) > self.rank_key(best)]
             if not good:
                 break
             best = max(good, key=self.rank_key)
         return best
+
+
+def schedule(ic: IntegerColumn, ic_shallow: IntegerColumn, deps: Sequence[Sequence[int]], levels: Sequence[float],
+             settings: IdentifySettings) -> Tuple[List[int], int]:
+    """
+    The LLL weights of one fit depth and the window-step bound, derived from the lattice model (R43; user 2026-11-30:
+    "should be mathematically derived instead of hard coded: weights in LLL").
+
+    The relation lattice (n = 2k vectors, covolume ≈ 10^w) returns a form with D digits and coefficients 10^h only for
+    w ∈ (D_slow + O(h), n/(n−1)·D): above, its residual 10^(w−D) outgrows the chance vectors ≈ 10^(w/n); below, slower
+    forms are shorter until their own residual outgrows its coefficients.  Measured on the 114 multi-level forms the CMF
+    test sets identify (``context/investigations/identify_lll/weights/``): window end / D 1.06–1.20 against n/(n−1) =
+    1.14–1.20, start ≈ the slower level + h + 5 digits.  Hence:
+      * the column's own convergence digits (:func:`walk_correct_digits`): the column's direction converges at the
+        slowest level ℓ₁, inside the slowest form's window (n·h, n/(n−1)·ℓ₁) — no fixed 30/100/300/1000 ladder;
+      * ``required_digits`` R: every form that can be accepted holds D ≥ R, so R < n/(n−1)·D is inside its window
+        unless a slower form also holds R digits — needed when the column's direction converges polynomially or
+        rotates while the form converges (its own digits then say nothing about the forms; big-shard row 86, 3F2
+        row 28);
+      * one rung per eigen level at its own digits ℓ_k, inside (ℓ_{k−1} + O(h), n/(n−1)·ℓ_k);
+      * one weight above every dependence level, lv + ``digit_margin`` (forms between two dependence levels);
+      * window steps from the forms found (:func:`step_margin`), at most one per level: (#eigen levels, else k — a
+        k-term recurrence has at most k levels) + #dependence levels + 1.
+    Measured against the fixed schedule (``weights/derived.py``): the same identifications and forms on the paper
+    benchmark (54) and the multi-level set (114); LLL calls −41 % / −55 %, total time −15 % / −21 %.
+    :param ic: The column at the fit depth N.
+    :param ic_shallow: The column at the shallowest convergence depth.
+    :param deps: The column's dependences.
+    :param levels: The exact eigen digit levels at N (empty without eigen data).
+    :param settings: Pipeline settings (``digit_margin``).
+    :return: (weights, window-step bound).
+    """
+    m = settings.digit_margin
+    s = walk_correct_digits(ic_shallow, ic)
+    dep_levels = dependence_levels(ic, deps, m)
+    weights = [max(int(s), 1) if s else int(m), int(settings.required_digits)] + [int(lv) for lv in levels] + \
+        [int(lv + m) for lv in dep_levels]
+    return sorted(set(weights)), (len(levels) if levels else ic.k) + len(dep_levels) + 1
+
+
+def step_margin(ic: IntegerColumn, joint: JointForm, settings: IdentifySettings) -> float:
+    """
+    How far above a found form's digits the next faster form becomes the shortest vector (R43, :func:`schedule`): its
+    window starts where the found form's residual 10^(w − D)·|q·x| outgrows the faster form's coefficients, ≈ h_r + h
+    digits above D, h = log10‖c‖ of the found form (its coefficients; the faster form's are of the same order — measured
+    median start − slower level − h ≈ 5 digits), h_r = log10(‖c‖ / |q·x|), x = a / max|a| (the residual's own scale; large
+    for 0/0 forms), plus ``digit_margin`` (the digits of a form are known to its noise margin).
+    :param ic: The column.
+    :param joint: The found form (q, (p_1, …)).
+    :param settings: Pipeline settings.
+    :return: The margin in digits.
+    """
+    q, ps = joint
+    flat = [int(x) for x in q] + [int(x) for p in ps for x in p]
+    h = 0.5 * math.log10(sum(x * x for x in flat))
+    dq = abs(ic.dot(q))
+    hr = h - (log10_int(dq) - log10_int(ic.amax)) if dq else 0.0
+    return h + max(hr, 0.0) + settings.digit_margin
 
 
 def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: IdentifySettings) -> bool:
@@ -1083,19 +1143,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
 
         levels = eigen.levels(depth) if eigen is not None else []
         top = levels[-1] if levels else None
-        # A form at level ℓ holds ≈ ℓ digits; LLL at a weight slightly below ℓ (0.9ℓ) reaches it when the ladder's
-        # weights stay below (3F2 row 128: form at the lower level, 2679 digits).
-        rungs = [int(0.9 * lv) for lv in levels if 0.9 * lv > max(settings.ladder_weights)]
-        # A form of level k+1 is visible only at weights between level k and level k+1 (below, the level-k forms are
-        # shorter vectors; above, it cannot be seen): one rung at each midpoint (4F3(½) shard 4830 at depth 118:
-        # levels 1196 / 1250, both 0.9 × rungs below 1196).
-        rungs += [int((a + b) / 2) for a, b in zip(levels, levels[1:]) if (a + b) / 2 > max(settings.ladder_weights)]
-        # and one at each level's own digits: the slower level's forms (and their tuned variants) can hold a few
-        # digits above its exact level and shadow the midpoint (4F3(½) shard 4140 at 650: slower forms up to 1985
-        # digits, midpoint 1981; the faster form appears from 1986, its level 1990)
-        rungs += [int(lv) for lv in levels if lv > max(settings.ladder_weights)]
-        dep_levels = dependence_levels(ic, deps, min(settings.ladder_weights))
-        weights = list(settings.ladder_weights) + rungs + [int(lv) + w for lv in dep_levels for w in settings.ladder_weights]
+        # The derived schedule (R43): the column's own digits, one rung per eigen level, one weight above every
+        # dependence level; window steps from the forms found (:func:`schedule`, :func:`step_margin`).
+        weights, search.step_bound = schedule(ic, ics[depths[0]], deps, levels, settings)
+        rungs = [int(lv) for lv in levels]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         best = search.window(max(cached, key=search.rank_key), stop_at=top) if cached else None
         # The ladder weights above what a cached form already holds (all of them without one), then window steps from

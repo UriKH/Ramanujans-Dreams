@@ -1851,7 +1851,6 @@ class TrajectoryAttributesHandler:
             required_digits=int(identification_config.REQUIRED_DIGITS),
             depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
             delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
-            ladder_weights=tuple(int(w) for w in identification_config.LADDER_WEIGHTS),
             window_margin=int(identification_config.WINDOW_MARGIN),
             max_window_steps=int(identification_config.MAX_WINDOW_STEPS),
             alpha=float(identification_config.ALPHA),

@@ -111,7 +111,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.REQUIRED_DIGITS",
             "identification.DEPTH_LADDER",
             "identification.DELTA_DEPTH_FACTOR",
-            "identification.LADDER_WEIGHTS",
             "identification.WINDOW_MARGIN",
             "identification.MAX_WINDOW_STEPS",
             "identification.ALPHA",
