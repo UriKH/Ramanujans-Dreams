@@ -34,6 +34,9 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    ``held_out_digits``; ``delta``) — and joint targets — choose on the fit column first and run the held-out check in
    rank order.  δ is computed at N_δ (deeper δ is less noisy) at a precision above the form's accuracy.
 
+LIReC engine (``engine="lirec"``, scalar target): steps 1–4 and 6 as above, but step 5 is main's LIReC call pattern
+and step 7 reads δ on the fit column — see :func:`_identify_lirec` (R42).
+
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
 import enum
@@ -82,9 +85,15 @@ class IdentifySettings:
     #: How accepted candidates are compared: "level" (default; see :func:`_choose_by_level` — scalar targets, a joint
     #: target falls back to "excess") | "excess" | "digits" (fit depth) | "held_out_digits" | "delta".
     ranking: str = "level"
-    #: Candidate generator: "lll" (relation lattice at weight 10^w) | "lirec" (LIReC ``identify`` at w digits).  The
-    #: rest of the pipeline is identical for both (interchangeable engines).
+    #: Candidate generator: "lll" (relation lattice at weight 10^w; the flow of the module docstring) | "lirec" (LIReC
+    #: ``identify`` at w digits; scalar targets follow :func:`_identify_lirec`, joint targets the LLL flow).
     engine: str = "lll"
+    #: LIReC engine (main's retry, unchanged constants): when the call at ``required_digits`` finds nothing, one call at
+    #: this fraction of the walk's correct digits (:func:`walk_correct_digits`) — a slow walk's forms hold fewer digits
+    #: than that call can see; the form found seeds the next ladder depth.  Only for walks with at least
+    #: ``lirec_retry_min_digits`` and fewer than ``required_digits`` correct digits.
+    lirec_retry_fraction: float = 0.5
+    lirec_retry_min_digits: int = 30
     convergence_fractions: Tuple[float, ...] = (0.9, 0.95)
     limit_diff_bound: sp.Rational = sp.Rational(1, 10 ** 10)
     #: Held-out line rule (user 2026-11-26: "the line should be from N to 1.25N"): reject a form holding fewer than
@@ -497,6 +506,31 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     return reach >= settings.required_digits
 
 
+def walk_correct_digits(ic_shallow: IntegerColumn, ic: IntegerColumn) -> Optional[int]:
+    """
+    The walk's correct digits at N (main's ``_walk_correct_digits``): the worst relative change of the column ratios
+    a_i / a_ref (ref = the first non-zero entry) between the shallow depth and N — the shallower column is the less
+    accurate one, so this bounds N's error from above.
+    :param ic_shallow: The column at the shallow (convergence-check) depth.
+    :param ic: The column at N.
+    :return: ⌊−log10 (worst relative change)⌋, or None for an unchanged or degenerate column.
+    """
+    from fractions import Fraction
+    a, b = ic.a, ic_shallow.a
+    ref = next((i for i, x in enumerate(a) if x != 0), None)
+    if ref is None or b[ref] == 0:
+        return None
+    worst = Fraction(0)
+    for i in range(len(a)):
+        if i == ref or a[i] == 0:
+            continue
+        deep, shallow = Fraction(a[i], a[ref]), Fraction(b[i], b[ref])
+        worst = max(worst, abs((shallow - deep) / deep))
+    if worst == 0:
+        return None
+    return math.floor(log10_int(worst.denominator) - log10_int(worst.numerator))
+
+
 def line_tolerance(settings: "IdentifySettings", form: Form) -> Optional[float]:
     """
     The largest line deficit a form may have: ``line_margin`` + (``delta_depth_factor`` − 1)·log10 H, H = its largest
@@ -857,6 +891,142 @@ def _members(constant) -> List[_Member]:
 
 # ---------------------------------------------------------------------------------------------------------------
 
+def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
+                   settings: IdentifySettings) -> Optional[Tuple[_Candidate, _Held]]:
+    """
+    The LIReC engine's choice on the fit column N (no held-out walk; user 2026-12-01: "in LIReC no need to double walk
+    to 1.25N"): the steps of :func:`_choose_by_level` that need no deeper column, read at N.
+    2. family lattice: the reduced basis of the accepted candidates and the dependences lifted to (d, 0), (0, d);
+    4. among the converging candidates within ``digit_margin`` of the most digits (one level at N), the smallest reduced
+       denominator of p·v/q·v when smaller by more than the margin, else the smallest height;
+    5. one fixed representative: p, q moved to the nearest points of the lattice of the dependences the form absorbs;
+       the smallest Euclidean norm among those holding its digits within the margin and converging.
+    Without these the best-digits candidate is another representative of the same form (differing by a column
+    dependence, δ within 0.002) on 9 of 216 multi-level trajectories (R42 README, arm A0n).
+    :return: The chosen candidate and its scores at N (δ at N), or None when no candidate converges.
+    """
+    m_digits, ic, mem = settings.digit_margin, ics[depth], search.members[0]
+
+    def converges(c: _Candidate) -> bool:
+        return all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms)
+    # 2. family lattice
+    k = search.ic.k
+    rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
+    rows += [list(d) + [0] * k for d in search.deps] + [[0] * k + list(d) for d in search.deps]
+    hint = int(2 * max(c.digits for c in search.seen.values())) + 100
+    for v in lt.reduce_rows(rows):
+        for u in (v, [-x for x in v]):
+            if search.accept((tuple(u[k:]), (tuple(u[:k]),)), hint) is not None:
+                break
+    scores: Dict[JointForm, _Held] = {}
+
+    def at_n(c: _Candidate) -> _Held:
+        if c.joint not in scores:
+            s = score(ic, c.forms[0], mem.expr, int(2 * c.digits) + 100, with_delta=True)
+            scores[c.joint] = _Held(s.digits, s.delta, 0.0,
+                                    log10_int(abs(int(s.denominator))) if s.denominator else None)
+        return scores[c.joint]
+    # 4. one level at N, smallest reduced denominator, then height
+    pool = [c for c in search.seen.values() if converges(c)]
+    if not pool:
+        return None
+    top = max(c.digits for c in pool)
+    win = _smallest([c for c in pool if top - c.digits <= m_digits], at_n, m_digits,
+                    key=lambda c: (_height(c), _flat(c)))
+    # 5. one fixed representative
+    absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
+    if absorbed:
+        basis = lt.reduce_rows(absorbed)
+        reps = [win]
+        for p in _nearest_points(win.joint[1][0], basis):
+            for q in _nearest_points(win.joint[0], basis):
+                if not any(q) or (tuple(q), (tuple(p),)) == win.joint:
+                    continue
+                c = search.accept((tuple(q), (tuple(p),)), int(2 * win.digits) + 100)
+                if c is not None and abs(c.digits - win.digits) <= m_digits and converges(c):
+                    reps.append(c)
+        win = min(reps, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
+    return win, at_n(win)
+
+
+def _identify_lirec(source: ColumnSource, members: Sequence[_Member], start: list, settings: IdentifySettings,
+                    eigen: Optional[EigenInfo]) -> Identification:
+    """
+    The LIReC engine for a scalar target (R42 "MAINCALLS-G"; user 2026-12-01: "The idea in RAW is to use LIReC in depth
+    1000, if we identified and with enough digits - great, otherwise check deeper! Always we want to check convergence
+    is correct").  Per depth of the ladder (the same walk, columns, frozen check and dependences as the LLL flow):
+
+    1. the shard's cached forms (and the previous depth's form) are offered to the checks;
+    2. LIReC at ``required_digits`` digits — main's call (``CONSTANT_NO_DIGITS_LOW_RES`` = 1000); no LLL weight schedule
+       (ladder, eigen rungs, window steps, level-choice calls: measured, they change no LIReC answer and cost time);
+    3. nothing found: main's retry at ``lirec_retry_fraction`` × the walk's correct digits s (when
+       ``lirec_retry_min_digits`` ≤ s < ``required_digits``): a slow walk's forms hold ≈ s < τ·required digits, invisible
+       to step 2; the form found is below the required digits and seeds the next depth (8 identifications measured);
+    4. still nothing: the next depth only when the top eigen level at N is below τ·required_digits
+       (:func:`lirec.visible_digits`) — a form of the trajectory may then be invisible to step 2 (3F2 shard 81 #0: 615
+       digits at 1000, found at 2000); otherwise (or without eigen data) "no form", then RD's vanishing-entry fallback;
+    5. a form below ``required_digits`` → the next depth, as in the LLL flow (or "low precision");
+    6. the convergence check, then :func:`_choose_at_fit`; δ on the fit column (no walk to 1.25N).
+    Measured (``context/investigations/identify_lll/lirec_modes/``, arm A0gnr): paper benchmark 52 identified, all with
+    LLL's form; multi-level CMF test 64 (26 = LLL's form); same-load time −9 % / +2 % against main's LIReC.
+    """
+    from dreamer.utils.identification import lirec
+    lattices, best_seen = 0, None
+    ladder = tuple(settings.depth_ladder)
+    for i, depth in enumerate(ladder):
+        depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
+        cols = source(depths)
+        if any(cols.get(d) is None for d in depths):
+            return Identification(Reason.WALK_FAILED, lattices=lattices)
+        ics = {d: IntegerColumn.from_rationals(cols[d]) for d in depths}
+        if _frozen(ics):
+            return Identification(Reason.FROZEN_WALK, lattices=lattices)
+        ic = ics[depth]
+        deps = _dependences(ic, ics[depths[0]], settings)
+        vanishing = sorted({next(j for j, c in enumerate(d) if c) for d in deps if sum(1 for c in d if c) == 1}
+                           | {j for j, c in enumerate(cols[depth]) if c == 0})
+        search = _Search(ic, members, deps, settings)
+        cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
+        search.lll(settings.required_digits)
+        if not search.seen:
+            s = walk_correct_digits(ics[depths[0]], ic)
+            if s is not None and settings.lirec_retry_min_digits <= s < settings.required_digits:
+                search.lll(int(s * settings.lirec_retry_fraction))
+        lattices += search.lattices
+        if not search.seen:
+            levels = eigen.levels(depth) if eigen is not None else []
+            if i < len(ladder) - 1 and levels and levels[-1] < lirec.visible_digits(settings.required_digits):
+                continue
+            return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
+                                  best_digits=best_seen)
+        most = max(search.seen.values(), key=lambda c: c.digits)
+        best_seen = most.digits
+        if most.digits < settings.required_digits:
+            start = [most.joint]
+            if not _can_reach(most, search, ics, depths, settings):
+                return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                      dependences=deps, vanishing_entries=vanishing)
+            continue
+        choice = _choose_at_fit(search, ics, depth, settings)
+        if choice is None:
+            return Identification(Reason.NOT_CONVERGING, lattices=lattices, dependences=deps,
+                                  vanishing_entries=vanishing, best_digits=best_seen)
+        best, h = choice
+        if best.digits < settings.required_digits:
+            start = [best.joint]
+            if not _can_reach(best, search, ics, depths, settings):
+                return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                      dependences=deps, vanishing_entries=vanishing)
+            continue
+        q, ps = best.joint
+        return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint,
+                              member_digits={members[0].name: best.digits}, delta=h.delta, fit_depth=depth,
+                              delta_depth=depth, digits_fit=best.digits, digits_delta=h.digits, excess=best.excess,
+                              best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
+                              lattices=lattices, dependences=deps, vanishing_entries=vanishing)
+    return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen)
+
+
 def identify(source: ColumnSource, constant, settings: IdentifySettings,
              cached_forms: Sequence = (), eigen: Optional[EigenInfo] = None) -> Identification:
     """
@@ -893,6 +1063,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         else:
             p, q = f
             start.append((tuple(int(x) for x in q), (tuple(int(x) for x in p),)))
+    if settings.engine == "lirec" and not joint:
+        return _identify_lirec(source, members, start, settings, eigen)
     lattices, best_seen, last_failure = 0, None, None
     for depth in settings.depth_ladder:
         depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})

@@ -91,13 +91,15 @@ class TestLLLEngine:
 
 
 def test_lirec_engine_behind_the_flag(monkeypatch):
-    """LIReC as the engine, through the same pipeline: it finds the same strong form as LLL at depth 1000 (δ at 1250).
-    Before the ladder continued past weak forms and shifted its weights above the column's near-dependence (532 digits
-    at 1000; CMF test 2026-11-25), LIReC proposed only the weak form (535 digits) and was identified at 2000 (δ −0.773)."""
+    """LIReC as the engine (R42 MAINCALLS-G: main's calls, δ at the fit depth).  On case A it finds the weak form of the
+    column's near-dependence (17, −10, 1), as main's LIReC does — main returns the equivalent representative
+    (13, −2, 0)/(19, −3, 0), δ −0.772 at 1000; both converge at ≈ 0.53 digits/step — while LLL finds the strong form
+    (δ −0.225).  User 2026-12-01 accepted this (option (a)): LIReC is the fallback; the dependence-residual query of
+    the bilinear prototypes (IDEAS_INDEX A21) targets this case."""
     monkeypatch.setattr(config.identification, "ENGINE", "lirec")
     h = _handler()
-    assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
-    assert h.delta_depth() == 1250 and h.delta() == pytest.approx(-0.2252, abs=3e-3)
+    assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(((4, -8, 1), (-2, -7, 1)))
+    assert h.delta_depth() == 2000 and h.delta() == pytest.approx(-0.7728, abs=3e-3)
 
 
 class TestStoredRow:

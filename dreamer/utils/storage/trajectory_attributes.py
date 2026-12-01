@@ -1858,6 +1858,8 @@ class TrajectoryAttributesHandler:
             lattices=int(identification_config.MAX_LATTICES),
             ranking=str(identification_config.RANKING),
             engine=str(identification_config.ENGINE),
+            lirec_retry_fraction=float(identification_config.LIREC_RETRY_FRACTION),
+            lirec_retry_min_digits=int(identification_config.LIREC_RETRY_MIN_DIGITS),
             limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
             line_margin=(None if identification_config.LINE_MARGIN is None
                          else float(identification_config.LINE_MARGIN)),

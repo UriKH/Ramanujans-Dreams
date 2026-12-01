@@ -2,10 +2,11 @@
 LIReC as a candidate generator of the identification pipeline (``identification.ENGINE = "lirec"``).
 
 It answers the same question as :func:`dreamer.utils.identification.lattice.relations` — "integer forms (p, q) with
-p·v / q·v ≈ L holding to about w digits" — by LIReC's ``identify`` on the constant and the column at w digits.  Its
-answers go through exactly the same checks, ladder, ranking and held-out δ as LLL's, so the engines are
-interchangeable (user, 2026-11-21).  LIReC accepts only relations that hold to its input precision and returns the
-smallest-coefficient one, so it proposes fewer (often weaker) forms; measured, it never beats LLL.
+p·v / q·v ≈ L holding to about w digits" — by LIReC's ``identify`` on the constant and the column at w digits.  The
+user chooses the engine (user 2026-11-30); for a scalar target the pipeline calls LIReC main's way (see
+:func:`dreamer.utils.identification.pipeline._identify_lirec`), and its answers pass the pipeline's checks.  LIReC's
+PSLQ tolerance is 2^−(τ·prec) (τ = LIReC's ``PRECISION_RATIO``), so a call at w digits returns only relations holding
+≥ τ·w digits (:func:`visible_digits`), the smallest-coefficient one; measured, it never beats LLL.
 LIReC's PSLQ is bounded by :mod:`dreamer.utils.constants.lirec_pslq_bound` (imported for its side effect).
 """
 import math
@@ -35,6 +36,17 @@ def relations(column: IntegerColumn, constant: sp.Expr, weight: int) -> List[For
         return _relations(column, constant, weight)
     finally:
         mp.mp.prec = prec
+
+
+def visible_digits(weight: int) -> float:
+    """
+    The fewest digits a relation must hold for a LIReC call at ``weight`` digits to report it: τ·w, τ = LIReC's
+    ``PRECISION_RATIO`` (its PSLQ tolerance is 2^−(τ·prec), ``LIReC/lib/pslq_utils.py``).
+    :param weight: LIReC's input precision in digits.
+    :return: τ·w.
+    """
+    from LIReC.lib.pslq_utils import PRECISION_RATIO
+    return PRECISION_RATIO * weight
 
 
 def _plain_inputs(column: IntegerColumn, constant: sp.Expr, weight: int) -> list:

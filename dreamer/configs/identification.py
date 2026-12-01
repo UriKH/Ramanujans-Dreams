@@ -15,7 +15,21 @@ class IdentificationConfig(Configurable):
         metadata={"description": "Identification engine for p/q forms. 'lll' (default): LLL-only pipeline "
                   "(dreamer/utils/identification/pipeline.py) — convergence first, LLL ladder + window search, "
                   "significance + rank safeguard + held-out checks, depth ladder, delta at the held-out depth. "
-                  "'lirec': the previous LIReC path (kept for comparison)."},
+                  "'lirec': LIReC's identify called main's way (at REQUIRED_DIGITS digits, then once at "
+                  "LIREC_RETRY_FRACTION x the walk's correct digits), delta at the fit depth (no held-out walk), "
+                  "one depth deeper without a form only when the top eigen level is below what the call can see; "
+                  "the same convergence, significance and required-digits checks."},
+    )
+    LIREC_RETRY_FRACTION: float = field(
+        default=0.5,
+        metadata={"description": "LIReC engine: when the call at REQUIRED_DIGITS finds nothing, one call at this "
+                  "fraction of the walk's correct digits (main's IDENTIFY_LIREC_DIGITS_FRACTION) — a slow walk's form "
+                  "seeds the next depth."},
+    )
+    LIREC_RETRY_MIN_DIGITS: int = field(
+        default=30,
+        metadata={"description": "LIReC engine: no retry for walks with fewer correct digits (main's "
+                  "IDENTIFY_MIN_DIGITS)."},
     )
     REQUIRED_DIGITS: int = field(
         default=1000,

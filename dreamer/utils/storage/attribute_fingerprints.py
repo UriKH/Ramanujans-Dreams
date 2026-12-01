@@ -106,6 +106,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "search.MAX_CONSTANT_RESOLUTION",
             # LLL-only identification (added 2026-11-20, R2): engine and its knobs.
             "identification.ENGINE",
+            "identification.LIREC_RETRY_FRACTION",
+            "identification.LIREC_RETRY_MIN_DIGITS",
             "identification.REQUIRED_DIGITS",
             "identification.DEPTH_LADDER",
             "identification.DELTA_DEPTH_FACTOR",

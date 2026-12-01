@@ -146,13 +146,21 @@ def _counting(source):
 class TestLirecEngineFlow:
     """R42 MAINCALLS-G (user 2026-12-01: "yes, implement MAINCALLS-G")."""
 
-    def test_one_call_at_the_required_digits_when_it_identifies(self, src_a, monkeypatch):
-        """main's call: LIReC at ``required_digits`` digits (option (b): the same 1000 as main's
-        CONSTANT_NO_DIGITS_LOW_RES); no LLL weight schedule (ladder, eigen rungs, window, level-choice calls)."""
+    def test_only_mains_calls(self, src_a, monkeypatch):
+        """main's calls only: LIReC at ``required_digits`` digits (option (b): the same 1000 as main's
+        CONSTANT_NO_DIGITS_LOW_RES), and the retry at ½ × the walk's correct digits when nothing is found; no LLL weight
+        schedule (ladder, eigen rungs, window, level-choice calls).  Case A is slow at depth 1000 (its form holds
+        fewer than τ·1000 digits there): call, retry → a seed form → depth 2000, where the 1000-digit call identifies."""
         weights = _recording(monkeypatch)
-        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="lirec"))
-        assert r.reason == pl.Reason.IDENTIFIED
-        assert weights == [1000]
+        s = pl.IdentifySettings(engine="lirec")
+        r = pl.identify(src_a, sp.log(2), s)
+        assert r.reason == pl.Reason.IDENTIFIED and r.fit_depth == 2000
+        n = s.depth_ladder[0]
+        shallow = round(min(s.convergence_fractions) * n)
+        cols = src_a([shallow, n])
+        digits = pl.walk_correct_digits(sc.IntegerColumn.from_rationals(cols[shallow]),
+                                        sc.IntegerColumn.from_rationals(cols[n]))
+        assert weights == [1000, int(digits * s.lirec_retry_fraction), 1000]
 
     def test_first_call_follows_required_digits(self, src_a, monkeypatch):
         weights = _recording(monkeypatch)
@@ -204,7 +212,7 @@ class TestLirecEngineFlow:
         assert pl.identify(a, sp.log(3), s, eigen=hidden).reason == pl.Reason.NO_FORM
         assert pl.identify(b, sp.log(3), s, eigen=visible).reason == pl.Reason.NO_FORM
         assert pl.identify(c, sp.log(3), s).reason == pl.Reason.NO_FORM
-        assert max(a.asked) == s.depth_ladder[-1]
+        assert max(a.asked) == s.depth_ladder[1]     # at 2·N the top level reaches τ·1000: visible, stop there
         assert max(b.asked) == n and max(c.asked) == n
 
     def test_lll_flow_unchanged(self, src_a, monkeypatch):
