@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import os
-from functools import lru_cache, cached_property
+from functools import cached_property
 from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 
 import sympy as sp
@@ -276,24 +276,10 @@ def preferred_row(dtos):
     return dtos[0]
 
 
-@lru_cache(maxsize=1)
-def _code_version_cached() -> tuple:
-    from dreamer.utils.run_environment import code_version, package_versions
-    info = dict(code_version())
-    info = {k: info.get(k) for k in ("commit", "dirty") if k in info}
-    rt = package_versions().get("ramanujantools")
-    if rt is not None:
-        info["ramanujantools"] = rt
-    return tuple(sorted(info.items()))
-
-
 def result_code_version() -> dict:
-    """Code version stored with every result row: RD git commit + dirty flag, ramanujantools version.
-
-    Read once per process (git is not called per row).  Fields that cannot be read are left out.
-    :return: ``{"commit", "dirty", "ramanujantools"}`` (subset).
-    """
-    return dict(_code_version_cached())
+    """Code version stored with every result row (see :func:`dreamer.utils.run_environment.result_code_version`)."""
+    from dreamer.utils.run_environment import result_code_version as _rcv
+    return _rcv()
 
 
 def build_trajectory_dtos(
