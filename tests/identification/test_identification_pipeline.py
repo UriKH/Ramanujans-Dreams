@@ -825,17 +825,20 @@ class TestDependenceFinder:
         monkeypatch.setattr(lt, "column_relations", lambda column, weight: [d] + real(column, weight))
         assert d not in pl._dependences(ic, shallow, pl.IdentifySettings())
 
-    def test_a_dependence_holds_its_line_at_the_shallow_depth(self):
-        """The same vector must hold ≈ its line-predicted digits at 0.9N (deficit ≤ digit_margin + 0.1·log10 H): a
-        relation holding 300 digits at N but only 100 at 0.9N is not a dependence of the column."""
+    def test_a_dependence_is_significant_at_the_shallow_depth_too(self):
+        """The same vector must hold significantly at 0.9N as well, and more at N.  Not a line through the origin: a
+        column whose entries separate faster than geometrically (Gompertz G^{0,2}_{2,1}(1) off-plane ray: an entry
+        ratio ≈ 1/N!, 2562 digits at N, 2264 at 0.9N — below the line's 2305) is a genuine dependence."""
         s = pl.IdentifySettings()
         big = 10 ** 1000
         ic = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 300), sp.Integer(7)])
-        on_line = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 270), sp.Integer(7)])
-        off_line = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 100), sp.Integer(7)])
+        faster = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 200), sp.Integer(7)])
+        nothing = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(big // 7 + 12345), sp.Integer(7)])
+        shrinking = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 400), sp.Integer(7)])
         d = (3, -1, 0)
-        assert pl.is_column_dependence(ic, on_line, d, s)
-        assert not pl.is_column_dependence(ic, off_line, d, s)
+        assert pl.is_column_dependence(ic, faster, d, s)
+        assert not pl.is_column_dependence(ic, nothing, d, s)
+        assert not pl.is_column_dependence(ic, shrinking, d, s)
 
     def test_vanishing_entry_stays_a_dependence(self):
         """An entry that is exactly 0 at every depth is a structural exact relation (d = e_i, H = 1): kept."""
