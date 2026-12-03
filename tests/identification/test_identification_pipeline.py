@@ -923,3 +923,51 @@ class TestCanonicalRepresentative:
         r = h._identification()
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(self.CLASS)
+
+
+class TestDependenceFinderSpeed:
+    """R44 (h) (user 2026-12-03: "Easy optimizations are good and do what you can and find useful. Every 1% counts."):
+    the dependence ladder warm-starts each reduction from the previous weight's reduced basis, and with exact eigen
+    levels (pFq) stops above the top level — a dependence of the walk holds at most the top level's digits
+    (d ⟂ u_1, …, u_j holds ℓ_j).  Same dependences; ``context/investigations/identify_lll/weights/README.md`` §9."""
+
+    def test_ladder_stops_above_the_top_eigen_level(self):
+        _, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        s = pl.IdentifySettings()
+        full = pl.dependence_weights(ic, s)
+        top = 2709.3
+        capped = pl.dependence_weights(ic, s, top_level=top)
+        assert capped == [w for w in full if w <= capped[-1]]
+        assert capped[-1] > top + s.digit_margin >= capped[-2]
+        assert pl.dependence_weights(ic, s, top_level=10 ** 9) == full
+
+    @pytest.mark.timeout(300)
+    @pytest.mark.parametrize("traj", [SHARD_690_0, SHARD_1380_0])
+    def test_warm_ladder_returns_the_cold_ladders_relations(self, traj):
+        """Every relation the cold ladder (one reduction per weight from scratch) accepts, the warm one accepts."""
+        from dreamer.utils.identification import lattice as lt
+        shallow, ic = _cols_4f3(*traj, (900, 1000))
+        s = pl.IdentifySettings()
+        ws = pl.dependence_weights(ic, s)
+        cold = []
+        for w in ws:
+            for d in lt.column_relations(ic, w):
+                if d not in cold and pl.is_column_dependence(ic, shallow, d, s, weight=w):
+                    cold.append(d)
+        warm = []
+        for w, rels in lt.column_relations_ladder(ic, ws):
+            for d in rels:
+                if d not in warm and pl.is_column_dependence(ic, shallow, d, s, weight=w):
+                    warm.append(d)
+        assert sorted(warm) == sorted(cold)
+        assert sorted(pl._dependences(ic, shallow, s)) == sorted(cold)
+
+    def test_identify_caps_the_ladder_with_eigen_levels(self, monkeypatch):
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for(*SHARD_690_0, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        seen, real = [], pl.dependence_weights
+        monkeypatch.setattr(pl, "dependence_weights",
+                            lambda ic, s, top_level=None: seen.append(top_level) or real(ic, s, top_level=top_level))
+        eigen = pl.EigenInfo(top_tie=False, unit_levels=(0.9031, 1.2041, 2.7093))
+        pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=eigen)
+        assert seen and seen[0] == pytest.approx(2709.3, abs=0.1)
