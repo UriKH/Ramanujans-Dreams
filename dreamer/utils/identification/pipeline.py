@@ -752,6 +752,69 @@ def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[Li
     return out
 
 
+def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[int]:
+    """
+    The canonical member of the coset x + Λ, Λ = the integer span of ``basis``: the smallest Euclidean norm (exact CVP on
+    an LLL-reduced basis), ties broken by the lexicographically smallest vector (every lattice point at the same exact
+    distance is enumerated).  A function of the coset only — any member gives the same output (R44 (d)).
+    :param x: Integer vector.
+    :param basis: Integer vectors spanning Λ (may be dependent or empty).
+    :return: The canonical member.
+    """
+    x = [int(v) for v in x]
+    rows = lt.reduce_rows(basis) if basis else []
+    if not rows:
+        return x
+    from fpylll import GSO, Enumeration, IntegerMatrix
+    from fpylll.fplll.enumeration import EnumerationError
+
+    def residual(c):
+        return [x[j] - sum(int(ci) * rows[i][j] for i, ci in enumerate(c)) for j in range(len(x))]
+
+    # an upper bound: the lattice point at the rounded projection coefficients (exact rationals)
+    Bs = sp.Matrix(rows)
+    c0 = [int(sp.floor(v + sp.Rational(1, 2))) for v in (Bs * Bs.T).inv() * Bs * sp.Matrix(x)]
+    best = residual(c0)
+    M = GSO.Mat(IntegerMatrix.from_matrix(rows))
+    M.update_gso()
+    target = M.from_canonical(tuple(float(t) for t in x))
+    # enumeration distances leave out x's component orthogonal to Λ (the same for every coset member)
+    try:
+        nearest = Enumeration(M, nr_solutions=1).enumerate(0, len(rows), float(sum(t * t for t in best)) + 1.0, 0,
+                                                           target=target)
+        radius = nearest[0][0] * (1 + 1e-9) + 1e-6
+        sols = Enumeration(M, nr_solutions=2 ** (len(rows) + 3)).enumerate(0, len(rows), radius, 0, target=target)
+    except EnumerationError:
+        sols = []
+    cands = [residual([round(t) for t in coeffs]) for _, coeffs in sols] + [best]
+    n_min = min(sum(t * t for t in r) for r in cands)
+    return min(r for r in cands if sum(t * t for t in r) == n_min)
+
+
+def _exact_canonical(search: "_Search", win: _Candidate, columns: Sequence[IntegerColumn]) -> _Candidate:
+    """
+    The chosen form moved to the canonical member of its class modulo the EXACT column dependences (d·a = 0 on every
+    given column): p and q each by :func:`canonical_mod`, then normalised (primitive, sign) until stable.  Exactly
+    equivalent forms have the same ratio p·v/q·v at every depth — same digits, reduced denominator and δ — so the
+    checks are unchanged (smaller coefficients only strengthen significance); the report no longer depends on which
+    member the candidate pool or the digit margin produced (z3-apery, R44 (d)).  Scalar targets only.
+    """
+    exact = [list(d) for d in search.deps if all(c.dot(d) == 0 for c in columns)]
+    if not exact or search.m != 1:
+        return win
+    joint = win.joint
+    for _ in range(4):
+        q, (p,) = joint
+        nxt = _canonical((tuple(canonical_mod(q, exact)), (tuple(canonical_mod(p, exact)),)))
+        if nxt == joint:
+            break
+        joint = nxt
+    if joint == win.joint:
+        return win
+    c = search.accept(joint, int(2 * win.digits) + 100)
+    return c if c is not None else win
+
+
 def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: IntegerColumn, depth: int,
                      d_depth: int, settings: IdentifySettings,
                      unit_levels: Sequence[float] = (), explore: bool = True) -> Optional[Tuple[_Candidate, _Held]]:
@@ -780,7 +843,9 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     LLL once more at the level's digits − margin: the level's small members (a level can hold several forms).
     5. **One fixed representative.**  p and q are each moved to the nearest points of the lattice of the dependences
        the form absorbs (holding ≥ its digits − margin): the smallest reduced denominator (> margin), then the
-       smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).
+       smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).  Then the
+       canonical member modulo the EXACT dependences (:func:`_exact_canonical`): the same form whatever the pool or the
+       margin.
     ``explore=False`` (:func:`rechoose`): the choice among the accepted candidates only — no LLL call, no family
     lattice, no combinations, no representative step (steps 1, 2, 5 and the level's extra calls are skipped): the
     offered forms are already chosen representatives.
@@ -805,8 +870,13 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     def rate(c: _Candidate) -> float:
         return (held(c).digits - c.digits) / (d_depth - depth)
 
+    columns = list(ics.values()) + [ic_held]
     if not explore:
-        return _select_level(search, held, passes, rate, unit_levels, depth, d_depth, m_digits)
+        chosen = _select_level(search, held, passes, rate, unit_levels, depth, d_depth, m_digits)
+        if chosen is None:
+            return None
+        win = _exact_canonical(search, chosen[0], columns)
+        return win, held(win)
     # 1. held-out-guided weights
     guided = set()
     for c in list(search.seen.values()):
@@ -880,6 +950,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                 if c is not None and abs(c.digits - win.digits) <= m_digits and passes(c):
                     reps.append(c)
         win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
+    win = _exact_canonical(search, win, columns)
     return win, held(win)
 
 
@@ -1052,6 +1123,7 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
                 if c is not None and abs(c.digits - win.digits) <= m_digits and converges(c):
                     reps.append(c)
         win = min(reps, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
+    win = _exact_canonical(search, win, list(ics.values()))
     return win, at_n(win)
 
 

@@ -157,6 +157,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # v8 (2026-12-03, R43/R44): column dependences from weights growing by k/(k−1) up to the column's size, kept
         # only when the same vector is significant at 0.9N too (relations of one depth's integers are not dependences;
         # WINDOW_MARGIN / MAX_WINDOW_STEPS removed) — the dependence levels, hence the form search's weights, change.
+        # Same version (same branch, 2026-12-03, R44 (d)): the reported p, q are the canonical member modulo the exact
+        # column dependences — stored forms change (δ does not).
         version=8,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
