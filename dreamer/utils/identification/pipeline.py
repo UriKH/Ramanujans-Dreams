@@ -15,7 +15,8 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    — relations of one depth's integers are not dependences).  Used by the rank safeguard and the form search's
    weights, and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
-   it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
+   it; when that form is certified at the top exact eigen level — :func:`_certified_top_level` — nothing faster exists
+   and the ladder and rungs below are skipped); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
    weights, the eigen rungs (0.9 × each level, the midpoint of consecutive levels, each level), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
    level the lattice sees those dependences; a form between two levels is visible only just above the lower one) — with no early stop; then window steps from the best-ranked form at
    weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
@@ -630,6 +631,45 @@ def step_margin(ic: IntegerColumn, joint: JointForm, settings: IdentifySettings)
     dq = abs(ic.dot(q))
     hr = h - (log10_int(dq) - log10_int(ic.amax)) if dq else 0.0
     return h + max(hr, 0.0) + settings.digit_margin
+
+
+def _certified_top_level(cand: _Candidate, search: "_Search", source: ColumnSource, depth: int,
+                         eigen: Optional[EigenInfo], settings: IdentifySettings) -> bool:
+    """
+    Whether a (cached) candidate is certified to converge at the TOP exact eigen level, so that no faster form exists
+    (R2 (hh); user 2026-12-03: "make sure the decision is mathematically sound and will not harm results").
+
+    Proved part (Poincaré–Perron, distinct root moduli |λ₁| > … > |λ_k|): the column is Σ_j c_j y⁽ʲ⁾_n with
+    |y⁽ʲ⁾_n| = |λ_j|ⁿ e^{o(n)}, so any form's error is a combination of the components and its digits grow at most at the
+    top level log10|λ₁/λ_k| per step — the LLL ladder and rungs cannot return a faster form.  Measured part: the
+    candidate's level at finite depth — its per-step digits at the held-out depth (a column it was not fitted to; the
+    measure of :func:`_select_level`) must be nearest the top unit level, and the top level must be resolved at N,
+    (u_top − u_next)·N ≥ ``digit_margin`` (a genuine form's offset is ≤ 3.8 digits, ``line_rule/``).  Not certified
+    without exact eigen data, with a repeated top root, for joint targets, or when the candidate gains no digits.
+    ``context/investigations/identify_lll/shard_replay/certified_p4.md``.
+    :param cand: The candidate (accepted on the fit column).
+    :param search: Its search (members).
+    :param source: The column source (the held-out depth is walked here; the walk continues from N).
+    :param depth: The fit depth N.
+    :param eigen: Exact eigen data, or None.
+    :param settings: Pipeline settings.
+    :return: True when certified.
+    """
+    if eigen is None or eigen.top_tie or not eigen.unit_levels or search.m != 1:
+        return False
+    u = list(eigen.unit_levels)
+    if len(u) > 1 and (u[-1] - u[-2]) * depth < settings.digit_margin:
+        return False
+    d_held = round(settings.delta_depth_factor * depth)
+    col = source([d_held]).get(d_held)
+    if col is None:
+        return False
+    s = score(IntegerColumn.from_rationals(col), cand.forms[0], search.members[0].expr,
+              int(2 * cand.digits * settings.delta_depth_factor) + 100)
+    if s is None or not s.digits > cand.digits:
+        return False
+    per_step = s.digits / d_held
+    return min(range(len(u)), key=lambda k: abs(u[k] - per_step)) == len(u) - 1
 
 
 def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: IdentifySettings) -> bool:
@@ -1306,16 +1346,21 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         weights, search.step_bound = schedule(ic, ics[depths[0]], deps, levels, settings)
         rungs = [int(lv) for lv in levels]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
-        best = search.window(max(cached, key=search.rank_key), stop_at=top) if cached else None
-        # The ladder weights above what a cached form already holds (all of them without one), then window steps from
-        # the best-ranked form.
-        best = search.ladder(weights, above=best.digits if best is not None else None, stop_at=top)
-        if settings.ranking == "level":
-            # the eigen rungs always run — below what a cached form holds and past the top-level early stop: a weight
-            # between two levels is the only one that shows the faster level's form, and forms tuned to N can hold
-            # more digits than the top level (4F3(½) shard 4140 continued from 325: tuned forms with 2013 digits
-            # against the top level's 1990 stopped the ladder before the rungs)
-            best = search.ladder(rungs) or best
+        first = max(cached, key=search.rank_key) if cached else None
+        # A cached form certified at the top exact eigen level: no form converges faster (Poincaré–Perron), so the
+        # ladder and the rungs cannot return a faster one — only window steps and the level choice run (R2 (hh)).
+        certified = first is not None and _certified_top_level(first, search, source, depth, eigen, settings)
+        best = search.window(first, stop_at=top) if first is not None else None
+        if not certified:
+            # The ladder weights above what a cached form already holds (all of them without one), then window steps
+            # from the best-ranked form.
+            best = search.ladder(weights, above=best.digits if best is not None else None, stop_at=top)
+            if settings.ranking == "level":
+                # the eigen rungs always run — below what a cached form holds and past the top-level early stop: a
+                # weight between two levels is the only one that shows the faster level's form, and forms tuned to N
+                # can hold more digits than the top level (4F3(½) shard 4140 continued from 325: tuned forms with 2013
+                # digits against the top level's 1990 stopped the ladder before the rungs)
+                best = search.ladder(rungs) or best
         best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
