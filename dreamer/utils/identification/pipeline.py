@@ -46,6 +46,7 @@ rests on"); the docstrings below say the same for their own rule.
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
 import enum
+import functools
 import math
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -204,9 +205,22 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> 
     :param dependences: Column dependences D.
     :return: True for a rational-limit form (reject).
     """
-    rank_d = sp.Matrix([list(d) for d in dependences]).rank() if dependences else 0
-    rows = [list(form[0]), list(form[1])] + [list(d) for d in dependences]
-    return sp.Matrix(rows).rank() == rank_d + 1
+    deps = tuple(tuple(int(c) for c in d) for d in dependences)
+    rows = [[int(c) for c in form[0]], [int(c) for c in form[1]]] + [list(d) for d in deps]
+    return _int_rank(rows) == _deps_rank(deps) + 1
+
+
+def _int_rank(rows: Sequence[Sequence[int]]) -> int:
+    """Exact rank of an integer matrix (FLINT ``fmpz_mat``; ≈ 37× faster than sympy on these sizes — the rank safeguard
+    took 31 % of identification time with sympy, R44 (h))."""
+    import flint
+    return int(flint.fmpz_mat([list(r) for r in rows]).rank()) if rows else 0
+
+
+@functools.lru_cache(maxsize=256)
+def _deps_rank(deps: Tuple[Tuple[int, ...], ...]) -> int:
+    """rank D, cached: the dependences are fixed within one search while every candidate is checked against them."""
+    return _int_rank(deps)
 
 
 def _frozen(ics: Dict[int, IntegerColumn]) -> bool:
