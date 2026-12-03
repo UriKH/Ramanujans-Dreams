@@ -39,6 +39,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
 LIReC engine (``engine="lirec"``, scalar target): steps 1–4 and 6 as above, but step 5 is main's LIReC call pattern
 and step 7 reads δ on the fit column — see :func:`_identify_lirec` (R42).
 
+What each rule rests on — exact, proved, heuristic (the LLL weight windows: Gaussian heuristic and LLL's approximation
+factor), measured, or a user decision — is tabulated in ``docs/ARCHITECTURE.md`` §3 ("What each identification rule
+rests on"); the docstrings below say the same for their own rule.
+
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
 import enum
@@ -186,6 +190,12 @@ def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
 def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> bool:
     """
     Whether p·v/q·v tends to a rational number because of the column's dependences: rank[p; q; D] = rank D + 1.
+
+    Basis: needed for rational targets (exact relations of a rational column pass every other check), which are now
+    refused before any LLL; for an irrational L a truly rational-limit form holds ≲ μ·h digits (μ = L's irrationality
+    measure, 10^h its coefficients) while significance demands ≥ 2k·h, so it is redundant whenever 2k > μ — measured:
+    it never decided an outcome on 275 trajectories (``context/investigations/identify_lll/rank_safeguard/``).  Its
+    verdict depends on the dependence set D being right (see :func:`is_column_dependence`).
 
     With D the dependences (d·v → 0), p and q spanning one dimension beyond D means p = a·u + D-part,
     q = b·u + D-part for one vector u, so p·v/q·v → a/b (rational).  Forms with p, q ∈ span D (extra rank 0, "0/0")

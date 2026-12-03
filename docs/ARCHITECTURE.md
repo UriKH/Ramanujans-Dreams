@@ -142,7 +142,7 @@ flowchart TB
     W1 --> FR{"Walk frozen, or a<br/>vanishing column entry?"}
     FR -- "vanishing" --> VE["other column, else start + one step<br/>(own row, original start noted)"]
     FR -- "frozen / walk failed" --> X
-    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>start: best shard-cached form + one window step (P4)<br/>else lattice ladder at weights 30 → 1000 (+ eigen rungs, + shifted above every column-dependence level)<br/>until a form holds the required digits"}
+    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>column dependences: LLL weights ×k/(k−1) up to the column's size, kept if significant at N and 0.9N<br/>LLL weights from the column: its own digits, REQUIRED_DIGITS, one per eigen level, one above each dependence level<br/>start: best shard-cached form; window steps at its digits + its size margin"}
     VE --> ID
     ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at N ·<br/>converges on the form's ratio"}
     SIG -- "no form / not significant" --> NX["next weight, then the next depth rung"]
@@ -150,13 +150,37 @@ flowchart TB
     NX --> ID
     SIG -- "yes" --> HO{"Held out at 1.25·N:<br/>gains digits and stays significant?"}
     HO -- "no" --> NX
-    HO -- "yes" --> DL["δ at 1.25·N = −1 − log(err) / log(q), err = |p·v/q·v − L|<br/>L from the per-worker arb constant cache, at a precision<br/>above the form's accuracy (never the noise floor)"]
+    HO -- "yes" --> CH["Choice: fastest convergence level → smallest reduced denominator → smallest coefficients;<br/>one representative along the dependences, then the canonical member modulo the exact ones"]
+    CH --> DL["δ at 1.25·N = −1 − log(err) / log(q), err = |p·v/q·v − L|<br/>L from the per-worker arb constant cache, at a precision<br/>above the form's accuracy (never the noise floor)"]
     DL --> T2["Tier-2 attributes (search stage)<br/>eigenvalues, spectral gap, convergence rate, …"]
     X --> ROW
     T2 --> ROW["Row per (trajectory, constant)<br/>values + per-attribute fingerprints"]
     ROW --> WRT[("shard_id.jsonl<br/>via the main-process writer")]
     ROW -. "after a task ≥ 1 s" .-> REL["release memory<br/>clear sympy's cache, drop walk products"]
 ```
+
+### What each identification rule rests on
+
+Which parts are proved, which rest on a heuristic, and which are measured or chosen. Evidence lives in the
+investigation notes named in `dreamer/utils/identification/pipeline.py`.
+
+| Rule | Basis | Status |
+|---|---|---|
+| Scoring, convergence and frozen checks | exact integer arithmetic on the walk columns | exact |
+| N−1 next to N catches any exact period | consecutive depths differ in parity | proved |
+| Exact eigen-tie test (pFq) | certified roots of the exact Poincaré polynomial | exact |
+| Significance (excess E, accept iff K·cap·M·10^−E < α) | counting argument for chance relations of a given height on a *generic* column | derived; K, M and the cap factor calibrated on null columns; not sufficient alone on real columns (measured) |
+| LLL weight windows: a form or dependence with D digits and coefficients 10^h is returned only for w ∈ (D_slow + O(h), n/(n−1)·D) | Gaussian heuristic for the chance vectors; LLL returns a vector within 2^((n−1)/2) of the shortest | heuristic; window ends measured on 114 forms (1.06–1.20 vs model 1.14–1.20) |
+| Form-search weights (column digits, REQUIRED_DIGITS, eigen levels, dependence levels + margin, window step D + h + h_r + margin) | the window model | heuristic, verified: same forms on 59 + 216 trajectories as the fixed schedule |
+| Dependence ladder ×k/(k−1) up to log10 max\|a\| | each window spans a ratio ≥ k/(k−1) (window model); \|d·a\| ≥ 1 for an inexact integer relation | covering argument under the window model; the bound is proved |
+| A dependence must be significant at N and 0.9N | a dependence of the walk holds at every depth (eigen expansion of the column); a relation of one depth's integers does not | argument; may drop a genuine dependence that is only barely significant |
+| Exact relations count at most log10 max\|a\| digits | \|d·a\| ≥ 1 unless 0 | proved |
+| Rank safeguard (reject rational-limit forms) | needed for rational targets (refused up front); for irrational L redundant with significance when 2k exceeds L's irrationality measure | measured: never decided on 275 trajectories |
+| Held-out check and line rule at 1.25·N (margin 10 + 0.25·log10 H) | genuine digits grow ≈ linearly, offset ≲ log10 H | measured: genuine forms miss ≤ 3.8 digits, tuned forms ≥ ≈ 24 |
+| `DIGIT_MARGIN` 10 | must exceed a genuine form's digit noise (≤ 3.8) | measured: identical identifications for 2.5–40, forms change only below 5 |
+| Canonical member modulo exact dependences | exactly equivalent forms have the same ratio at every depth; exact CVP + lexicographic ties | proved |
+| `LIMIT_DIFF_ERROR_BOUND` 1e−10 | RD's convergence guardrail | measured: never binds (smallest agreement 43.5 digits) |
+| REQUIRED_DIGITS 1000, depth ladder, δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
 
 ---
 
