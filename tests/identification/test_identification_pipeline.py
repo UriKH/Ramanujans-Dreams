@@ -999,3 +999,56 @@ class TestRankSafeguardSpeed:
             rank_d = sp.Matrix([list(d) for d in deps]).rank() if deps else 0
             ref = sp.Matrix([list(p), list(q)] + [list(d) for d in deps]).rank() == rank_d + 1
             assert pl.is_rational_limit_form((p, q), deps) is ref
+
+
+class TestCertifiedCacheStart:
+    """R2 (hh) (user 2026-12-03: "I want to go with the optimized way which massively reduces the number of LLL calls
+    but I want to make sure the decision is mathematically sound and will not harm results"): a search that starts
+    from a shard-cached form F skips the LLL ladder and the eigen rungs ONLY when F is certified at the top exact eigen
+    level — by Poincaré–Perron no form converges faster than the top level (distinct root moduli), so those weights
+    cannot return a faster form.  Certified = F's per-step digits at the held-out depth 1.25N are nearest the top unit
+    level, and the top level is resolved at N ((u_top − u_next)·N ≥ digit_margin).  Anything else → the full search.
+    ``context/investigations/identify_lll/shard_replay/certified_p4.md``."""
+
+    @staticmethod
+    def _info():
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.identification import eigen
+        P = eigen.poincare_polynomial(rt_pFq(3, 2, sp.Rational(1, 2)), START_A, DIR_A, 1)
+        return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+
+    @staticmethod
+    def _ladder_calls(monkeypatch):
+        calls, real = [], pl._Search.ladder
+        monkeypatch.setattr(pl._Search, "ladder", lambda self, *a, **k: calls.append(a) or real(self, *a, **k))
+        return calls
+
+    def test_certified_top_level_form_skips_the_ladder(self, src_a, monkeypatch):
+        info = self._info()
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
+        calls = self._ladder_calls(monkeypatch)
+        warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=info)
+        assert calls == []
+        assert warm.reason == cold.reason == pl.Reason.IDENTIFIED
+        assert _canon(warm.form) == _canon(cold.form) and warm.delta == pytest.approx(cold.delta, abs=1e-12)
+        assert warm.lattices < cold.lattices
+
+    def test_lower_level_form_runs_the_full_search(self, src_a, monkeypatch):
+        calls = self._ladder_calls(monkeypatch)
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A], eigen=self._info())
+        assert calls
+        assert _canon(r.form) == _canon(STRONG_A)
+
+    def test_no_eigen_data_runs_the_full_search(self, src_a, monkeypatch):
+        calls = self._ladder_calls(monkeypatch)
+        pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=None)
+        assert calls
+
+    def test_unresolved_top_level_runs_the_full_search(self, src_a, monkeypatch):
+        """Two levels 1 digit apart at N = 1000 (< digit_margin): no certification."""
+        info = self._info()
+        top = info.unit_levels[-1]
+        close = pl.EigenInfo(top_tie=False, unit_levels=(top - 0.001, top))
+        calls = self._ladder_calls(monkeypatch)
+        pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=close)
+        assert calls
