@@ -10,8 +10,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    convergence check itself (RD's rule, ``LIMIT_DIFF_ERROR_BOUND``) is applied to each candidate form's ratio at
    0.9N, 0.95N, N−1, N — not to the column, whose direction may converge polynomially or rotate while the form's
    ratio converges.  N−1 next to N catches an exact period of any length.
-4. **Column dependences** D (LLL on v alone, < 1 ms): kept when significant and growing with depth.  Used by the
-   rank safeguard and reported (vanishing entries d = e_i).
+4. **Column dependences** D (LLL on v alone at weights growing by k/(k−1) up to the column's size,
+   :func:`dependence_weights`): kept when the same vector is significant at 0.9N too (:func:`is_column_dependence`
+   — relations of one depth's integers are not dependences).  Used by the rank safeguard and the form search's
+   weights, and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
    it); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
    weights, the eigen rungs (0.9 × each level, the midpoint of consecutive levels, each level), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
@@ -74,11 +76,6 @@ class IdentifySettings:
     required_digits: int = 1000
     depth_ladder: Tuple[int, ...] = (1000, 2000, 4000)
     delta_depth_factor: float = 1.25
-    #: The column-dependence finder (:func:`_dependences`) only: its weights, window margin and step bound.  The form
-    #: search's weights are derived (:func:`schedule`, :func:`step_margin`; R43); these three are still fixed (open).
-    dependence_weights: Tuple[int, ...] = (100, 300)
-    window_margin: int = 30
-    max_window_steps: int = 10
     alpha: float = 1e-6
     lattices: int = 10 ** 8
     #: How accepted candidates are compared: "level" (default; see :func:`_choose_by_level` — scalar targets, a joint
@@ -284,35 +281,83 @@ def dependence_levels(ic: IntegerColumn, deps: Sequence[Sequence[int]], gap: flo
     return out
 
 
+def dependence_weights(ic: IntegerColumn, settings: IdentifySettings) -> List[int]:
+    """
+    The weights of the column-dependence finder (R43; ``context/investigations/identify_lll/weights/README.md`` §6):
+    w_i = m·(k/(k−1))^i from m = ``digit_margin`` until the first weight above log10 max|a|.
+
+    One reduction of the column lattice (k vectors, covolume ≈ 10^w) returns a dependence holding D digits with
+    coefficients 10^h only for w ∈ (D_slow + h, k/(k−1)·(D + h)) (Gaussian heuristic, measured for forms in §2): the
+    window spans a ratio ≥ k/(k−1) whenever D ≥ D_slow, so one weight of the ladder lies in it, whatever was found
+    before — no step rule can miss a level.  Every inexact integer relation has |d·a| ≥ 1, i.e. D ≤ log10 max|a|, so
+    no window starts above the last weight.  Heuristic parts: the window edges (Gaussian heuristic, LLL's 2^((k−1)/2)
+    approximation ≈ (k−1)/2·0.3 digits).  Column-only reductions cost < 1 ms each at small w.
+    :param ic: The column at the fit depth.
+    :param settings: Pipeline settings (``digit_margin``).
+    :return: Ascending weights (empty for k < 2).
+    """
+    k = ic.k
+    if k < 2:
+        return []
+    top, w, out = log10_int(ic.amax), max(float(settings.digit_margin), 1.0), []
+    while True:
+        out.append(int(w))
+        if w > top:
+            return sorted(set(out))
+        w *= k / (k - 1)
+
+
+def is_column_dependence(ic: IntegerColumn, ic_shallow: IntegerColumn, d: Sequence[int], settings: IdentifySettings,
+                         weight: Optional[int] = None) -> bool:
+    """
+    Whether d is a dependence OF THE COLUMN (R44 (a); user 2026-12-03: "We want the algorithm to be stable").
+
+    A dependence of the walk is a property of the column at every depth past its onset (geometrically: d·v_n/|v_n| ≈
+    Σ_{j≥2} c_j (λ_j/λ_1)^n d·u_j; also faster, e.g. an entry ratio ≈ 1/n!, or slower), so the SAME vector holds at the
+    shallow depth fN — significantly, and less than at N.  A relation of one depth's integers holds nothing there:
+      1. significant at N (the chance count of :mod:`.significance`); an EXACT relation d·a = 0 counts as holding
+         log10 max|a| digits — the most an inexact integer relation can hold (|d·a| ≥ 1) — never as infinitely
+         significant: every integer column has exact relations of height ≈ max|a|^(1/(k−1)) (4F3(½) shard 690 #0 at
+         depth 1000: coefficients 10^1227, log10 max|a| 5324);
+      2. exact at both depths (e.g. a vanishing entry d = e_i): structural, kept;  exact at one depth only: an
+         identity of that depth's integers, rejected;
+      3. otherwise significant at fN by the same rule, and growing (its excess at N above that at fN).  No line through the origin: digits
+         growing faster than linearly lie below it at fN (Gompertz G^{0,2}_{2,1}(1) off-plane ray: 2562 digits at N,
+         2264 at 0.9N, line 2305).  A genuine dependence barely significant at N may fail at fN: it is then not
+         distinguishable from chance at fN, and the rule cannot claim it.
+    Without 2–3, k − 1 relations of one depth made the rank safeguard reject every form (11 4F3 trajectories under a
+    geometric ladder, 2026-12-03).
+    :param ic: The column at N.
+    :param ic_shallow: The column at fN, f = min(``convergence_fractions``).
+    :param d: The candidate relation.
+    :param settings: Pipeline settings.
+    :param weight: The lattice weight it came from (the look-elsewhere cap; None: no cap factor).
+    :return: True for a dependence of the column.
+    """
+    H = max(abs(int(c)) for c in d)
+    cap = None if weight is None else 10 ** (weight + 1)
+    bar = sg.required_excess(len(d), H, settings.lattices, settings.alpha, height_cap=cap)
+    r_n, r_s = ic.dot(d), ic_shallow.dot(d)
+    if r_n == 0:
+        e = sg.chance_excess(log10_int(ic.amax), len(d), H, sg._log10_norm(ic))
+        return e > bar and r_s == 0
+    if r_s == 0:
+        return False
+    e_n, e_s = sg.dependence_excess(ic, d), sg.dependence_excess(ic_shallow, d)
+    return e_n > bar and e_s > bar and e_n > e_s
+
+
 def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
     """
-    Significant column dependences that grow with depth (a chance dependence does not): LLL at the
-    ``dependence_weights``, then window steps at weight = the strongest dependence's digits + ``window_margin`` until
-    no stronger one appears.  A combination of small dependences can hold far more digits and appear only above their
-    digits (4F3(½) shard 2070 at depth 4000: three dependences hold 845 digits, a combination of them 2396); the ladder's
-    weights must reach past it (:func:`dependence_digits`).
+    The column's dependences: LLL on the column alone at every :func:`dependence_weights`, each relation kept when
+    :func:`is_column_dependence`.  A combination of small dependences can hold far more digits than they do (4F3(½)
+    shard 2070 at depth 4000: three hold 845 digits, a combination 2396) — the ladder meets its window too.
     """
     out: List[Tuple[int, ...]] = []
-
-    def search(w: int) -> None:
+    for w in dependence_weights(ic, settings):
         for d in lt.column_relations(ic, w):
-            if d in out:
-                continue
-            e = sg.dependence_excess(ic, d)
-            bar = sg.required_excess(len(d), max(abs(c) for c in d), settings.lattices, settings.alpha,
-                                     height_cap=10 ** (w + 1))
-            if e > bar and e > sg.dependence_excess(ic_shallow, d):
+            if d not in out and is_column_dependence(ic, ic_shallow, d, settings, weight=w):
                 out.append(d)
-
-    for w in settings.dependence_weights:
-        search(w)
-    for _ in range(settings.max_window_steps):
-        best = dependence_digits(ic, out)
-        if best < max(settings.dependence_weights):
-            break
-        search(int(best) + settings.window_margin)
-        if dependence_digits(ic, out) <= best:
-            break
     return out
 
 
@@ -359,8 +404,9 @@ class _Search:
         # Rule S: every member is one single-constant test, so M counts (trajectory, member) pairs.
         self.member_lattices = settings.lattices * self.m
         self.lattices = 0
-        #: Most window steps (:func:`schedule`: one per convergence level and dependence level, plus one).
-        self.step_bound = settings.max_window_steps
+        #: Most window steps — set by :func:`schedule` (one per convergence level and dependence level, plus one); this
+        #: default (a k-term recurrence has at most k levels, plus one) serves callers without a schedule.
+        self.step_bound = ic.k + 1
         #: Every accepted candidate (the final choice is made after ranking, see :func:`identify`).
         self.seen: Dict[JointForm, _Candidate] = {}
 

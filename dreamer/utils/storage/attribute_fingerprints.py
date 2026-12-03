@@ -115,8 +115,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.REQUIRED_DIGITS",
             "identification.DEPTH_LADDER",
             "identification.DELTA_DEPTH_FACTOR",
-            "identification.WINDOW_MARGIN",
-            "identification.MAX_WINDOW_STEPS",
             "identification.ALPHA",
             "identification.MAX_LATTICES",
             "identification.RANKING",
@@ -156,7 +154,10 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # and the held-out line rule enforced (one-sided N → 1.25N, 10 digits; forms tuned to N rejected); the
         # "level" choice (fastest convergence level, smallest reduced denominator, one fixed representative) — the
         # form no longer depends on the fit depth; stored forms / δ change on some trajectories.
-        version=7,
+        # v8 (2026-12-03, R43/R44): column dependences from weights growing by k/(k−1) up to the column's size, kept
+        # only when the same vector is significant at 0.9N too (relations of one depth's integers are not dependences;
+        # WINDOW_MARGIN / MAX_WINDOW_STEPS removed) — the dependence levels, hence the form search's weights, change.
+        version=8,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
     "traj_size": AttributeMeta(),
