@@ -869,3 +869,57 @@ class TestDependenceFinder:
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(((2, -3, -3, 1), (-4, 2, -1, 1)))
         assert r.delta == pytest.approx(-0.8292, abs=1e-3)
+
+
+class TestCanonicalRepresentative:
+    """R44 (d) (user 2026-12-03: "We want the algorithm to be stable"): forms differing by EXACT column dependences
+    (d·v = 0 at every depth) have the same ratio p·v/q·v at every depth — same digits, reduced denominator and δ — so the
+    reported member must depend on the class only: p and q are each reduced to the smallest-norm member of their coset
+    modulo the exact-dependence lattice (exact CVP, ties broken lexicographically).  Before, the member depended on the
+    candidate pool and the digit margin (z3-apery, d = (0, 1, 12): p moved by 7·d and q by 10·d between margins 2.5, 10
+    and 40, δ identical)."""
+
+    D_APERY = (0, 1, 12)
+    CLASS = ((351, 444, -38), (292, 369, -36))
+
+    def test_every_member_of_a_coset_maps_to_one_vector(self):
+        d = self.D_APERY
+        for x in self.CLASS:
+            outs = {tuple(pl.canonical_mod([xi + t * di for xi, di in zip(x, d)], [d])) for t in range(-9, 10)}
+            assert outs == {x}
+
+    def test_ties_are_broken_the_same_way_from_both_sides(self):
+        """x halfway between two lattice points: both coset members have the same norm; the smaller one is chosen."""
+        d = (0, 2, 0)
+        assert pl.canonical_mod([5, 1, 3], [d]) == pl.canonical_mod([5, -1, 3], [d]) == [5, -1, 3]
+
+    def test_rank_two_lattice(self):
+        basis = [(1, 0, 0, 5), (0, 1, 0, 7)]
+        x = [2, 3, 1, 0]
+        ref = pl.canonical_mod(x, basis)
+        for a in range(-3, 4):
+            for b in range(-3, 4):
+                y = [xi + a * u + b * v for xi, u, v in zip(x, *basis)]
+                assert pl.canonical_mod(y, basis) == ref
+        assert sum(t * t for t in ref) <= sum(t * t for t in x)
+
+    def test_no_exact_dependences_leave_the_form(self):
+        assert pl.canonical_mod([4, -1, 7], []) == [4, -1, 7]
+
+    @pytest.mark.timeout(600)
+    @pytest.mark.parametrize("margin", [2.5, 10.0, 40.0])
+    def test_apery_form_does_not_depend_on_the_margin(self, margin, monkeypatch):
+        """The paper benchmark's ζ(3) Apéry row (4F3(1), table walk type F = RD walk type 2): one form at every margin."""
+        from ramanujantools import Position
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.configs import config
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        monkeypatch.setattr(config.identification, "DIGIT_MARGIN", margin)
+        cmf = rt_pFq(4, 3, 1)
+        keys = list(cmf.matrices.keys())
+        h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (-1, -1, 1, 1, 0, 0, 0)))),
+                                                 Position(dict(zip(keys, (-2, -2, 3, 3, 1, 1, 1)))),
+                                                 constant=sp.zeta(3), walk_type=2)
+        r = h._identification()
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(self.CLASS)
