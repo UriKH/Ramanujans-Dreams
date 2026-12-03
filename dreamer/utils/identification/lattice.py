@@ -144,25 +144,40 @@ def column_relations(column: IntegerColumn, weight: int) -> List[Tuple[int, ...]
     :param weight: w.
     :return: Primitive integer vectors (sign: first non-zero entry positive).
     """
+    return next(iter(column_relations_ladder(column, [weight])))[1]
+
+
+def column_relations_ladder(column: IntegerColumn, weights: Sequence[int]):
+    """
+    :func:`column_relations` at every weight, ascending, each reduction warm-started from the previous one: the rows
+    U·(e_i | round(10^w·x_i)), U the previous reduced basis's unimodular part, span the same lattice and are already
+    nearly reduced at the next weight (R44 (h): 2.3–2.5× faster on the largest benchmark columns; the relations the
+    pipeline accepts are the same — ``context/investigations/identify_lll/weights/README.md`` §9).
+    :param column: The column as integers.
+    :param weights: Ascending weights.
+    :return: Iterator of (w, candidate dependences at w).
+    """
     from fpylll import IntegerMatrix, LLL
-    k = column.k
-    X, _ = _lattice_entries(column, [], weight + 1, weight)
-    B = IntegerMatrix(k, k + 1)
-    for i in range(k):
-        B[i, i] = 1
-        B[i, k] = X[i]
-    LLL.reduction(B)
-    out = []
-    for r in range(k):
-        d = [int(B[r, c]) for c in range(k)]
-        if not any(d):
-            continue
-        g = math.gcd(*d)
-        d = [c // g for c in d]
-        if next(c for c in d if c) < 0:
-            d = [-c for c in d]
-        out.append(tuple(d))
-    return out
+    k, U = column.k, None
+    for w in weights:
+        X, _ = _lattice_entries(column, [], w + 1, w)
+        B = IntegerMatrix(k, k + 1)
+        for i in range(k):
+            for j in range(k):
+                B[i, j] = (1 if i == j else 0) if U is None else U[i][j]
+            B[i, k] = X[i] if U is None else sum(U[i][t] * X[t] for t in range(k))
+        LLL.reduction(B)
+        U = [[int(B[i, j]) for j in range(k)] for i in range(k)]
+        out = []
+        for d in U:
+            if not any(d):
+                continue
+            g = math.gcd(*d)
+            d = [c // g for c in d]
+            if next(c for c in d if c) < 0:
+                d = [-c for c in d]
+            out.append(tuple(d))
+        yield w, out
 
 
 def reduce_rows(rows: Sequence[Sequence[int]]) -> List[List[int]]:

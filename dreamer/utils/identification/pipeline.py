@@ -291,10 +291,13 @@ def dependence_levels(ic: IntegerColumn, deps: Sequence[Sequence[int]], gap: flo
     return out
 
 
-def dependence_weights(ic: IntegerColumn, settings: IdentifySettings) -> List[int]:
+def dependence_weights(ic: IntegerColumn, settings: IdentifySettings, top_level: Optional[float] = None) -> List[int]:
     """
     The weights of the column-dependence finder (R43; ``context/investigations/identify_lll/weights/README.md`` §6):
-    w_i = m·(k/(k−1))^i from m = ``digit_margin`` until the first weight above log10 max|a|.
+    w_i = m·(k/(k−1))^i from m = ``digit_margin`` until the first weight above log10 max|a| — or, with exact eigen
+    levels (pFq), above ``top_level`` + m when that is lower: a dependence of the walk d ⟂ u_1, …, u_j holds the level
+    ℓ_j, so none holds more than the top level (+ its offset, within the margin); R44 (h), user 2026-12-03 "Every 1%
+    counts" (z5-brown-zudilin: the column is 80 000 digits, the top level ≈ 50 700).
 
     One reduction of the column lattice (k vectors, covolume ≈ 10^w) returns a dependence holding D digits with
     coefficients 10^h only for w ∈ (D_slow + h, k/(k−1)·(D + h)) (Gaussian heuristic, measured for forms in §2): the
@@ -304,12 +307,16 @@ def dependence_weights(ic: IntegerColumn, settings: IdentifySettings) -> List[in
     approximation ≈ (k−1)/2·0.3 digits).  Column-only reductions cost < 1 ms each at small w.
     :param ic: The column at the fit depth.
     :param settings: Pipeline settings (``digit_margin``).
+    :param top_level: The top exact eigen digit level at this depth (None without eigen data).
     :return: Ascending weights (empty for k < 2).
     """
     k = ic.k
     if k < 2:
         return []
-    top, w, out = log10_int(ic.amax), max(float(settings.digit_margin), 1.0), []
+    top = log10_int(ic.amax)
+    if top_level is not None:
+        top = min(top, top_level + settings.digit_margin)
+    w, out = max(float(settings.digit_margin), 1.0), []
     while True:
         out.append(int(w))
         if w > top:
@@ -357,15 +364,24 @@ def is_column_dependence(ic: IntegerColumn, ic_shallow: IntegerColumn, d: Sequen
     return e_n > bar and e_s > bar and e_n > e_s
 
 
-def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings) -> List[Tuple[int, ...]]:
+def _top_level(eigen: Optional["EigenInfo"], depth: int) -> Optional[float]:
+    """:return: The top exact eigen digit level at ``depth`` (None without eigen data or levels)."""
+    levels = eigen.levels(depth) if eigen is not None else []
+    return levels[-1] if levels else None
+
+
+def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: IdentifySettings,
+                 top_level: Optional[float] = None) -> List[Tuple[int, ...]]:
     """
-    The column's dependences: LLL on the column alone at every :func:`dependence_weights`, each relation kept when
+    The column's dependences: LLL on the column alone at every :func:`dependence_weights` (warm-started ladder,
+    :func:`~dreamer.utils.identification.lattice.column_relations_ladder`), each relation kept when
     :func:`is_column_dependence`.  A combination of small dependences can hold far more digits than they do (4F3(½)
     shard 2070 at depth 4000: three hold 845 digits, a combination 2396) — the ladder meets its window too.
+    :param top_level: The top exact eigen digit level at this depth, if known (caps the ladder).
     """
     out: List[Tuple[int, ...]] = []
-    for w in dependence_weights(ic, settings):
-        for d in lt.column_relations(ic, w):
+    for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level)):
+        for d in rels:
             if d not in out and is_column_dependence(ic, ic_shallow, d, settings, weight=w):
                 out.append(d)
     return out
@@ -1023,7 +1039,7 @@ def rechoose(columns: Dict[int, IntegerColumn], forms: Sequence, constant, setti
     depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
     ics = {d: columns[d] for d in depths}
     ic = ics[depth]
-    deps = _dependences(ic, ics[depths[0]], settings)
+    deps = _dependences(ic, ics[depths[0]], settings, top_level=_top_level(eigen, depth))
     search = _Search(ic, members, deps, settings)
     for p, q in forms:
         search.accept((tuple(int(x) for x in q), (tuple(int(x) for x in p),)), 2 * settings.required_digits + 100)
@@ -1170,7 +1186,7 @@ def _identify_lirec(source: ColumnSource, members: Sequence[_Member], start: lis
         if _frozen(ics):
             return Identification(Reason.FROZEN_WALK, lattices=lattices)
         ic = ics[depth]
-        deps = _dependences(ic, ics[depths[0]], settings)
+        deps = _dependences(ic, ics[depths[0]], settings, top_level=_top_level(eigen, depth))
         vanishing = sorted({next(j for j, c in enumerate(d) if c) for d in deps if sum(1 for c in d if c) == 1}
                            | {j for j, c in enumerate(cols[depth]) if c == 0})
         search = _Search(ic, members, deps, settings)
@@ -1264,7 +1280,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             return Identification(Reason.FROZEN_WALK, lattices=lattices)
 
         ic = ics[depth]
-        deps = _dependences(ic, ics[depths[0]], settings)
+        deps = _dependences(ic, ics[depths[0]], settings, top_level=_top_level(eigen, depth))
         vanishing = sorted({next(i for i, c in enumerate(d) if c) for d in deps if sum(1 for c in d if c) == 1}
                            | {i for i, c in enumerate(cols[depth]) if c == 0})
         search = _Search(ic, members, deps, settings)
