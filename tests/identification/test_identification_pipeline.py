@@ -971,3 +971,31 @@ class TestDependenceFinderSpeed:
         eigen = pl.EigenInfo(top_tie=False, unit_levels=(0.9031, 1.2041, 2.7093))
         pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=eigen)
         assert seen and seen[0] == pytest.approx(2709.3, abs=0.1)
+
+
+class TestRankSafeguardSpeed:
+    """R44 (h) (user 2026-12-03: "Every 1% counts"): the rank safeguard took 31 % of identification time on the
+    multi-level set (sympy ranks of big integer matrices, rank D recomputed for every candidate).  Exact integer ranks
+    by FLINT give the same verdicts."""
+
+    def test_no_sympy_matrix_in_the_safeguard(self, monkeypatch):
+        monkeypatch.setattr(pl.sp, "Matrix", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sympy Matrix")))
+        deps = [(3, -1, 0)]
+        assert pl.is_rational_limit_form(((4, -1, 5), (2, 0, 10)), deps) is True        # p = u + d, q = 2u
+        assert pl.is_rational_limit_form(((3, -1, 0), (6, -2, 0)), deps) is False
+
+    def test_same_verdicts_as_exact_sympy_ranks(self):
+        import random
+        rng = random.Random(3)
+        for _ in range(200):
+            k = rng.choice((3, 4, 6))
+            deps = [tuple(rng.randint(-10 ** 9, 10 ** 9) for _ in range(k)) for _ in range(rng.randint(0, k - 1))]
+            base = [tuple(rng.randint(-5, 5) for _ in range(k)) for _ in range(2)]
+            comb = lambda: tuple(sum(c * d[i] for c, d in zip((rng.randint(-3, 3) for _ in deps), deps))  # noqa: E731
+                                 for i in range(k)) if deps else (0,) * k
+            u = base[0]
+            p = tuple(a * rng.randint(0, 2) + b for a, b in zip(u, comb()))
+            q = tuple(a * rng.randint(0, 2) + b for a, b in zip(u if rng.random() < 0.7 else base[1], comb()))
+            rank_d = sp.Matrix([list(d) for d in deps]).rank() if deps else 0
+            ref = sp.Matrix([list(p), list(q)] + [list(d) for d in deps]).rank() == rank_d + 1
+            assert pl.is_rational_limit_form((p, q), deps) is ref
