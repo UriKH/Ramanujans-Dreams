@@ -751,3 +751,118 @@ class TestDerivedSchedule:
         shallow, ic = pl.IntegerColumn.from_rationals(c[900]), pl.IntegerColumn.from_rationals(c[1000])
         weights, _ = pl.schedule(ic, shallow, pl._dependences(ic, shallow, s), [], s)
         assert asked[:len(weights)] == sorted(weights)
+
+
+# 4F3(½) trajectories of the multi-level CMF test set (``context/investigations/identify_lll/lirec_modes/ml_tasks.jsonl``),
+# walk type 1, target log 2: (start, direction) as (x0..x3, y0..y2).
+SHARD_690_0 = ((-3, 1, 4, -3, -1, -5, 3), (-1, 0, 5, -4, -1, -4, 5))
+SHARD_1380_0 = ((2, 4, -1, -4, -5, 1, -2), (4, 2, 0, -7, -7, 1, -4))
+
+
+def _cols_4f3(start, direction, depths):
+    from ramanujantools.cmf import pFq as rt_pFq
+    src = source_for(start, direction, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+    c = src(list(depths))
+    return [pl.IntegerColumn.from_rationals(c[d]) for d in depths]
+
+
+class TestDependenceFinder:
+    """The column-dependence finder (R43 rest, R44 (a)+(c); user 2026-12-03: "I would like to fix the fragile and
+    hazarduous places you mentioned. We want the algorithm to be stable"; design approved the same day).
+
+    A dependence d of the column satisfies d·v_n/|v_n| ≈ Σ_{j≥2} c_j (λ_j/λ_1)^n d·u_j at EVERY depth n: the same vector
+    holds ≈ ℓ·n + b digits (b ≲ its coefficient size).  It is visible to one reduction on (D_slow + h, k/(k−1)·(D + h)),
+    so weights growing by k/(k−1) up to log10 max|a| (|d·a| ≥ 1 for an inexact integer relation) meet every window
+    (``context/investigations/identify_lll/weights/README.md`` §6)."""
+
+    def test_no_fixed_dependence_weights(self):
+        from dreamer.configs import config
+        s = pl.IdentifySettings()
+        for name in ("dependence_weights", "window_margin", "max_window_steps"):
+            assert not hasattr(s, name)
+        for name in ("WINDOW_MARGIN", "MAX_WINDOW_STEPS"):
+            assert not hasattr(config.identification, name)
+
+    def test_weights_grow_by_k_over_k_minus_1_past_the_column_size(self):
+        _, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        s = pl.IdentifySettings()
+        ws = pl.dependence_weights(ic, s)
+        r = ic.k / (ic.k - 1)
+        assert ws[0] == int(s.digit_margin)
+        assert all(b / a <= r * (1 + 1e-9) + 1 / a for a, b in zip(ws, ws[1:]))      # int() rounding only
+        top = math.log10(ic.amax)
+        assert ws[-1] > top and ws[-2] <= top
+
+    @pytest.mark.timeout(300)
+    def test_level_above_a_weak_one_is_found(self):
+        """4F3(½) shard 1380 #0 at depth 1000: dependences hold 299 digits and one holds ≈ 4155 (an eigen level).  The
+        fixed finder stepped up only from a dependence of ≥ 300 digits, so it never saw the 4155-digit level."""
+        shallow, ic = _cols_4f3(*SHARD_1380_0, (900, 1000))
+        deps = pl._dependences(ic, shallow, pl.IdentifySettings())
+        levels = pl.dependence_levels(ic, deps, 10)
+        assert any(abs(lv - 4155) < 20 for lv in levels)
+
+    @pytest.mark.timeout(300)
+    def test_exact_relation_of_one_depth_is_not_a_dependence(self, monkeypatch):
+        """4F3(½) shard 690 #0 at depth 1000 (log10 max|a| ≈ 5324): above the column's size the lattice returns EXACT
+        relations d·a = 0 with coefficients ≈ 10^1227 — identities of the depth-N integers that hold nothing at 0.9N.
+        Counted as infinitely significant they became 'dependences', and k − 1 of them made the rank safeguard reject
+        every form (11 trajectories lost under a geometric ladder, 2026-12-03)."""
+        from dreamer.utils.identification import lattice as lt
+        shallow, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        top = math.log10(ic.amax)
+        exact = []
+        w = top
+        for _ in range(4):
+            exact = [d for d in lt.column_relations(ic, int(w)) if ic.dot(d) == 0 and max(map(abs, d)) > 10 ** 10]
+            if exact:
+                break
+            w *= ic.k / (ic.k - 1)
+        assert exact, "the lattice returns the column's own exact relations above its size"
+        d = exact[0]
+        assert shallow.dot(d) != 0
+        real = lt.column_relations
+        monkeypatch.setattr(lt, "column_relations", lambda column, weight: [d] + real(column, weight))
+        assert d not in pl._dependences(ic, shallow, pl.IdentifySettings())
+
+    def test_a_dependence_holds_its_line_at_the_shallow_depth(self):
+        """The same vector must hold ≈ its line-predicted digits at 0.9N (deficit ≤ digit_margin + 0.1·log10 H): a
+        relation holding 300 digits at N but only 100 at 0.9N is not a dependence of the column."""
+        s = pl.IdentifySettings()
+        big = 10 ** 1000
+        ic = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 300), sp.Integer(7)])
+        on_line = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 270), sp.Integer(7)])
+        off_line = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 100), sp.Integer(7)])
+        d = (3, -1, 0)
+        assert pl.is_column_dependence(ic, on_line, d, s)
+        assert not pl.is_column_dependence(ic, off_line, d, s)
+
+    def test_vanishing_entry_stays_a_dependence(self):
+        """An entry that is exactly 0 at every depth is a structural exact relation (d = e_i, H = 1): kept."""
+        s = pl.IdentifySettings()
+        a = [sp.Integer(10 ** 500 + 7), sp.Integer(0), sp.Integer(3 * 10 ** 499 + 11)]
+        b = [sp.Integer(10 ** 450 + 3), sp.Integer(0), sp.Integer(3 * 10 ** 449 + 1)]
+        ic, shallow = pl.IntegerColumn.from_rationals(a), pl.IntegerColumn.from_rationals(b)
+        assert pl.is_column_dependence(ic, shallow, (0, 1, 0), s)
+        assert (0, 1, 0) in pl._dependences(ic, shallow, s)
+
+    def test_random_columns_have_no_dependences(self):
+        """Unrelated integer columns at N and 0.9N: every relation the lattice returns (exact ones above the columns'
+        size included) is chance or specific to one depth."""
+        import random
+        rng = random.Random(7)
+        s = pl.IdentifySettings()
+        for k in (3, 4, 6):
+            ic = pl.IntegerColumn.from_rationals([sp.Integer(rng.getrandbits(3000)) for _ in range(k)])
+            shallow = pl.IntegerColumn.from_rationals([sp.Integer(rng.getrandbits(2700)) for _ in range(k)])
+            assert pl._dependences(ic, shallow, s) == []
+
+    @pytest.mark.timeout(300)
+    def test_shard_690_identifies_with_every_dependence_found(self):
+        """The trajectory the exact relations broke: identified with the multi-level set's form, δ −0.829."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for(*SHARD_690_0, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((2, -3, -3, 1), (-4, 2, -1, 1)))
+        assert r.delta == pytest.approx(-0.8292, abs=1e-3)
