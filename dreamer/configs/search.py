@@ -102,35 +102,6 @@ class SearchConfig(Configurable):
         default=1e-10,
         metadata={"description": "Tolerance used when deciding whether a searched trajectory identifies the constant."},
     )
-    IDENTIFY_MIN_DIGITS: int = field(
-        default=30,
-        metadata={"description": "Fewest correct digits (estimated from the walk column at 0.9N vs N) a "
-                  "walk needs for the low-precision LIReC retry. A trajectory that fails LIReC at "
-                  "CONSTANT_NO_DIGITS_LOW_RES digits because it converges slowly is retried with part of "
-                  "its own correct digits; below this floor no retry is made."},
-    )
-    IDENTIFY_LIREC_DIGITS_FRACTION: float = field(
-        default=0.5,
-        metadata={"description": "Fraction of the walk's estimated correct digits given to LIReC in the "
-                  "low-precision retry. The remaining digits are held out to verify the relation."},
-    )
-    IDENTIFY_VERIFY_DIGITS_FRACTION: float = field(
-        default=0.9,
-        metadata={"description": "A relation found by the low-precision retry is accepted only if it "
-                  "reproduces the constant to at least this fraction of the walk's estimated correct "
-                  "digits (i.e. on digits LIReC never saw), and gains digits from depth 0.9N to N."},
-    )
-    IDENTIFY_DEPTH: int = field(
-        default=1000,
-        metadata={"description": "Walk depth at which the p/q integer relation is identified via "
-                  "LIReC. The relation is depth-independent, so it is found once at this (cheap) "
-                  "depth and reused for the deeper delta / spectral computations, avoiding a "
-                  "redundant deep identification walk (LIReC and the walk feeding it get expensive "
-                  "at large depth). Capped by the actual walk depth; falls back to the full walk "
-                  "depth if identification fails here (slow-converging trajectory), so results are "
-                  "unchanged -- only faster. Not part of the Tier-1 config fingerprint for that "
-                  "reason."},
-    )
     COMPUTE_EIGEN_VALUES: bool = field( # deprecated
         default=False,
         metadata={"description": "Compute eigenvalue diagnostics for trajectory matrices in search results."},
@@ -352,6 +323,16 @@ class SearchConfig(Configurable):
     # (K = ceil(log2(SEARCH_MAX_TRAJ_LEN / |primitive ray|))); the final level's
     # probe is projected back down to the nearest in-cone max-length ray by
     # snap_to_trajectory.  No round-count knob — the resolution IS the bound.
+    CONSOLIDATE_SHARD_FORMS: bool = field(
+        default=True,
+        metadata={"description": "Shard consolidation pass (2026-11-26): after a shard's search every identified "
+                  "trajectory is offered the shard's distinct forms; a form enters only if it passes every "
+                  "identification check on that trajectory's own columns, then the same choice decides. The result "
+                  "then does not depend on the order trajectories were identified in (the shard cache shows a "
+                  "trajectory only the forms found before it). Columns go to a temporary file per row "
+                  "(<shard>.jsonl.consolidate/), removed after the pass; changed rows get a patch line."},
+    )
+
     ENABLE_MICRO_HILL_CLIMB: bool = field(
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
@@ -549,24 +530,6 @@ class SearchConfig(Configurable):
     )
 
     # ----- joint (common-denominator) δ for JointConstant targets -----
-    JOINT_RECOGNITION_DEPTH: int = field(
-        default=150,
-        metadata={"description": (
-            "Walk depth whose column is used to recognise the joint forms (homogeneous "
-            "PSLQ). The column must be accurate to JOINT_RECOGNITION_DPS digits there."
-        )},
-    )
-    JOINT_RECOGNITION_DPS: int = field(
-        default=1500,
-        metadata={"description": "Working digits of the joint-forms PSLQ (verification runs at twice this)."},
-    )
-    JOINT_VERIFY_DEPTH: int = field(
-        default=300,
-        metadata={"description": (
-            "Deeper, independent walk depth on which every recognised joint relation is "
-            "re-verified at 2*JOINT_RECOGNITION_DPS digits before it is accepted."
-        )},
-    )
     JOINT_PSLQ_MAX_COEFF: int = field(
         default=10 ** 6,
         metadata={"description": "PSLQ coefficient bound for joint-form recognition."},

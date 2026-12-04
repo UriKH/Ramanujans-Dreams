@@ -222,7 +222,7 @@ def _bump(monkeypatch, knob):
     elif isinstance(cur, (int, float)):
         new = cur * 2 + 1
     elif isinstance(cur, tuple):
-        new = tuple(x * 2 + 1 for x in cur)
+        new = tuple(x * 2 + 1 for x in cur) if cur else (1,)       # an empty tuple (a knob that is off) gets a value
     else:
         new = f"{cur}-changed"
     monkeypatch.setattr(sec, name, new)
@@ -266,8 +266,10 @@ class TestFingerprints:
         assert attribute_fingerprint("delta_prediction", 1000) != attribute_fingerprint("delta_prediction", 800)
 
     def test_exempt_knob_changes_nothing(self, monkeypatch):
+        from dreamer.utils.storage.attribute_fingerprints import EXEMPT_KNOBS
         before = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
-        _bump(monkeypatch, "search.IDENTIFY_DEPTH")
+        for knob in EXEMPT_KNOBS:
+            _bump(monkeypatch, knob)
         assert before == {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
 
     def test_version_bump_invalidates_dependents(self, monkeypatch):
@@ -342,3 +344,10 @@ class TestReusePolicy:
         monkeypatch.setattr(config.system, "REUSE_POLICY", "sometimes")
         with pytest.raises(ValueError):
             tier1_is_fresh({}, 1000)
+
+
+def test_exact_eigenvalues_outdate_main_v2_rows():
+    """Rows written by main's numeric pFq eigenvalues (v2, PR #23) differ from the exact-polynomial ones of R2, so
+    the spectral attributes carry a newer version and those rows are recomputed."""
+    from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META
+    assert ATTRIBUTE_META["eigenvalues"].version == 3

@@ -20,7 +20,6 @@ from dreamer import log
 from dreamer.configs import config
 from dreamer.configs.system import sys_config
 from dreamer.utils.multi_processing import load_seen_trajectories
-from dreamer.utils.storage import trajectory_attributes as ta
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 
 LOG2 = log(2)
@@ -62,14 +61,16 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sys_config, "EXPORT_CMFS", None)
     monkeypatch.setattr(sys_config, "REUSE_POLICY", "strict")
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", (("eigenvalues", "if_identified"),))
-    calls = {"lirec": 0}
-    real = ta.db.identify
+    # Count identifications (the pipeline, whatever the engine) — the signal that Tier-1 was recomputed.
+    from dreamer.utils.identification import pipeline as pl
+    calls = {"identify": 0}
+    real = pl.identify
 
     def counting(*a, **k):
-        calls["lirec"] += 1
+        calls["identify"] += 1
         return real(*a, **k)
 
-    monkeypatch.setattr(ta.db, "identify", counting)
+    monkeypatch.setattr(pl, "identify", counting)
     return tmp_path, calls
 
 
@@ -101,10 +102,10 @@ class TestSearchReuse:
         first = _lines(tmp, shard)
         assert _identified(first), "no identified rows — test is vacuous"
         assert all("eigenvalues" in r for r in _identified(first))
-        calls["lirec"] = 0
+        calls["identify"] = 0
         _search(shard)
         assert _lines(tmp, shard) == first
-        assert calls["lirec"] == 0
+        assert calls["identify"] == 0
 
     def test_adding_an_attribute_computes_only_it(self, shard, env, monkeypatch):
         tmp, calls = env
@@ -112,7 +113,7 @@ class TestSearchReuse:
         n_rows = len(_lines(tmp, shard))
         monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES",
                             (("eigenvalues", "if_identified"), ("gcd_slope", "if_identified")))
-        calls["lirec"] = 0
+        calls["identify"] = 0
         _search(shard)
         new = _lines(tmp, shard)[n_rows:]
         assert new, "no patches written"
@@ -120,7 +121,7 @@ class TestSearchReuse:
             assert "delta" not in line                     # patch, not a new Tier-1 row
             assert "eigenvalues" not in line               # fresh value not recomputed
             assert set(line["fingerprints"]) == {"gcd_slope"}
-        assert calls["lirec"] == 0                          # seeded: no identification
+        assert calls["identify"] == 0                          # seeded: no identification
         merged = load_seen_trajectories(str(next(tmp.glob("*.jsonl"))))
         for by_c in merged.values():
             rec = by_c[LOG2.name]
@@ -131,7 +132,7 @@ class TestSearchReuse:
         tmp, calls = env
         _analyse(shard)
         rows_after_analysis = len(_lines(tmp, shard))
-        calls["lirec"] = 0
+        calls["identify"] = 0
         _search(shard)
         lines = _lines(tmp, shard)[rows_after_analysis:]
         patches = [l for l in lines if "delta" not in l]
@@ -139,7 +140,7 @@ class TestSearchReuse:
         assert all("eigenvalues" in p for p in patches)
         # LIReC only for trajectories search sampled that analysis did not.
         new_rows = [l for l in lines if "delta" in l]
-        assert calls["lirec"] <= 2 * len(new_rows)
+        assert calls["identify"] <= 2 * len(new_rows)
 
     def test_fresh_and_seeded_tier2_agree(self, shard, env, monkeypatch):
         tmp, _ = env
@@ -169,9 +170,9 @@ class TestPolicies:
         before = _lines(tmp, shard)
         monkeypatch.setattr(config.search, "LIMIT_DIFF_ERROR_BOUND", config.search.LIMIT_DIFF_ERROR_BOUND * 10)
         monkeypatch.setattr(sys_config, "REUSE_POLICY", "keep")
-        calls["lirec"] = 0
+        calls["identify"] = 0
         _search(shard)
-        assert _lines(tmp, shard) == before and calls["lirec"] == 0
+        assert _lines(tmp, shard) == before and calls["identify"] == 0
         monkeypatch.setattr(sys_config, "REUSE_POLICY", "strict")
         _search(shard)                                       # strict: Tier-1 is stale now
         assert len(_lines(tmp, shard)) > len(before)

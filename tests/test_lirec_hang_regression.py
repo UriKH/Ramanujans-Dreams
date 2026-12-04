@@ -31,7 +31,7 @@ def _hanging_column(monkeypatch):
     start = Position({s: sp.Integer(v) for s, v in zip(syms, [-4, -1, -1, -2, -2])})
     direction = Position({s: sp.Integer(v) for s, v in zip(syms, [-6, -2, -2, -3, -2])})
     handler = TrajectoryAttributesHandler.from_cmf(cmf, direction, start, constant=l2.value_sympy)
-    col, _ = handler._effective_walk_values(int(config.search.IDENTIFY_DEPTH))
+    col, _ = handler._effective_walk_values(1000)
     return l2, col
 
 

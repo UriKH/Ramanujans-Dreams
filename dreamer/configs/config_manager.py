@@ -7,6 +7,7 @@ from .graph import graph_config
 from .extraction import extraction_config
 from .logging import logging_config
 from .monitor import monitor_config
+from .identification import identification_config
 from typing import Dict, List, Any
 
 
@@ -23,10 +24,11 @@ class ConfigManager:
     graph = graph_config
     logging = logging_config
     monitor = monitor_config
+    identification = identification_config
 
     SECTION_ORDER = (
         "system", "database", "extraction", "analysis",
-        "search", "post_process", "graph", "logging", "monitor",
+        "search", "identification", "post_process", "graph", "logging", "monitor",
     )
 
     def configure(self, **overrides):

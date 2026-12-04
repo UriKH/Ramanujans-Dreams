@@ -31,6 +31,7 @@ from dreamer.utils.logger import Logger
 from dreamer.utils.schemes.module import CatchErrorInModule
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
 from dreamer.search.searchers.micro_climb_finalize import finalize_best_trajectories
+from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils import monitoring
@@ -99,6 +100,7 @@ class HybridSPSAMod(SearcherModScheme):
         ).log()
         output_path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl")
         seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
+        start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
         handler_cache = make_handler_cache()
 
@@ -159,6 +161,8 @@ class HybridSPSAMod(SearcherModScheme):
                 shard_encoding_str=shard_encoding_str,
                 output_path=output_path,
             )
+            # shard consolidation pass (no-op unless rows recorded columns)
+            consolidate_shard(output_path, identified_consts)
         finally:
             if eval_pool is not None:
                 eval_pool.close()

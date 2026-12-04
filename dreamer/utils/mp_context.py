@@ -48,11 +48,14 @@ def pool_context():
     Inside a batch job it also makes the workers' numeric libraries
     single-threaded (see :func:`dreamer.utils.allocation.limit_worker_threads`):
     the pool is the parallelism, and PBS sets ``OMP_NUM_THREADS`` to the whole
-    allocation.
+    allocation. It also hands the workers this process's result code version
+    (:func:`dreamer.utils.run_environment.publish_result_code_version`), so all rows of a run agree.
     """
     global _preload_set
     from dreamer.utils.allocation import limit_worker_threads
+    from dreamer.utils.run_environment import publish_result_code_version
     limit_worker_threads()
+    publish_result_code_version()
     method = start_method()
     ctx = mp.get_context(method)
     if method == "forkserver" and not _preload_set:

@@ -1,8 +1,7 @@
 """Tests for the handler's walk checkpoints (one walk per trajectory).
 
-Tier-1 used to walk the trajectory matrix 2-3 times from 0 (identification at
-min(IDENTIFY_DEPTH, D), the convergence limits at 0.9D/0.95D/D (+ the steps
-before each), δ at D).  The handler now stores the products W(d) and continues
+Tier-1 used to walk the trajectory matrix 2-3 times from 0 (identification, the
+convergence limits at 0.9D/0.95D/D (+ the steps before each), δ at D).  The handler now stores the products W(d) and continues
 from the deepest stored one.  These tests pin that:
 
   - every W(d) equals ``Matrix.walk`` from 0 exactly, including continued
@@ -10,8 +9,8 @@ from the deepest stored one.  These tests pin that:
   - Tier-1 values (δ, p, q, identified, projection column) and Tier-2 values
     are identical to the old "walk from 0 per request" behaviour, for walk
     type 1 and 2, D = 1000 and D > 1000;
-  - walk cost: an identified trajectory walks D steps in total; an
-    unidentified one never walks more than before (D vs IDENTIFY_DEPTH + D);
+  - walk cost: an identified trajectory walks once to the fit depth and continues
+    to the δ depth 1.25·fit; an unidentified one walks only the fit depth;
   - ``release_walks`` drops the products and the trajectory still computes.
 """
 
@@ -182,43 +181,28 @@ def test_tier1_and_tier2_identical(monkeypatch, shard, walk_type, direction, dep
 # Walk cost
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("depth, expected_calls", [(1000, 1), (1200, 2)])
-def test_identified_trajectory_walks_depth_steps_once(monkeypatch, shard, depth, expected_calls):
+@pytest.mark.parametrize("depth", [1000, 1200])
+def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, shard, depth):
+    """LLL engine: one walk to the fit depth (1000, with the convergence depths on the way), then one continuation
+    to the δ depth 1.25·1000 — never a re-walk.  The handler's own walk depth does not change the fit depth."""
+    monkeypatch.setattr(config.identification, "ENGINE", "lll")
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = LOG2.value_sympy
     assert h.identified()
-    assert counter.steps == depth                 # was 2·D (+ IDENTIFY_DEPTH when D > it)
-    assert len(counter.calls) == expected_calls   # D > IDENTIFY_DEPTH: identify, then continue
+    assert counter.steps == round(1.25 * 1000)
+    assert len(counter.calls) == 2
 
 
 @pytest.mark.parametrize("depth", [1000, 1200])
-def test_unidentified_trajectory_never_walks_more_than_before(monkeypatch, shard, depth):
-    """Unidentified: identification walks IDENTIFY_DEPTH and (by design) retries
-    at the full depth D; each attempt also reads the column at 0.9× its depth
-    (the low-precision LIReC retry's digit estimate).  New: D steps in total (the
-    retry continues from the first walk, the 0.9× columns are stored on the way);
-    old: one walk from 0 per requested depth.  No convergence/δ walk either way."""
-    from ramanujantools import Matrix
-
-    def run(raw_walks=None):
-        if raw_walks is not None:
-            monkeypatch.setattr(TrajectoryAttributesHandler, "_raw_walks", raw_walks)
-        Matrix._walk_inner.cache_clear()
-        counter = _CountingWalk(monkeypatch)
-        h = _handler(shard, depth=depth)
-        h._constant = R.pi.value_sympy            # not this shard's constant
-        assert not h.identified()
-        return counter.steps
-
-    monkeypatch.setattr(ta.db, "identify", lambda values: [])   # LIReC finds nothing
-    new = run()
-    old = run(_old_raw_walks)
-    id_depth = int(config.search.IDENTIFY_DEPTH)
-    attempts = [id_depth] if depth == id_depth else [id_depth, depth]
-    assert new == depth
-    assert old == sum(d + TrajectoryAttributesHandler._digits_probe_depth(d) for d in attempts)
-    assert new <= old
+def test_lll_unidentified_trajectory_walks_only_the_fit_depth(monkeypatch, shard, depth):
+    """LLL engine: no form at the fit depth → stop (no deeper walk, no δ walk)."""
+    monkeypatch.setattr(config.identification, "ENGINE", "lll")
+    counter = _CountingWalk(monkeypatch)
+    h = _handler(shard, depth=depth)
+    h._constant = R.pi.value_sympy                # not this shard's constant
+    assert not h.identified()
+    assert counter.steps == 1000
 
 
 def test_release_walks(shard):
@@ -232,3 +216,30 @@ def test_release_walks(shard):
     assert h.delta() == delta                     # cached value kept
     h.clear_cache()
     assert h.delta() == delta                     # recomputed from a fresh walk
+
+
+# ---------------------------------------------------------------------------
+# Walk type 1: the inverse transpose is taken in FLINT (exact), not in sympy
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", [(2, 1, 3), (1, 2, 4), (1, 1, 2)])
+@pytest.mark.parametrize("depth", [7, 400])
+def test_walk_type_1_inverse_transpose_is_exact(shard, direction, depth):
+    """W^{-T} from the FLINT checkpoint equals sympy's ``inv().T`` of the same product (exact rationals); sympy's
+    inverse cost more than the walk itself on 4F3 (validation: 790 ms vs 328 ms per trajectory)."""
+    h = _handler(shard, direction, depth=depth, walk_type=1)
+    fast = h._walked_matrix(depth)
+    ref = h._raw_walks([depth])[depth].inv().T
+    assert fast is not None and fast == ref
+
+
+def test_walk_type_1_inverse_does_not_call_sympy(shard, monkeypatch):
+    """The FLINT path is used whenever a numeric checkpoint exists."""
+    from ramanujantools import Matrix
+
+    def forbidden(self, *a, **k):
+        raise AssertionError("sympy inverse must not be used for a numeric walk")
+
+    monkeypatch.setattr(Matrix, "inv", forbidden)
+    h = _handler(shard, (2, 1, 3), depth=50, walk_type=1)
+    assert h._walked_matrix(50) is not None

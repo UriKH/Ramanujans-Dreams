@@ -1,0 +1,231 @@
+"""
+LLL relation lattices of a walk column, built from integers truncated to what the weight needs.
+
+For constants L_1 … L_m and a column x = a / max|a| (k entries) the unknowns are u = (q, p_1, …, p_m) ∈ Z^{(m+1)k}
+and the residuals are r_j = p_j·x − L_j·q·x.  The basis rows are the unit vectors of u, each extended by
+round(10^w · ∂r_j/∂u) for every j.  A vector of the reduced basis is short only if its coefficients are small *and*
+every residual is below ≈ 10^−w, i.e. the forms p_j/q hold to about w digits — LLL at weight w returns the relations
+that hold beyond w (and chance relations near w; see :mod:`.significance`).  m = 1 is the usual form (p, q).
+
+**Truncation.**  An entry needs only absolute accuracy ≈ 1 unit (rounding already costs that).  With a and max|a|
+truncated to their leading b bits, |a_t/amax_t − a/amax| ≤ 2^{2−b}, so the entry error is ≤ 10^w·(1 + max|L|)·2^{2−b}
+≤ ½ for b = ⌈w·log2 10 + log2(1 + max|L|)⌉ + 3; the constant is needed to P_e = w + 1 digits (error ≤ 10^{w−P_e}).
+So building and reducing the lattice costs the same whatever the column's size.
+"""
+import math
+from typing import List, Sequence, Tuple
+
+from dreamer.utils.identification.scoring import Form, IntegerColumn
+
+_LOG2_10 = math.log2(10)
+
+JointForm = Tuple[Tuple[int, ...], List[Tuple[int, ...]]]       # (q, [p_1, …, p_m])
+
+
+def _truncate(x: int, shift: int) -> int:
+    """Drop ``shift`` low bits of |x|, keeping the sign."""
+    return x >> shift if x >= 0 else -((-x) >> shift)
+
+
+def _lattice_entries(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int):
+    """
+    The residual entries round(10^w·x_i) and round(10^w·L_j·x_i) from truncated integers.
+    :return: (X, LX) with X[i] ≈ 10^w·x_i and LX[j][i] ≈ 10^w·L_j·x_i.
+    """
+    if precision < weight + 1:
+        raise ValueError(f"constant precision {precision} must exceed the weight {weight}")
+    lmax = max(abs(x) for x in lints) / 10 ** precision if lints else 0.0
+    bits = math.ceil(weight * _LOG2_10 + math.log2(1 + lmax)) + 3
+    amax = column.amax
+    shift = max(0, amax.bit_length() - bits)
+    a_t = [_truncate(x, shift) for x in column.a]
+    amax_t = amax >> shift
+    p_e = weight + 1
+    ten_w = 10 ** weight
+    X = [x * ten_w // amax_t for x in a_t]
+    LX = []
+    for lint in lints:
+        lt = lint // 10 ** (precision - p_e) if lint >= 0 else -((-lint) // 10 ** (precision - p_e))
+        LX.append([x * lt * ten_w // (amax_t * 10 ** p_e) for x in a_t])
+    return X, LX
+
+
+def _reduce(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int) -> List[List[int]]:
+    """
+    LLL-reduced coefficient vectors u = (q, p_1, …, p_m) of the relation lattice (zero rows dropped).
+    :return: Integer vectors, shortest first.
+    """
+    from fpylll import IntegerMatrix, LLL
+    k, m = column.k, len(lints)
+    X, LX = _lattice_entries(column, lints, precision, weight)
+    dim = (m + 1) * k
+    B = IntegerMatrix(dim, dim + m)
+    for i in range(k):                      # q_i: −L_j·x_i in every residual j
+        B[i, i] = 1
+        for j in range(m):
+            B[i, dim + j] = -LX[j][i]
+    for j in range(m):                      # p_j,i: x_i in residual j only
+        for i in range(k):
+            r = (j + 1) * k + i
+            B[r, r] = 1
+            B[r, dim + j] = X[i]
+    LLL.reduction(B)
+    out = []
+    for r in range(dim):
+        u = [int(B[r, c]) for c in range(dim)]
+        if any(u):
+            out.append(u)
+    return out
+
+
+def _parallel(p: Sequence[int], q: Sequence[int]) -> bool:
+    """:return: Whether p is a multiple of q (all 2×2 minors vanish)."""
+    k = len(p)
+    return all(p[i] * q[j] - p[j] * q[i] == 0 for i in range(k) for j in range(i + 1, k))
+
+
+def joint_relations(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int) -> List[JointForm]:
+    """
+    Common-denominator relations p_j·v ≈ L_j·(q·v) for every j, from one LLL reduction at weight 10^w.
+
+    Returned forms are primitive (gcd 1), oriented so that q·v > 0, and non-degenerate: q·v ≠ 0 and no p_j ∥ q
+    (p_j ∥ q would make p_j·v/q·v a rational constant).  They are *candidates*: their digits and significance are
+    checked by the caller.
+    :param column: The column as integers.
+    :param lints: round(L_j·10^P) per constant.
+    :param precision: P (must exceed ``weight``).
+    :param weight: w, the weight's decimal exponent.
+    :raises ValueError: When P ≤ w.
+    :return: List of (q, [p_1, …, p_m]).
+    """
+    k = column.k
+    out, seen = [], set()
+    for u in _reduce(column, lints, precision, weight):
+        g = math.gcd(*u)
+        u = [c // g for c in u]
+        q = u[:k]
+        den = column.dot(q)
+        if den == 0:
+            continue
+        if den < 0:
+            u = [-c for c in u]
+            q = u[:k]
+        ps = [tuple(u[(j + 1) * k:(j + 2) * k]) for j in range(len(lints))]
+        if any(_parallel(p, q) for p in ps):
+            continue
+        key = tuple(u)
+        if key not in seen:
+            seen.add(key)
+            out.append((tuple(q), ps))
+    return out
+
+
+def relations(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int) -> List[Form]:
+    """
+    Single-constant candidate forms (p, q) with p·v/q·v ≈ L, from one LLL reduction (see :func:`joint_relations`).
+    :param column: The column as integers.
+    :param lints: [round(L·10^P)] (one constant).
+    :param precision: P (must exceed ``weight``).
+    :param weight: w.
+    :raises ValueError: When more than one constant is given, or P ≤ w.
+    :return: List of (p, q).
+    """
+    if len(lints) != 1:
+        raise ValueError("relations() takes exactly one constant; use joint_relations() for several")
+    return [(ps[0], q) for q, ps in joint_relations(column, lints, precision, weight)]
+
+
+def column_relations(column: IntegerColumn, weight: int) -> List[Tuple[int, ...]]:
+    """
+    Dependences d·v ≈ 0 of the column alone, from one LLL reduction of the rows e_i | round(10^w·x_i), x = a/max|a|
+    (k × (k+1), well under a millisecond).  Candidates only: the caller keeps the significant ones that also grow
+    with depth (:func:`dreamer.utils.identification.significance.dependence_excess`).
+    :param column: The column as integers.
+    :param weight: w.
+    :return: Primitive integer vectors (sign: first non-zero entry positive).
+    """
+    from fpylll import IntegerMatrix, LLL
+    k = column.k
+    X, _ = _lattice_entries(column, [], weight + 1, weight)
+    B = IntegerMatrix(k, k + 1)
+    for i in range(k):
+        B[i, i] = 1
+        B[i, k] = X[i]
+    LLL.reduction(B)
+    out = []
+    for r in range(k):
+        d = [int(B[r, c]) for c in range(k)]
+        if not any(d):
+            continue
+        g = math.gcd(*d)
+        d = [c // g for c in d]
+        if next(c for c in d if c) < 0:
+            d = [-c for c in d]
+        out.append(tuple(d))
+    return out
+
+
+def reduce_rows(rows: Sequence[Sequence[int]]) -> List[List[int]]:
+    """
+    LLL-reduced basis (plain Euclidean norm) of the integer span of ``rows`` — the rows may be linearly dependent.
+    :param rows: Integer vectors of one length.
+    :return: The non-zero reduced vectors, shortest first.
+    """
+    from fpylll import IntegerMatrix, LLL
+    if not rows:
+        return []
+    B = IntegerMatrix.from_matrix([[int(x) for x in r] for r in rows])
+    LLL.reduction(B)
+    out = [[int(B[i, j]) for j in range(B.ncols)] for i in range(B.nrows)]
+    return [r for r in out if any(r)]
+
+
+def relations_modular(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int, modulus: int,
+                      congruence_weight: int = 10 ** 20) -> List[Form]:
+    """
+    Single-constant candidate forms (p, q) with p·v/q·v ≈ L AND p·a ≡ q·a ≡ 0 (mod ``modulus``), a = the column's
+    integers — one LLL reduction (ledger R2 (z), ``context/investigations/identify_lll/common_factor/``).
+
+    The best-δ form of a level can be one whose P = p·a and Q = q·a share a large factor (4F3(½) shard 4140 at depth N:
+    lcm(1, …, 2N)), which shrinks the reduced denominator; the plain lattice minimises the coefficients and returns
+    another member of the level.  Rows: q_i, p_i (identity part, the relation column 10^w·(p·x − L·q·x) as in
+    :func:`joint_relations`, and two congruence columns C·(a_i mod M) for p·a and q·a) plus two rows C·M; a short
+    vector has both congruences exact.  C = ``congruence_weight`` only needs to exceed the norms of interest (10^30
+    made floating-point LLL fail on 4F3 columns; 10^20 works).
+    :param column: The column as integers.
+    :param lints: [round(L·10^P)] (one constant).
+    :param precision: P (must exceed ``weight``).
+    :param weight: w.
+    :param modulus: M ≥ 1.
+    :param congruence_weight: C.
+    :return: List of (p, q) satisfying both congruences.
+    """
+    from fpylll import IntegerMatrix, LLL
+    if len(lints) != 1:
+        raise ValueError("relations_modular() takes exactly one constant")
+    k = column.k
+    X, LX = _lattice_entries(column, lints, precision, weight)
+    am = [int(x) % modulus for x in column.a]
+    dim = 2 * k
+    B = IntegerMatrix(dim + 2, dim + 3)
+    for i in range(k):                          # q_i
+        B[i, i] = 1
+        B[i, dim] = -LX[0][i]
+        B[i, dim + 2] = congruence_weight * am[i]
+    for i in range(k):                          # p_i
+        r = k + i
+        B[r, r] = 1
+        B[r, dim] = X[i]
+        B[r, dim + 1] = congruence_weight * am[i]
+    B[dim, dim + 1] = congruence_weight * modulus
+    B[dim + 1, dim + 2] = congruence_weight * modulus
+    LLL.reduction(B)
+    out = []
+    for r in range(dim + 2):
+        u = [int(B[r, c]) for c in range(dim + 3)]
+        if u[dim + 1] or u[dim + 2]:
+            continue
+        q, p = tuple(u[:k]), tuple(u[k:dim])
+        if any(q) and any(p) and not _parallel(p, q):
+            out.append((p, q))
+    return out

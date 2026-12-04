@@ -21,7 +21,7 @@ from ramanujantools import Position
 from ramanujantools.cmf.meijer_g import MeijerG
 from dreamer.configs import config
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
-config.configure(search={'DEFAULT_USES_INV_T': True})
+config.configure(search={'DEFAULT_USES_INV_T': True}, identification={'ENGINE': 'lirec'})
 cmf = MeijerG(0, 2, 2, 1, 1)
 keys = list(cmf.matrices.keys())
 h = TrajectoryAttributesHandler.from_cmf(
@@ -32,11 +32,16 @@ print(h.identified(), h.delta())
 
 
 @pytest.mark.timeout(300)
+@pytest.mark.parametrize("engine", ["lll", "lirec"])
 @pytest.mark.parametrize("hash_seed", [str(s) for s in range(8)])
-def test_stalled_trajectory_delta_is_fast(hash_seed):
+def test_stalled_trajectory_is_fast(hash_seed, engine):
+    """The slow trajectory (≈ 50 digits at depth 1000, growing sub-exponentially) finishes quickly for every hash seed
+    and both engines, and is unidentified with reason "low precision identification" under the 1000-digit rule (the
+    engines share the pipeline, so they give the same answer)."""
+    script = SCRIPT.replace("identification={'ENGINE': 'lirec'}", f"identification={{'ENGINE': '{engine}'}}").replace(
+        "print(h.identified(), h.delta())", "print(h.identified(), h.identification_reason().replace(' ', '_'))")
     env = dict(os.environ, PYTHONHASHSEED=hash_seed, PYTHONPATH=ROOT)
-    out = subprocess.run([sys.executable, "-c", SCRIPT], env=env, cwd=ROOT, capture_output=True, text=True,
+    out = subprocess.run([sys.executable, "-c", script], env=env, cwd=ROOT, capture_output=True, text=True,
                          timeout=90)
-    identified, delta = out.stdout.split()[-2:]
-    assert identified == "True"
-    assert abs(float(delta) + 0.99446) < 1e-4
+    identified, reason = out.stdout.split()[-2:]
+    assert identified == "False" and reason == "low_precision_identification"

@@ -166,11 +166,15 @@ def test_meijer_g_ray_type2_equals_converted_type1(case, d2):
 
 
 def test_meijer_g_paper_seeds_identify():
-    """The two seeds themselves identify on both sides (δ ≈ −0.9793 𝒢, −0.9397 γ)."""
-    for (_, m, n, p, q, constant, s2, d2), expected in zip(_MG_CASES, (-0.97925, -0.93975)):
+    """The two seeds (δ ≈ −0.9793 𝒢, −0.9397 γ with main's LIReC at depth 1000) hold fewer than the required 1000
+    digits within the identification's depth ladder (𝒢 ≈ 54, γ ≈ 188 digits at 1000): the pipeline reports them as
+    "low precision identification" — accepted by the user (2026-11-30, paper benchmark: "γ/Gompertz low precision:
+    fine")."""
+    for (_, m, n, p, q, constant, s2, d2), least in zip(_MG_CASES, (50, 180)):
         z1, s1, d1 = meijer_g_adjoint(p, q, -1, s2, d2)
         h1 = _handler(rt_MeijerG(m, n, p, q, z1), s1, d1, constant, 1000, 1)
-        assert h1.identified() and abs(h1.delta() - expected) < 2e-4
+        info = h1.identification_info()
+        assert info["identify_reason"] == "low precision identification" and info["identify_digits"] > least
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +206,18 @@ def test_pfq_row_d_delta_equals_f_delta(row):
     hf = _handler(rt_pFq(2, 1, z), s2, _F_DIRECTION, constant, 1000, 2)
     hd = _handler(rt_pFq(2, 1, z1), s1, d1, constant, 1000, 1)
     assert hf.identified() and hd.identified()
-    assert abs(hf.delta() - delta_f) < 1e-5 and abs(hd.delta() - delta_d) < 1e-5
+    # the known answers are δ at depth 1000; the identification reports δ at its held-out depth (1.25N), so the
+    # identified forms are scored at 1000 here (same forms ⇒ the same δ to 1e-5)
+    assert abs(_delta_at(hf, 1000) - delta_f) < 1e-5 and abs(_delta_at(hd, 1000) - delta_d) < 1e-5
     assert abs(hd.delta() - hf.delta()) < 7e-3
+
+
+def _delta_at(h, depth):
+    """δ of the handler's identified form on its column at ``depth`` (exact integer scoring)."""
+    from dreamer.utils.identification import scoring as sc
+    ic = sc.IntegerColumn.from_rationals([sp.Rational(v) for v in h._effective_walk_values(depth)[0]])
+    form = ([int(x) for x in h.p_vector()], [int(x) for x in h.q_vector()])
+    return sc.form_score(ic, form, sc.scaled_constant(h.constant(), 3000), 3000).delta
 
 
 # ---------------------------------------------------------------------------

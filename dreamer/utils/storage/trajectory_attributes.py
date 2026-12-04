@@ -3,14 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from functools import lru_cache, cached_property
+import os
+from functools import cached_property
 from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 
 import sympy as sp
 from sympy.abc import n
 
-from LIReC.db.access import db
-from dreamer.utils.constants import lirec_pslq_bound  # noqa: F401  (bounds LIReC's PSLQ)
 from ramanujantools import LinearRecurrence, Matrix, Limit, linear_recurrence
 from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
@@ -19,6 +18,7 @@ from dreamer.utils.schemes.searchable import Searchable
 from dreamer.configs import config
 
 search_config = config.search
+identification_config = config.identification
 
 if TYPE_CHECKING:
     from dreamer.utils.storage.dtos import TrajectoryDTO
@@ -170,10 +170,7 @@ def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -
       it can turn a ``-inf`` δ finite).  Added 2026-10-10; flagged by the
       dependency test.
 
-    Deliberately **excluded**: ``IDENTIFY_DEPTH``.  It only changes *where* the
-    (depth-independent) p/q relation is identified, with a fallback to the full
-    depth on failure, so it never changes the stored Tier-1 values — including it
-    would spuriously invalidate every cached record.
+    Identification knobs live in the ``identification`` section (all Tier-1).
 
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
     :param walk_type: The trajectory's resolved walk type (1 or 2; a per-CMF
@@ -264,6 +261,27 @@ def attributes_patch(
     return patch
 
 
+def preferred_row(dtos):
+    """
+    The row that represents an evaluated direction in search: the original row unless only a shifted-start row
+    (item 8, :func:`build_trajectory_dtos`) is identified — the shifted start lies on the same ray, so its δ scores
+    the direction.
+    :param dtos: Rows of one (trajectory, constant), original first.
+    :return: The chosen row.
+    """
+    if dtos and not dtos[0].identified:
+        for d in dtos[1:]:
+            if d.identified:
+                return d
+    return dtos[0]
+
+
+def result_code_version() -> dict:
+    """Code version stored with every result row (see :func:`dreamer.utils.run_environment.result_code_version`)."""
+    from dreamer.utils.run_environment import result_code_version as _rcv
+    return _rcv()
+
+
 def build_trajectory_dtos(
     handler: "TrajectoryAttributesHandler",
     *,
@@ -349,9 +367,16 @@ def build_trajectory_dtos(
             # A joint row must carry its frozen forms (reproducibility) and its
             # joint δ, whatever the active objective.
             row_attrs += tuple(a for a in ("joint_forms", "joint_delta") if a not in row_attrs)
+        info: dict = {}
         delta, p, q, ided, extra = handler.compute_for_constant(
-            c_sympy, sync_attributes=row_attrs,
+            c_sympy, sync_attributes=row_attrs, info=info,
         )
+        if ided and not is_joint_value(c_sympy) and config.system.EXPORT_SEARCH_RESULTS:
+            # shard consolidation pass: this row's columns to the shard's temporary folder (no-op when off)
+            from dreamer.search.searchers.shard_consolidation import record_columns
+            record_columns(handler, info.get("identification_result"), trajectory_id=trajectory_id,
+                           constant_name=c_name,
+                           output_path=os.path.join(config.system.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl"))
         if extra:
             extra["fingerprints"] = computed_fingerprints(extra, walk_depth, walk_type)
         if type2_source is not None:
@@ -376,8 +401,41 @@ def build_trajectory_dtos(
             projection_column=handler.projection_column(),
             recurrence_relation=recurrence_relation,
             recurrence_order=recurrence_order,
+            identify_reason=info.get("identify_reason"),
+            delta_depth=info.get("delta_depth"),
+            identify_digits=info.get("identify_digits"),
+            identify_excess=info.get("identify_excess"),
+            identify_line_deficit=info.get("identify_line_deficit"),
+            code_version=result_code_version(),
+            identify_note=info.get("identify_note"),
             extra=extra,
         ))
+        shifted = info.get("shifted_handler")
+        if shifted is not None:
+            # Item 8: the start shifted one step identified — its own row (own trajectory id), with the original
+            # start point kept so the row can be traced back.
+            s_start = _position_to_tuple(shifted._start_point)
+            s_info: dict = {}
+            s_delta, s_p, s_q, s_ided, s_extra = shifted.compute_for_constant(
+                c_sympy, sync_attributes=row_attrs, info=s_info)
+            if s_extra:
+                s_extra["fingerprints"] = computed_fingerprints(s_extra, int(shifted.walk_depth()))
+            dtos.append(TrajectoryDTO(
+                trajectory_id=derive_trajectory_id(shard_id, cmf_name, shard_encoding_str, s_start, dir_t),
+                cmf_id=cmf_id, shard_id=shard_id, constant=c_name, start_point=s_start, direction=dir_t,
+                identified=bool(s_ided), delta=float(s_delta),
+                p_vector=tuple(_pq_to_jsonsafe(x) for x in s_p) if s_p else None,
+                q_vector=tuple(_pq_to_jsonsafe(x) for x in s_q) if s_q else None,
+                walk_type=walk_type, walk_depth=int(shifted.walk_depth()),
+                config_fingerprint=tier1_config_fingerprint(shifted.walk_depth()),
+                projection_column=shifted.projection_column(),
+                identify_reason=s_info.get("identify_reason"), delta_depth=s_info.get("delta_depth"),
+                identify_digits=s_info.get("identify_digits"), identify_excess=s_info.get("identify_excess"),
+                identify_line_deficit=s_info.get("identify_line_deficit"), code_version=result_code_version(),
+                identify_note=f"start shifted one step from {start_t} (vanishing column entry there)",
+                original_start_point=start_t,
+                extra=s_extra,
+            ))
     return dtos
 
 
@@ -541,7 +599,7 @@ class TrajectoryAttributesHandler:
     # ------------------------------------------------------------------
     #
     # Every walk-based value reads raw products W(d) = M(0)···M(d-1) at a few
-    # depths: identification at min(IDENTIFY_DEPTH, D); the convergence check
+    # depths: identification at the pipeline's fit depth (with 0.9N/0.95N/N−1/N); the convergence check
     # at round(c·D) and round(c·D) - 1 for c in DEPTH_CONVERGENCE_THRESHOLD; δ
     # at D.  Instead of one independent walk per request (2-3 full walks per
     # trajectory before), W(d) is stored per depth and a later depth continues
@@ -554,11 +612,11 @@ class TrajectoryAttributesHandler:
     # trajectory walks exactly the identification depth, as before.
 
     def _tier1_walk_depths(self) -> set:
-        """Depths the Tier-1 computation reads W at (see section comment)."""
+        """Depths the Tier-1 computation reads W at (see section comment): the identification pipeline's first fit
+        depth with its convergence depths (0.9N, 0.95N, N−1, N), and the old Tier-2 convergence-check depths."""
         depth = int(self._depth)
-        id_depth = min(int(search_config.IDENTIFY_DEPTH), depth)
-        # the identification depth's digits probe (low-precision LIReC retry)
-        depths = {depth, id_depth, self._digits_probe_depth(id_depth)}
+        fit = int(identification_config.DEPTH_LADDER[0])
+        depths = {depth, fit, fit - 1, round(0.9 * fit), round(0.95 * fit)}
         for coef in search_config.DEPTH_CONVERGENCE_THRESHOLD:
             d = round(coef * depth)
             depths.update((d, max(d - 1, 0)))
@@ -889,86 +947,88 @@ class TrajectoryAttributesHandler:
             return self.trajectory_matrix_typed.sorted_eigenvals()
         return self.__get("sorted_eigenvalues", compute)
 
-    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
-        r"""Eigenvalues of a ``pFq`` trajectory matrix via a coboundary transform.
+    def _poincare_polynomial(self, force: bool = False):
+        """Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached.
 
-        For a ``pFq(p, q, z)`` CMF the trajectory matrix :math:`M(n)` admits a
-        *diagonal* coboundary :math:`C(n) = \operatorname{diag}(1, r, r^2, \dots)`
-        with ratio
+        Roots are the Poincaré eigenvalues of ``M`` (walk type 2) or of ``M^{-T}`` (walk type 1, reciprocal roots).
+        Uses the specialised pFq path (degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` the
+        generic exact path for any rational step matrix.
 
-        .. math:: r(n) = \frac{\prod_k y_k(n)}{\prod_k x_k(n)},
-
-        evaluated along the trajectory (``x_k(n) = start_k + n·traj_k``).  The
-        transformed matrix :math:`\tilde M(n) = C(n)^{-1} M(n) C(n+1)` has a
-        finite element-wise limit as :math:`n\to\infty`, whose eigenvalues are
-        the Poincaré eigenvalues of :math:`M`.
-
-        Because :math:`C` is diagonal the transform is pure element-wise
-        scaling — no symbolic inverse or matmul — so
-        :math:`\tilde M_{ij} = \lim_{n\to\infty} M_{ij}\, r(n+1)^j / r(n)^i`.
-        The eigenvalues of the resulting numeric matrix are extracted by rooting
-        its exact characteristic polynomial with ``mpmath`` at high precision
-        (robust to the large condition numbers that defeat float eigensolvers on
-        the small, convergence-governing eigenvalue).
-
-        Returns the eigenvalues as sympy ``Float``/``Add`` expressions sorted by
-        :math:`|\lambda|` descending (matching :meth:`Matrix.sorted_eigenvals`),
-        or ``None`` when the fast path is not applicable (non-``pFq`` CMF, missing
-        trajectory/start, or any failure) so the caller can fall back.
-
-        For ``walk_type == 1`` the handler walks ``M.inv().T`` whose eigenvalues
-        are the reciprocals of :math:`M`'s; they are reciprocated here so the
-        result matches the generic path for both walk types.
+        :param force: Use the generic path for a non-pFq CMF.
+        :return: ``fmpq_poly``, or None when not applicable (non-pFq without ``force``, or only the slow Newton path
+            would apply to a large matrix).
         """
-        cmf = self._cmf
-        if cmf is None or self._trajectory is None or self._start_point is None:
+        key = "poincare_polynomial_forced" if force else "poincare_polynomial"
+
+        def compute():
+            from dreamer.utils.identification import eigen
+            try:
+                if self._cmf is not None and self._start_point is not None and self._trajectory is not None \
+                        and type(self._cmf).__name__ == "pFq":
+                    return eigen.poincare_polynomial(self._cmf, self._start_point, self._trajectory,
+                                                     self.walk_type(), trajectory_matrix=self._traj)
+                if force:
+                    return eigen.poincare_polynomial_from_matrix(self._traj, self.walk_type())
+            except Exception as exc:  # noqa: BLE001 — eigen data is an accelerator, never a requirement
+                Logger(f"Exact Poincaré polynomial failed ({exc!r}). {self._trajectory_repr()}",
+                       Logger.Levels.debug).log()
             return None
-        # Duck-typed pFq detection (avoids a hard import dependency at module load).
-        if type(cmf).__name__ != "pFq" or not (hasattr(cmf, "p") and hasattr(cmf, "q")):
+        return self.__get_utility(key, compute)
+
+    def _eigen_info(self):
+        """Exact eigen data for the identification pipeline, per ``identification.EIGEN`` ('auto' | 'off' | 'force').
+
+        :return: :class:`~dreamer.utils.identification.pipeline.EigenInfo` or None.
+        """
+        mode = str(identification_config.EIGEN)
+        if mode == "off":
+            return None
+        if mode not in ("auto", "force"):
+            raise ValueError(f"identification.EIGEN must be 'auto', 'off' or 'force', got {mode!r}")
+        P = self._poincare_polynomial(force=(mode == "force"))
+        if P is None:
+            return None
+        from dreamer.utils.identification import eigen, pipeline as pl
+        return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+
+    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
+        r"""Poincaré eigenvalues of a ``pFq`` trajectory from the exact Poincaré polynomial (certified FLINT roots).
+
+        Replaces the earlier coboundary limit with ``sympy.limit`` + ``mpmath.polyroots``, which was wrong on
+        directions with a zero component (case A: relative moduli 0.355 / 0.045 instead of 8/27 / 1/64) and failed on
+        repeated or ± roots.  For ``walk_type == 1`` the roots are those of ``M^{-T}`` (reciprocals of ``M``'s), as
+        the generic path.  Returns the eigenvalues as sympy numbers sorted by |λ| descending (with multiplicity), or
+        ``None`` when not applicable, so the caller falls back.
+        """
+        P = self._poincare_polynomial()
+        if P is None:
             return None
         try:
             import mpmath as mp
-
-            x_axes = sp.symbols(f"x:{cmf.p}")
-            y_axes = sp.symbols(f"y:{cmf.q}")
-            traj = self._trajectory
-            start = self._start_point
-
-            def at(sym):
-                return start[sym] + n * traj[sym]
-
-            r = sp.prod([at(y) for y in y_axes]) / sp.prod([at(x) for x in x_axes])
-            r_next = r.subs({n: n + 1})
-
-            # Raw pFq trajectory matrix (before the handler's inv().T transform).
-            tmat = cmf.trajectory_matrix(traj, start)
-            d = tmat.shape[0]
-            lim = sp.zeros(d, d)
-            for i in range(d):
-                for j in range(d):
-                    lim[i, j] = sp.limit(tmat[i, j] * r_next ** j / r ** i, n, sp.oo)
-
-            charpoly = Matrix(lim).charpoly()
-            with mp.workdps(50):
-                coeffs = [mp.mpf(str(sp.N(c, 50))) if sp.im(c) == 0
-                          else mp.mpc(complex(c)) for c in charpoly.all_coeffs()]
-                roots = mp.polyroots(coeffs, maxsteps=200, extraprec=200)
-                if self.walk_type() == 1:
-                    # Eigenvalues of M.inv().T are the reciprocals of M's.  Drop
-                    # (near-)zero roots instead of mapping them to infinity: an
-                    # infinite eigenvalue is not a usable Poincaré eigenvalue and
-                    # would poison downstream ratios (log of infinity → the "delta
-                    # from infinity" errors).  Inside workdps: at the global
-                    # precision (set by LIReC, so worker-dependent) 1/rt lost digits.
-                    roots = [1 / rt for rt in roots if abs(rt) > 1e-30]
-                eigs = [_mpc_to_sympy(rt) for rt in roots]
+            from flint import ctx, fmpz_poly
+            coeffs = [P[i] for i in range(P.degree() + 1)]
+            den = 1
+            for c in coeffs:
+                den = den * int(c.q) // math.gcd(den, int(c.q))
+            Pz = fmpz_poly([int(c.p) * (den // int(c.q)) for c in coeffs])
+            old = ctx.prec
+            ctx.prec = 200
+            try:
+                roots = Pz.complex_roots()
+            finally:
+                ctx.prec = old
+            eigs = []
+            with mp.workdps(55):
+                for r, mult in roots:
+                    re = mp.mpf(r.real.mid().str(55, radius=False))
+                    im = mp.mpf(r.imag.mid().str(55, radius=False))
+                    if re == 0 and im == 0:
+                        continue                      # zero root: not a usable Poincaré eigenvalue
+                    eigs.extend([_mpc_to_sympy(mp.mpc(re, im))] * int(mult))
             return sorted(eigs, key=lambda e: self._eigenvalue_norm(e), reverse=True)
         except Exception as exc:  # noqa: BLE001 — any failure → generic fallback
-            Logger(
-                f"pFq coboundary eigenvalue path failed ({exc!r}); "
-                f"falling back to symbolic sorted_eigenvals. {self._trajectory_repr()}",
-                Logger.Levels.debug,
-            ).log()
+            Logger(f"Exact pFq eigenvalues failed ({exc!r}); falling back to sorted_eigenvals. "
+                   f"{self._trajectory_repr()}", Logger.Levels.debug).log()
             return None
 
     @staticmethod
@@ -1340,6 +1400,15 @@ class TrajectoryAttributesHandler:
         if is_joint_value(self._constant):
             return float('-inf')   # a joint target is scored by joint_delta, never by LIReC
         def compute() -> float:
+            if depth == self._depth and "seeded_identification" not in self._utility_cache:
+                # The pipeline checked convergence, digits and the held-out column itself; its δ is at the
+                # held-out depth (deeper, less noisy).
+                try:
+                    r = self._identification()
+                except Exception as e:
+                    Logger(f'LLL identification failed: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
+                    return float('-inf')
+                return float(r.delta) if r.form is not None and r.delta is not None else float('-inf')
             try:
                 converges, _ = self._convergence_sanity_check(depth)
                 if not converges:
@@ -1452,7 +1521,7 @@ class TrajectoryAttributesHandler:
                     deltas.append(float(delta.evalf(10)) if success else delta)
             else:
                 # Single depth: walk the requested depth's column explicitly (the
-                # identification walk may have been at a shallower IDENTIFY_DEPTH).
+                # identification walk may have been at another depth).
                 walk_values, _ = self._effective_walk_values(depth[0])
                 if walk_values is None:
                     return []
@@ -1830,20 +1899,10 @@ class TrajectoryAttributesHandler:
     def _pq_vector(self, depth: Optional[int] = None) -> Tuple[Tuple[list, list], list] | Tuple[None, None]:
         """Numerator and denominator projection vectors (p, q) such that constant = p·walk / q·walk.
 
-        The (p, q) integer relation is **depth-independent**, so it is identified
-        once (via LIReC) at the cheap fixed depth ``search.IDENTIFY_DEPTH`` and then
-        cached and reused for the deeper δ / spectral computations.  LIReC — and the
-        walk that feeds it (whose convergents are huge rationals that must be
-        ``evalf``'d) — get much more expensive at large depth, so this avoids a
-        redundant deep identification walk.  If identification fails at that depth
-        (a slow-converging trajectory whose convergents are not yet accurate enough
-        there), it falls back to the full walk depth, so the result is **identical**
-        to identifying at the full depth — only faster in the common case.
-
-        The ``depth`` argument is retained for API compatibility but no longer
-        selects the identification depth (that is ``min(IDENTIFY_DEPTH, walk_depth)``);
-        callers that need a walk column at a specific depth use
-        :meth:`_effective_walk_values` directly.
+        From the identification pipeline (:meth:`_identification`; the engine — LLL or LIReC — only chooses the
+        candidate generator).  Returns the form and the walk column at the fit depth, or ``(None, None)`` when the
+        trajectory is not identified (see :meth:`identification_reason`).  The ``depth`` argument is kept for API
+        compatibility only.
         """
         def compute():
             if is_joint_value(self.constant()):
@@ -1856,208 +1915,197 @@ class TrajectoryAttributesHandler:
                 # ``constant=None`` handler the analyzer builds before injecting
                 # constants via ``compute_for_constant``).
                 return None, None
-            id_depth = min(int(search_config.IDENTIFY_DEPTH), int(self._depth))
-            vectors, walk_values = self._identify_at(id_depth)
-            if vectors is None and self._depth > id_depth:
-                # Cheap identification failed — retry at the full walk depth so a
-                # slow-converging trajectory still identifies (result-preserving).
-                vectors, walk_values = self._identify_at(self._depth)
-            return vectors, walk_values
+            r = self._identification()
+            if r.form is None:
+                return None, None
+            col, _ = self._effective_walk_values(r.fit_depth)
+            return ([sp.Integer(x) for x in r.form[0]], [sp.Integer(x) for x in r.form[1]]), col
 
         return self.__get_utility("pq_vector", compute)
 
-    def _identify_at(self, depth: int):
-        """Identify the (p, q) integer relation from the walk column at ``depth``.
-
-        :return: ``((p, q), walk_values)`` on success; ``(None, walk_values)`` when
-            the walk succeeded but no verified relation was found (LIReC error /
-            empty / failed the ``IDENTIFY_CHECK_THRESHOLD`` reconstruction check);
-            ``(None, None)`` when the walk itself failed.  ``walk_values`` is the
-            effective walk column at ``depth``.
-        """
-        walk_values, _ = self._effective_walk_values(depth)
-        if walk_values is None:
-            # Walk failed (singular matrix, ZeroDivisionError, …) — no
-            # identification possible.  ``identified()`` reads this as False;
-            # ``p_vector``/``q_vector`` propagate ``None``.
-            return None, None
-        low_res_constant = high_precision(self.constant(), search_config.CONSTANT_NO_DIGITS_LOW_RES)
-        walk_col = sp.Matrix(walk_values)
-
-        # If searchable is provided, try to find a cached p/q pair that matches the effective walk values.
-        if self._searchable:
-            def matcher(v):
-                v1, v2 = v
-                v1 = sp.Matrix(v1).T
-                v2 = sp.Matrix(v2).T
-                numerator = v1.dot(walk_col)
-                denom = v2.dot(walk_col)
-                err = sp.Abs(sp.Rational(numerator, denom) - low_res_constant)
-                return sp.N(err, 25) < search_config.CACHE_ACCEPTANCE_THRESHOLD
-
-            if matched := self._searchable.cache.find(matcher):
-                # Cache hit: matcher verified this (p, q) reconstructs the
-                # constant.  Returning a non-None result is itself the
-                # signal that identification succeeded (see ``identified``).
-                return matched, walk_values
-
-        # Compute p, q using LIReC (values evaluated at CONSTANT_NO_DIGITS_LOW_RES); a
-        # slow-converging walk with fewer correct digits than that is retried with
-        # part of its own correct digits (see ``_identify_low_precision``).
-        found = self._lirec_relation(walk_values, search_config.CONSTANT_NO_DIGITS_LOW_RES)
-        if found is None:
-            found = self._identify_low_precision(depth, walk_values)
-        if found is None:
-            return None, walk_values
-        p, q, _ = found
-
-        if self._searchable:
-            self._searchable.cache.append((tuple(p), tuple(q)))
-        return (p, q), walk_values
-
-    def _lirec_relation(self, walk_values: list, digits: int):
-        """LIReC on the constant and the walk column, both evaluated to ``digits`` digits.
-
-        LIReC accepts only relations that hold to its input precision, so ``digits``
-        must not exceed the digits the walk column really has.
-
-        :return: ``(p, q, form)`` — ``form`` is the relation as an expression in the
-            column symbols ``1, c1, c2, …`` — when LIReC finds a relation that
-            reconstructs the constant within ``IDENTIFY_CHECK_THRESHOLD``; else ``None``.
-        """
-        try:
-            res = db.identify([high_precision(self.constant(), digits)] + [v.evalf(digits) for v in walk_values[1:]])
-        except Exception as e:
-            Logger(f'Error while identifying constant. LIReC failed with: "{e}"', Logger.Levels.warning).log()
-            return None
-
-        # LIReC may also return an empty list when it cannot identify the constant
-        if len(res) == 0:
-            return None
-
-        # extract p, q from LIReC result
-        res = res[0]
-        res.include_isolated = 0
-        estimated_expr = sp.nsimplify(str(res).rsplit(' ', 1)[0], rational=True)
-        numerator, denom = sp.fraction(estimated_expr)
-        p_dict = numerator.as_coefficients_dict()
-        q_dict = denom.as_coefficients_dict()
-        syms = sp.symbols(f'c:{self.traj_size()}')[1:]
-        ext_syms = [1] + list(syms)
-        # Keep coefficients as sympy Numbers — they can be Rational
-        # (e.g. ``1/2``) and ``int(Rational)`` raises.  JSON-safety is
-        # handled at the DTO boundary by ``_pq_to_jsonsafe``.
-        p = [p_dict[sym] for sym in ext_syms]
-        q = [q_dict[sym] for sym in ext_syms]
-
-        estimated = estimated_expr.subs({sym: v for sym, v in zip(ext_syms, list(walk_values))})
-        err = self._reconstruction_error(estimated)
-        if err > search_config.IDENTIFY_CHECK_THRESHOLD:
-            # LIReC provided a combination that does not reconstruct the constant
-            # to tolerance (spurious relation) — treat as not identified.
-            return None
-        return p, q, estimated_expr
-
-    def _reconstruction_error(self, estimated: sp.Expr) -> sp.Expr:
-        """``|estimated − constant|`` for the reconstruction check, the constant from arb.
-
-        Was ``abs(sp.N(estimated − constant, 15))``, whose adaptive evalf evaluates
-        the constant with mpmath.  The check only compares the error with
-        ``IDENTIFY_CHECK_THRESHOLD`` (1e-10), so ``CONSTANT_NO_DIGITS_LOW_RES``
-        digits (cached by :func:`high_precision`) decide it identically; a
-        non-rational estimate keeps the old expression.
-        """
-        if not estimated.is_Rational:
-            return abs(sp.N(estimated - self.constant(), 15))
-        reference = high_precision(self.constant(), search_config.CONSTANT_NO_DIGITS_LOW_RES)
-        return abs(sp.Float(estimated, precision=reference._prec) - reference)
-
-    def _identify_low_precision(self, depth: int, walk_values: list):
-        """Retry LIReC with the digits a slow-converging walk really has.
-
-        A walk with fewer than ``CONSTANT_NO_DIGITS_LOW_RES`` correct digits at
-        ``depth`` (e.g. δ ≈ −0.94 at depth 1000: ~190 digits) satisfies its true
-        relation only to those digits, so LIReC at the full precision finds nothing.
-        LIReC gets ``IDENTIFY_LIREC_DIGITS_FRACTION`` of the walk's correct digits
-        ``s``; the relation is accepted only if it also holds on the digits LIReC
-        never saw (at least ``IDENTIFY_VERIFY_DIGITS_FRACTION · s`` correct digits)
-        and gains digits from the shallower depth to ``depth``.  A spurious relation
-        fitted to the lower precision matches the constant only to about that
-        precision, and does not improve with depth.
-
-        :return: ``(p, q, form)`` as :meth:`_lirec_relation`, or ``None``.
-        """
-        digits = self._walk_correct_digits(depth)
-        if digits is None or not search_config.IDENTIFY_MIN_DIGITS <= digits < search_config.CONSTANT_NO_DIGITS_LOW_RES:
-            return None
-        found = self._lirec_relation(walk_values, int(digits * search_config.IDENTIFY_LIREC_DIGITS_FRACTION))
-        if found is None:
-            return None
-
-        form = found[2]
-        shallow_values, _ = self._effective_walk_values(self._digits_probe_depth(depth))
-        verified = self._form_correct_digits(form, walk_values)
-        earlier = self._form_correct_digits(form, shallow_values) if shallow_values is not None else None
-        if (verified < search_config.IDENTIFY_VERIFY_DIGITS_FRACTION * digits
-                or earlier is None or not verified > earlier):
-            Logger(
-                f'Low-precision LIReC relation rejected: {verified:.1f} correct digits at depth {depth} '
-                f'({earlier} at the shallower depth), walk has ~{digits}. {self._trajectory_repr()}',
-                Logger.Levels.debug,
-            ).log()
-            return None
-        Logger(
-            f'Identified at reduced LIReC precision ({int(digits * search_config.IDENTIFY_LIREC_DIGITS_FRACTION)} '
-            f'of ~{digits} correct digits at depth {depth}). {self._trajectory_repr()}',
-            Logger.Levels.debug,
-        ).log()
-        return found
-
-    @staticmethod
-    def _digits_probe_depth(depth: int) -> int:
-        """The shallower depth the walk's correct digits are estimated against.
-
-        The shallowest convergence-check depth, so for the full walk depth it is a
-        stored checkpoint (see ``_tier1_walk_depths``).
-        """
-        return round(min(search_config.DEPTH_CONVERGENCE_THRESHOLD) * depth)
-
-    def _walk_correct_digits(self, depth: int) -> Optional[int]:
-        """Estimated correct digits of the normalised walk column at ``depth``.
-
-        The column converges to a limit vector; its agreement with the column at
-        :meth:`_digits_probe_depth` bounds the error at ``depth`` from above (the
-        shallower column is the less accurate one), so the estimate is conservative.
-
-        :return: the worst entry's relative agreement in digits, or ``None`` when it
-            cannot be measured (failed / degenerate walk, or an unchanged column).
-        """
-        shallow = self._digits_probe_depth(depth)
-        if not 0 < shallow < depth:
-            return None
-        deep_values, _ = self._effective_walk_values(depth)
-        shallow_values, _ = self._effective_walk_values(shallow)
-        if deep_values is None or shallow_values is None:
-            return None
-        worst = max(
-            (abs(sp.Rational((a - b) / b)) for a, b in zip(shallow_values[1:], deep_values[1:]) if b != 0),
-            default=sp.Integer(0),
+    def _identify_settings(self):
+        """:return: The pipeline settings from the ``identification`` config section (shared by scalar and joint)."""
+        from dreamer.utils.identification import pipeline as pl
+        return pl.IdentifySettings(
+            required_digits=int(identification_config.REQUIRED_DIGITS),
+            depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
+            delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
+            window_margin=int(identification_config.WINDOW_MARGIN),
+            max_window_steps=int(identification_config.MAX_WINDOW_STEPS),
+            alpha=float(identification_config.ALPHA),
+            lattices=int(identification_config.MAX_LATTICES),
+            ranking=str(identification_config.RANKING),
+            engine=str(identification_config.ENGINE),
+            lirec_retry_fraction=float(identification_config.LIREC_RETRY_FRACTION),
+            lirec_retry_min_digits=int(identification_config.LIREC_RETRY_MIN_DIGITS),
+            limit_diff_bound=sp.Rational(str(search_config.LIMIT_DIFF_ERROR_BOUND)),
+            line_margin=(None if identification_config.LINE_MARGIN is None
+                         else float(identification_config.LINE_MARGIN)),
+            digit_margin=float(identification_config.DIGIT_MARGIN),
+            modular_lcm_factors=tuple(int(k) for k in identification_config.MODULAR_LCM_FACTORS),
         )
-        if worst == 0:
-            return None
-        # Numerically, from the exact integers: sympy's exact floor(log(...)) factorises them.
-        worst = sp.Rational(worst)
-        return math.floor(math.log10(worst.q) - math.log10(worst.p))
 
-    def _form_correct_digits(self, form: sp.Expr, walk_values: list) -> float:
-        """Correct digits of the constant reconstructed by ``form`` on ``walk_values``."""
-        precision = search_config.CONSTANT_NO_DIGITS_LOW_RES + 50
-        syms = [1] + list(sp.symbols(f'c:{self.traj_size()}')[1:])
-        estimated = form.subs({sym: v for sym, v in zip(syms, walk_values)})
-        if not estimated.is_finite:
-            return float('-inf')   # zero denominator on this column
-        err = sp.Abs(sp.Float(estimated, precision) - high_precision(self.constant(), precision))
-        return float('inf') if err == 0 else float(-sp.log(err, 10))
+    def _identification(self):
+        """The identification pipeline's result for this trajectory (``dreamer.utils.identification.pipeline``), with
+        the candidate generator chosen by ``identification.ENGINE`` (LLL or LIReC; everything else is the same).
+
+        The column source walks every requested depth in one pass and continues from the deepest stored product
+        (walk checkpoints), so the convergence depths come with the fit depth's walk and the held-out depth (δ)
+        only extends it — and only for trajectories that found a form.  The shard's cached forms are the start of
+        the search (P4), never a shortcut; a new form is added to the cache.
+
+        :return: :class:`~dreamer.utils.identification.pipeline.Identification`.
+        """
+        def compute():
+            from dreamer.utils.identification import pipeline as pl
+            settings = self._identify_settings()
+
+            def source(depths):
+                try:
+                    self._raw_walks(depths)          # one pass; later depths continue from a checkpoint
+                except Exception as e:
+                    Logger(f'Walk failed at depths {list(depths)}: {e} {self._trajectory_repr()}',
+                           Logger.Levels.warning).log()
+                    return {d: None for d in depths}
+                out = {}
+                for d in depths:
+                    col, _ = self._effective_walk_values(d)
+                    out[d] = None if col is None else [sp.Rational(c) for c in col]
+                return out
+
+            cached = []
+            if self._searchable is not None and getattr(self._searchable, "cache", None) is not None:
+                values = self._searchable.cache.values() if hasattr(self._searchable.cache, "values") else []
+                cached = [f for f in values if isinstance(f, (tuple, list)) and len(f) == 2]
+            eigen_info = self._eigen_info()
+            r = pl.identify(source, self.constant(), settings, cached_forms=cached, eigen=eigen_info)
+            fallback_note = None
+            if r.form is None and r.vanishing_entries and not getattr(self, "_no_fallback", False):
+                r, fallback_note = self._vanishing_entry_fallback(r, pl, settings, cached, eigen_info)
+            if r.reason == pl.Reason.IDENTIFIED and self._searchable is not None:
+                self._searchable.cache.append((tuple(sp.Integer(x) for x in r.form[0]),
+                                               tuple(sp.Integer(x) for x in r.form[1])))
+            if r.form is None and r.vanishing_entries and r.reason != pl.Reason.SHIFTED_START \
+                    and not getattr(self, "_no_fallback", False):
+                # Item 8 (user): entries are never dropped; alert so the case can be examined (hidden structure?).
+                Logger(f'Not identified with a vanishing column entry (entries {r.vanishing_entries} of column '
+                       f'{self._projection_column} tend to 0; dependences {r.dependences}; reason {r.reason.value}; '
+                       f'{fallback_note}). {self._trajectory_repr()}', Logger.Levels.warning).log()
+            elif r.reason not in (pl.Reason.IDENTIFIED, pl.Reason.NO_FORM):
+                Logger(f'Not identified: {r.reason.value} (best form {r.best_digits} digits). '
+                       f'{self._trajectory_repr()}', Logger.Levels.debug).log()
+            return r
+        return self.__get_utility("identification", compute)
+
+    def _column_source(self, column: int):
+        """A pipeline column source over walk-matrix column ``column`` (same walk and checkpoints)."""
+        def source(depths):
+            try:
+                self._raw_walks(depths)
+            except Exception:
+                return {d: None for d in depths}
+            out = {}
+            for d in depths:
+                walked = self._walked_matrix(d)
+                if walked is None or walked[0, column] == 0:
+                    out[d] = None
+                    continue
+                out[d] = [sp.Rational(c) for c in (walked / walked[0, column]).col(column)]
+            return out
+        return source
+
+    def _vanishing_entry_fallback(self, r, pl, settings, cached, eigen_info):
+        """Item 8 (user, 2026-11-21): retry an unidentified trajectory whose column has a vanishing entry — first on
+        the walk's other normalisable columns, then from the start shifted one step along the direction.
+
+        A column that identifies becomes the projection column (p, q, δ stay reproducible from the stored row).  A
+        shifted-start identification belongs to another trajectory: it is kept on ``self._shifted_handlers`` and
+        stored as its own row with the original start (see :func:`build_trajectory_dtos`).
+
+        :return: ``(identification, note)``.
+        """
+        fit = settings.depth_ladder[0]
+        walked = self._walked_matrix(fit)
+        current = self._projection_column
+        tried = []
+        if walked is not None:
+            for j in range(walked.shape[1]):
+                if j == current or walked[0, j] == 0:
+                    continue
+                tried.append(j)
+                rj = pl.identify(self._column_source(j), self.constant(), settings, cached_forms=cached,
+                                 eigen=eigen_info)
+                if rj.form is not None:
+                    self._projection_column = j
+                    for key in [k for k in self._utility_cache if k.startswith("effective_walk_")]:
+                        del self._utility_cache[key]
+                    rj.note = (f"identified on column {j}: column {current} has vanishing entries "
+                               f"{r.vanishing_entries}")
+                    return rj, rj.note
+        note = f"other columns {tried or 'none normalisable'} not identified"
+        if self._cmf is not None and self._start_point is not None and self._trajectory is not None:
+            from ramanujantools import Position
+            shifted = Position({k: self._start_point[k] + self._trajectory[k] for k in self._start_point})
+            try:
+                h2 = TrajectoryAttributesHandler.from_cmf(self._cmf, self._trajectory, shifted,
+                                                          constant=self.constant(), walk_type=self.walk_type(),
+                                                          walk_depth=self._depth, searchable=self._searchable)
+                h2._no_fallback = True
+                r2 = h2._identification()
+            except Exception as exc:  # noqa: BLE001 — a failed shifted walk leaves the original result
+                r2 = None
+                note += f"; shifted start {shifted} failed ({exc})"
+            if r2 is not None and r2.form is not None:
+                if not hasattr(self, "_shifted_handlers"):
+                    self._shifted_handlers = {}
+                self._shifted_handlers[sp.srepr(sp.sympify(self.constant()))] = h2
+                out = pl.Identification(pl.Reason.SHIFTED_START, dependences=r.dependences,
+                                        vanishing_entries=r.vanishing_entries, best_digits=r.best_digits,
+                                        lattices=r.lattices + r2.lattices,
+                                        note=f"{note}; identified from the start shifted one step: {shifted}")
+                return out, out.note
+            note += f"; shifted start {shifted} not identified"
+        return r, note
+
+    def shifted_start_handler(self, constant=None):
+        """:return: The handler of the start shifted one step, when only it identified ``constant`` (else None)."""
+        c = self.constant() if constant is None else constant
+        return getattr(self, "_shifted_handlers", {}).get(sp.srepr(sp.sympify(c)))
+
+    def identification_info(self) -> dict:
+        """Provenance of the identification: reason, δ depth, the form's digits and excess (LLL engine).
+
+        :return: ``{"identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_line_deficit",
+            "identify_note"}`` (values may be None).
+        """
+        seeded = self._utility_cache.get("seeded_identification")
+        if seeded is not None:
+            return dict(seeded)
+        if self._constant is None:
+            return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None,
+                    "identify_line_deficit": None, "identify_note": None}
+        if is_joint_value(self._constant):
+            forms = self.joint_forms()
+            r = self._utility_cache.get("joint_identification")
+            if forms is None or r is None:
+                return {"identify_reason": "no form" if forms is None else None, "delta_depth": None,
+                        "identify_digits": None, "identify_excess": None, "identify_line_deficit": None,
+                        "identify_note": None}
+            return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth, "identify_digits": r.digits_fit,
+                    "identify_excess": r.excess, "identify_line_deficit": r.line_deficit,
+                    "identify_note": f"column {forms.column}"}
+        r = self._identification()
+        return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
+                "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess,
+                "identify_line_deficit": r.line_deficit, "identify_note": r.note}
+
+    def identification_reason(self) -> Optional[str]:
+        """:return: Why the trajectory is (not) identified (see :meth:`identification_info`)."""
+        return self.identification_info()["identify_reason"]
+
+    def delta_depth(self) -> Optional[int]:
+        """:return: The depth δ is computed at (LLL engine: the held-out depth; None when not identified)."""
+        return self.identification_info()["delta_depth"]
 
     def p_vector(self, depth: Optional[int] = None) -> list:
         """Projection vector p such that p·walk gives the numerator sequence."""
@@ -2143,6 +2191,8 @@ class TrajectoryAttributesHandler:
         into the next.
         """
         self._utility_cache.pop("pq_vector", None)
+        self._utility_cache.pop("identification", None)
+        self._utility_cache.pop("seeded_identification", None)
         # The high-precision value (and its escalated resolution) belongs to the
         # previous constant — δ for the next one must not compare against it.
         self._high_res_constant = None
@@ -2178,6 +2228,9 @@ class TrajectoryAttributesHandler:
             self._utility_cache["pq_vector"] = (None, None)
         if record.get("projection_column") is not None:
             self._projection_column = int(record["projection_column"])
+        self._utility_cache["seeded_identification"] = {
+            k: record.get(k) for k in ("identify_reason", "delta_depth", "identify_digits", "identify_excess",
+                                       "identify_line_deficit", "identify_note")}
         if is_joint_value(self._constant):
             from dreamer.utils.joint.recognition import JointForms
             raw = record.get("joint_forms")
@@ -2191,6 +2244,7 @@ class TrajectoryAttributesHandler:
         sync_attributes: tuple = (),
         seed: Optional[dict] = None,
         context: Optional[dict] = None,
+        info: Optional[dict] = None,
     ) -> tuple:
         """Evaluate delta / p / q / identified (+ optional extra metrics) for *constant*.
 
@@ -2215,6 +2269,7 @@ class TrajectoryAttributesHandler:
             never called; only what *sync_attributes* genuinely need is computed.
         :param context: Optional predicate context forwarded to
             :func:`compute_attributes` (shard-level gates).
+        :param info: Optional dict, filled with :meth:`identification_info` for *constant* (provenance of the row).
         """
         if seed is None:
             # Ensure the walk is cached before swapping the constant (walk is
@@ -2232,6 +2287,11 @@ class TrajectoryAttributesHandler:
             p = self.p_vector()
             q = self.q_vector()
             ided = self.identified()
+            if info is not None:
+                info.update(self.identification_info())
+                info["shifted_handler"] = self.shifted_start_handler(constant)
+                # the pipeline's result for this constant (cleared from the cache below) — the shard consolidation pass
+                info["identification_result"] = self._utility_cache.get("identification")
             extra: dict = {}
             if sync_attributes:
                 # Local import avoids a module-load cycle with attribute_registry.
@@ -2319,32 +2379,43 @@ class TrajectoryAttributesHandler:
             return None
 
         def compute():
-            from dreamer.utils.joint.recognition import forms_hold, recognise_forms
+            from dreamer.utils.identification import pipeline as pl
+            from dreamer.utils.joint.recognition import JointForms
 
-            depth = int(search_config.JOINT_RECOGNITION_DEPTH)
-            verify_depth = int(search_config.JOINT_VERIFY_DEPTH)
-            dps = int(search_config.JOINT_RECOGNITION_DPS)
+            names = list(targets)
             shard_cache = getattr(self._searchable, "joint_forms_cache", None)
             key = tuple(targets)
+            cached = []
+            if search_config.JOINT_REUSE_SHARD_FORMS and shard_cache is not None:
+                cached = [(tuple(f.q_form), tuple(tuple(f.p_forms[n]) for n in names))
+                          for f in shard_cache.get(key, []) if all(n in f.p_forms for n in names)]
+            settings = self._identify_settings()
             try:
-                if search_config.JOINT_REUSE_SHARD_FORMS and shard_cache is not None:
-                    for cached in shard_cache.get(key, []):
-                        if forms_hold(self._oriented_column(depth, cached.column), cached, targets, dps):
-                            return cached
                 for column in range(self.traj_size()):
-                    forms = recognise_forms(
-                        self._oriented_column(depth, column),
-                        self._oriented_column(verify_depth, column),
-                        column, targets, dps, int(search_config.JOINT_PSLQ_MAX_COEFF),
-                        found_depth=depth, verify_depth=verify_depth,
+                    def source(depths, column=column):
+                        try:
+                            self._raw_walks(depths)
+                            return {d: [sp.Rational(int(x.p), int(x.q)) for x in self._oriented_column(d, column)]
+                                    for d in depths}
+                        except Exception:
+                            return {d: None for d in depths}
+                    r = pl.identify(source, targets, settings, cached_forms=cached)
+                    if r.reason != pl.Reason.IDENTIFIED:
+                        continue
+                    q, ps = r.joint_form
+                    forms = JointForms(
+                        column=column, q_form=list(q), p_forms={n: list(p) for n, p in zip(names, ps)},
+                        dependencies=[{i: int(c) for i, c in enumerate(d) if c} for d in r.dependences],
+                        log10_residuals={n: -float(r.member_digits[n]) for n in names},
+                        found_depth=int(r.fit_depth), verify_depth=int(r.delta_depth), dps=0,
                     )
-                    if forms is not None:
-                        if shard_cache is not None:
-                            shard_cache.setdefault(key, []).append(forms)
-                        return forms
+                    self._utility_cache["joint_identification"] = r
+                    if shard_cache is not None:
+                        shard_cache.setdefault(key, []).append(forms)
+                    return forms
             except Exception as e:
                 Logger(
-                    f'joint form recognition failed: {e} {self._trajectory_repr()}',
+                    f'joint identification failed: {e} {self._trajectory_repr()}',
                     Logger.Levels.warning,
                 ).log()
             return None
@@ -2359,7 +2430,11 @@ class TrajectoryAttributesHandler:
         Errors use independent Arb values of the members and the error balls
         must exclude 0.  Numerical evidence, not proof.
         """
-        depth = int(depth or self._depth)
+        if depth is None:
+            forms = self.joint_forms()
+            # The pipeline reads δ at the held-out depth (1.25 × the fit depth), stored as ``verify_depth``.
+            depth = int(forms.verify_depth) if forms is not None and forms.verify_depth else int(self._depth)
+        depth = int(depth)
 
         def compute() -> float:
             from dreamer.utils.joint.approximation import score_vector

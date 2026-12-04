@@ -157,6 +157,8 @@ class SearcherModV1(SearcherModScheme):
             sys_config.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl"
         )
         seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
+        from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
+        start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
         # The main process is the single writer of the shard file.
         with BufferedJsonlWriter() as writer:
@@ -172,6 +174,8 @@ class SearcherModV1(SearcherModScheme):
                 pool=pool,
                 shard_idx=shard_idx,
             )
+        # shard consolidation pass, after the writer flushed (no-op unless rows recorded columns)
+        consolidate_shard(output_path, identified_consts)
 
         Logger(
             f"Finished deep search on shard {shard_id}",

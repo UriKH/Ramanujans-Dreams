@@ -32,6 +32,7 @@ from dreamer.utils.schemes.module import CatchErrorInModule
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
 from dreamer.search.searchers.micro_climb_finalize import finalize_best_trajectories
 from dreamer.search.searchers.shard_concurrency import plan_shards, run_shards
+from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils import monitoring
@@ -154,6 +155,7 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
     seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
     seed_rows = (None if seed_upto is None
                  else load_seed_trajectories(output_path, shard_id, seed_upto))
+    start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
     handler_cache = make_handler_cache()
 
@@ -217,6 +219,8 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
             shard_encoding_str=shard_encoding_str,
             output_path=output_path,
         )
+        # shard consolidation pass (no-op unless rows recorded columns)
+        consolidate_shard(output_path, identified_consts)
     finally:
         if eval_pool is not None:
             eval_pool.close()

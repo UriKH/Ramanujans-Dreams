@@ -66,10 +66,7 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    "search.IDENTIFY_DEPTH": (
-        "identification first runs at a cheaper depth and falls back to the full "
-        "walk depth; verified result-preserving (same p/q and δ), roadmap 2026-07-04"
-    ),
+    # (2026-11-21) ``search.IDENTIFY_DEPTH`` removed: identification depths are the pipeline's DEPTH_LADDER (Tier-1).
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -90,7 +87,11 @@ class AttributeMeta:
     version: int = 1
 
 
-_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,))
+# v2 on main (2026-11-21, PR #23): walk-type-1 reciprocals at the working precision, not the worker's global mp.dps.
+# v3 (R2 issue 5): pFq Poincaré eigenvalues from the exact polynomial (identification.eigen; certified roots, no
+# global precision at all); the old coboundary limit was wrong on directions with a zero component (case A: moduli
+# 0.355/0.045 instead of 8/27, 1/64).
+_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,), version=3)
 _RECURRENCE = AttributeMeta(config=(WALK_TYPE_KNOB,))
 
 #: Declared dependencies of every built-in attribute (checked against the code).
@@ -107,15 +108,27 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "search.CONSTANT_NO_DIGITS_HIGH_RES",
             "search.CONSTANT_NO_DIGITS_LOW_RES",
             "search.MAX_CONSTANT_RESOLUTION",
-            # Low-precision LIReC retry for slow-converging walks (added 2026-11-01).
-            "search.IDENTIFY_MIN_DIGITS",
-            "search.IDENTIFY_LIREC_DIGITS_FRACTION",
-            "search.IDENTIFY_VERIFY_DIGITS_FRACTION",
+            # LLL-only identification (added 2026-11-20, R2): engine and its knobs.
+            "identification.ENGINE",
+            "identification.LIREC_RETRY_FRACTION",
+            "identification.LIREC_RETRY_MIN_DIGITS",
+            "identification.REQUIRED_DIGITS",
+            "identification.DEPTH_LADDER",
+            "identification.DELTA_DEPTH_FACTOR",
+            "identification.WINDOW_MARGIN",
+            "identification.MAX_WINDOW_STEPS",
+            "identification.ALPHA",
+            "identification.MAX_LATTICES",
+            "identification.RANKING",
+            "identification.EIGEN",
+            # Held-out line rule margin (2026-11-26: one-sided N → 1.25N, enforced by default).
+            "identification.LINE_MARGIN",
+            "identification.DIGIT_MARGIN",
+            "identification.MODULAR_LCM_FACTORS",
+            # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
+            "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form
             # recognition, a Tier-1 value (added 2026-10-11).
-            "search.JOINT_RECOGNITION_DEPTH",
-            "search.JOINT_RECOGNITION_DPS",
-            "search.JOINT_VERIFY_DEPTH",
             "search.JOINT_PSLQ_MAX_COEFF",
             "search.JOINT_REUSE_SHARD_FORMS",
         ),
@@ -134,7 +147,16 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # unchanged, so they stay valid; stored Tier-1 values of a NEGATIVE
         # constant written before this change (δ ≈ −1) are outdated — recompute
         # them with REUSE_POLICY="recompute".
-        version=4,
+        # v5 (2026-11-20, R2): identification by the LLL pipeline (default engine): the strongest form, held to
+        # ≥ IDENTIFY_REQUIRED_DIGITS at the fit depth, δ at IDENTIFY_DELTA_DEPTH_FACTOR × that depth.  Stored δ /
+        # p / q change (LIReC often returned a weaker form) → rows of v4 are outdated and recomputed.
+        # v6 (2026-11-21, R2): LIReC is a candidate generator of the same pipeline (engines interchangeable); the
+        # old LIReC path (low-precision retry, form search) is removed — LIReC-engine rows change.
+        # v7 (2026-11-26, R2): LLL weights above every column-dependence level (forms between two levels were missed)
+        # and the held-out line rule enforced (one-sided N → 1.25N, 10 digits; forms tuned to N rejected); the
+        # "level" choice (fastest convergence level, smallest reduced denominator, one fixed representative) — the
+        # form no longer depends on the fit depth; stored forms / δ change on some trajectories.
+        version=7,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
     "traj_size": AttributeMeta(),
@@ -146,9 +168,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
     "recurrence_coeffs": AttributeMeta(config=(WALK_TYPE_KNOB,), deps=("order",)),
     "companion_coboundary_rank": _RECURRENCE,
     # ----- spectral (trajectory matrix only) -----
-    # v2: walk-type-1 reciprocals at the working precision (were at the worker's
-    # global mpmath precision, so stored values depended on worker history).
-    "eigenvalues": AttributeMeta(config=(WALK_TYPE_KNOB,), version=2),
+    "eigenvalues": _SPECTRAL,
     "eigenvalue_errors": AttributeMeta(deps=("eigenvalues",)),
     "spectral_gap": AttributeMeta(deps=("eigenvalues",)),
     # ----- built on the identified p/q and the walk -----
@@ -193,9 +213,9 @@ def _canonical(value) -> object:
 
 
 def _all_knobs() -> Tuple[str, ...]:
-    """Every search/system knob — the conservative dependency set of an undeclared attribute."""
+    """Every search/identification/system knob — the conservative dependency set of an undeclared attribute."""
     out = []
-    for section in ("search", "system"):
+    for section in ("search", "identification", "system"):
         sec = getattr(config, section)
         out.extend(f"{section}.{k}" for k in vars(sec) if k.isupper())
     return tuple(sorted(out))

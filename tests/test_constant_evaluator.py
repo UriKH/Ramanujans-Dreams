@@ -73,8 +73,10 @@ def test_identification_and_delta_never_use_evalf_for_the_constant(walk_type, no
     h = _log2_handler(walk_type)
     assert h.identified()
     assert -1 < float(h.delta()) < 1
+    # the form's digits as the identification pipeline scores them (exact integers, constant via high_precision;
+    # the old ``_form_correct_digits`` of the LIReC path is gone on feat/identify-lll)
+    from dreamer.utils.identification import scoring as sc
     values, _ = h._effective_walk_values(500)
-    syms = [1] + list(sp.symbols(f"c:{h.traj_size()}")[1:])
-    p, q = h.p_vector(), h.q_vector()
-    form = sum(a * c for a, c in zip(p, syms)) / sum(b * c for b, c in zip(q, syms))
-    assert h._form_correct_digits(form, values) > 50
+    ic = sc.IntegerColumn.from_rationals([sp.Rational(v) for v in values])
+    form = ([int(x) for x in h.p_vector()], [int(x) for x in h.q_vector()])
+    assert sc.form_score(ic, form, sc.scaled_constant(sp.log(2), 2000), 2000).digits > 50

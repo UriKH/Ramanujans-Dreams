@@ -1,0 +1,118 @@
+"""
+Identification of p/q forms by LLL (``dreamer/utils/identification/``): every knob of the pipeline in one place,
+so a user can tune identification for their CMF without touching the search configuration.
+"""
+from dataclasses import dataclass, field
+from typing import Optional, Tuple
+
+from .configurable import Configurable
+
+
+@dataclass
+class IdentificationConfig(Configurable):
+    ENGINE: str = field(
+        default="lll",
+        metadata={"description": "Identification engine for p/q forms. 'lll' (default): LLL-only pipeline "
+                  "(dreamer/utils/identification/pipeline.py) — convergence first, LLL ladder + window search, "
+                  "significance + rank safeguard + held-out checks, depth ladder, delta at the held-out depth. "
+                  "'lirec': LIReC's identify called main's way (at REQUIRED_DIGITS digits, then once at "
+                  "LIREC_RETRY_FRACTION x the walk's correct digits), delta at the fit depth (no held-out walk), "
+                  "one depth deeper without a form only when the top eigen level is below what the call can see; "
+                  "the same convergence, significance and required-digits checks."},
+    )
+    LIREC_RETRY_FRACTION: float = field(
+        default=0.5,
+        metadata={"description": "LIReC engine: when the call at REQUIRED_DIGITS finds nothing, one call at this "
+                  "fraction of the walk's correct digits (main's IDENTIFY_LIREC_DIGITS_FRACTION) — a slow walk's form "
+                  "seeds the next depth."},
+    )
+    LIREC_RETRY_MIN_DIGITS: int = field(
+        default=30,
+        metadata={"description": "LIReC engine: no retry for walks with fewer correct digits (main's "
+                  "IDENTIFY_MIN_DIGITS)."},
+    )
+    REQUIRED_DIGITS: int = field(
+        default=1000,
+        metadata={"description": "the identified form must hold at least this many digits at the fit "
+                  "depth; otherwise the walk goes deeper (DEPTH_LADDER). No p, q or delta is stored from a "
+                  "less accurate approximation (reason 'low precision identification')."},
+    )
+    DEPTH_LADDER: Tuple[int, ...] = field(
+        default=(1000, 2000, 4000),
+        metadata={"description": "fit depths tried in order until the form holds "
+                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk)."},
+    )
+    DELTA_DEPTH_FACTOR: float = field(
+        default=1.25,
+        metadata={"description": "delta is computed at this multiple of the fit depth, on a column "
+                  "the form was not fitted to (held-out check; deeper delta is less noisy)."},
+    )
+    WINDOW_MARGIN: int = field(
+        default=30,
+        metadata={"description": "column-dependence finder only: its window steps search at weight = the strongest "
+                  "dependence's digits + this margin. The form search's LLL weights are derived from the column and "
+                  "the forms found (pipeline.schedule / step_margin, R43)."},
+    )
+    MAX_WINDOW_STEPS: int = field(
+        default=10,
+        metadata={"description": "column-dependence finder only: most window steps (one LLL reduction each)."},
+    )
+    ALPHA: float = field(
+        default=1e-6,
+        metadata={"description": "accepted probability of one false identification among "
+                  "MAX_LATTICES lattices (significance rule K·cap·M·10^-E < alpha)."},
+    )
+    MAX_LATTICES: int = field(
+        default=10 ** 8,
+        metadata={"description": "M, a fixed conservative bound on the LLL lattices of a run "
+                  "(≈ 10^7 trajectories × ≤ 10 lattices each). Each factor 10 adds one digit to the bar."},
+    )
+    EIGEN: str = field(
+        default="auto",
+        metadata={"description": "Exact Poincaré eigenvalue data (identification.eigen): 'auto' (default) — only for "
+                  "CMFs with a specialised fast function (pFq); 'off' — never; 'force' — for any CMF (generic exact "
+                  "path, may be slow for large matrices). Used for an exact eigenvalue-tie stop (no tolerance), LLL "
+                  "rungs at each digit level (one per level, R43), and an early stop of the window search at "
+                  "the top level."},
+    )
+    RANKING: str = field(
+        default="level",
+        metadata={"description": "How accepted candidate forms are compared (shard cache and LLL candidates alike): "
+                  "'level' (default) — a form independent of the fit depth: the fastest convergence level (digits "
+                  "gained per step N -> delta depth), then the smallest reduced denominator (best delta, when smaller "
+                  "by > 10 digits), then the smallest coefficients, as one fixed representative along the column "
+                  "dependences (scalar targets; a joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
+                  "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
+                  "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
+                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS at the fit "
+                  "depth, otherwise the next depth of DEPTH_LADDER is tried."},
+    )
+
+    LINE_MARGIN: Optional[float] = field(
+        default=10.0,
+        metadata={"description": "Held-out line rule (user 2026-11-26): a form must hold at least "
+                  "DELTA_DEPTH_FACTOR * D(N) - (LINE_MARGIN + (DELTA_DEPTH_FACTOR - 1) * log10 H) digits at the delta "
+                  "depth, D(N) = its digits at the fit depth (line through the origin), H = its largest coefficient "
+                  "(a genuine form's constant digit offset grows with its coefficient size; 2026-11-28). One-sided: faster-than-linear growth (e.g. 1F1) passes; a fixed "
+                  "margin in digits, since a genuine form misses at most ~4 digits at any depth while a form tuned "
+                  "to N misses its tuning. The deficit is stored per row (identify_line_deficit). Default 10 (necessary in production: a "
+                  "form with coefficients 10^471 tuned to N was chosen without it). None: report only."},
+    )
+
+    DIGIT_MARGIN: float = field(
+        default=10.0,
+        metadata={"description": "Noise margin in digits when the 'level' ranking compares forms: convergence levels "
+                  "within it at the delta depth are one level, reduced denominators within it are equal, a "
+                  "representative must keep the form's digits within it. The same 10 digits as LINE_MARGIN."},
+    )
+
+    MODULAR_LCM_FACTORS: Tuple[int, ...] = field(
+        default=(),
+        metadata={"description": "Congruence-constrained LLL calls of the 'level' ranking (LLL engine, scalar "
+                  "targets): one call per k with p.a = q.a = 0 mod lcm(1..k*N) at the top level's weight. Finds "
+                  "same-level forms whose P, Q share that factor (much better delta; 2026-11-28). () = off "
+                  "(default): a heuristic tested on two shards only; the general common-factor structure per CMF is "
+                  "open research (R37). Try (1, 2) to enable."},
+    )
+
+identification_config: IdentificationConfig = IdentificationConfig()

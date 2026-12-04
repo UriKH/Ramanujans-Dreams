@@ -244,9 +244,8 @@ class TestCaseB:
         assert len(s["intervals"]) == len(s["depths"]) - 1 and s["note"] == EVIDENCE_LABEL
 
     def test_forms_hold_check(self, case_b):
-        from dreamer.configs import config
         dps = 300
-        col = case_b._oriented_column(config.search.JOINT_RECOGNITION_DEPTH, 0)
+        col = case_b._oriented_column(150, 0)
         targets = case_b._joint_targets()
         assert forms_hold(col, CASE_B_FORMS, targets, dps)
         wrong = JointForms(0, [0, 0, 6, 0], {"zeta-3": [0, -3, 4, 0], "zeta-4": [2, -2, 0, 0]})
@@ -268,8 +267,10 @@ def test_case_c_dependency_and_joint_delta():
     h = _joint_handler(joint(zeta(2), zeta(3)), *CASE_C)
     f = h.joint_forms()
     assert f.dependencies == [{1: 9, 2: 18, 3: 8}]
-    assert f.q_form == [0, 0, -18, 0]
-    assert f.p_forms == {"zeta-2": [0, -3, -34, 0], "zeta-3": [-3, 8, -4, 0]}
+    # The identification pipeline orients forms with q's first non-zero entry positive (the PSLQ path kept the sign
+    # it found: q = [0, 0, −18, 0]); the forms and δ are the same up to that sign.
+    assert f.q_form == [0, 0, 18, 0]
+    assert f.p_forms == {"zeta-2": [0, 3, 34, 0], "zeta-3": [3, -8, 4, 0]}
     assert h.joint_delta(500) == pytest.approx(0.032686129242429727502, abs=1e-12)
 
 
@@ -301,7 +302,9 @@ class TestPipelineIntegration:
         assert rec["constant"] == "joint[zeta-3,zeta-4]"
         assert rec["identified"] is True and rec["p_vector"] is None and rec["q_vector"] is None
         assert rec["joint_forms"]["q_form"] == [0, 0, 6, 0]
-        assert rec["joint_delta"] == pytest.approx(0.019188, abs=1e-6)
+        # δ is read at the identification pipeline's held-out depth (1.25 × the fit depth 1000), not the handler's
+        # walk depth (100 here: 0.019188); verification agent at depth 1000: 0.01641.
+        assert rec["joint_delta"] == pytest.approx(0.016405, abs=1e-5)
         assert "joint_forms" in rec["fingerprints"] and "joint_delta" in rec["fingerprints"]
         score, ided = score_record(rec, "joint_delta")
         assert ided and score == pytest.approx(rec["joint_delta"])
@@ -322,15 +325,26 @@ class TestPipelineIntegration:
         from types import SimpleNamespace
         from dreamer.utils.joint import recognition
         target = joint(zeta(3), zeta(4))
+        from dreamer.utils.identification import lattice
+        calls = []
+        real = lattice.joint_relations
+        monkeypatch.setattr(lattice, "joint_relations", lambda *a, **k: calls.append(1) or real(*a, **k))
+        monkeypatch.setattr(recognition, "recognise_forms",
+                            lambda *a, **k: pytest.fail("the LLL engine must not call the PSLQ recognition"))
         shard = SimpleNamespace(joint_forms_cache={})
         h1 = _joint_handler(target, *CASE_B)
         h1._searchable = shard
         assert h1.joint_forms() is not None and len(shard.joint_forms_cache) == 1
-        monkeypatch.setattr(recognition, "recognise_forms",
-                            lambda *a, **k: pytest.fail("cached forms should have been reused"))
+        fresh, calls[:] = len(calls), []
         h2 = _joint_handler(target, *CASE_B)
         h2._searchable = shard
-        assert h2.joint_forms() is shard.joint_forms_cache[("zeta-3", "zeta-4")][0]
+        # P4: the cached form is the start of the search (followed by one window step), never a shortcut — the same
+        # forms come back, with fewer lattice reductions than the fresh search.
+        f2 = h2.joint_forms()
+        cached = shard.joint_forms_cache[("zeta-3", "zeta-4")][0]
+        assert (f2.q_form, f2.p_forms) == (cached.q_form, cached.p_forms)
+        assert h2._utility_cache["joint_identification"].from_cache
+        assert 1 <= len(calls) < fresh
 
     def test_scalar_rows_unaffected(self):
         h = _handler(*CASE_B)

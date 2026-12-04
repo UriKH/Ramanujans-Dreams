@@ -28,7 +28,6 @@ from dreamer import log
 from dreamer.configs import config
 from dreamer.configs.system import sys_config
 from dreamer.utils.multi_processing import load_seen_trajectories
-from dreamer.utils.storage import trajectory_attributes as ta
 from dreamer.utils.storage.attribute_fingerprints import attribute_fingerprint
 from dreamer.utils.storage.trajectory_attributes import (
     TrajectoryAttributesHandler,
@@ -112,9 +111,14 @@ def _seeded_handler(shard, row):
 
 
 def _no_lirec(monkeypatch):
+    """Seeded rows must never re-identify: block the identification pipeline (any engine) and LIReC itself."""
+    from LIReC.db.access import db
+    from dreamer.utils.identification import pipeline as pl
+
     def boom(*a, **k):
-        raise AssertionError("LIReC called on the seeded path")
-    monkeypatch.setattr(ta.db, "identify", boom)
+        raise AssertionError("identification called on the seeded path")
+    monkeypatch.setattr(pl, "identify", boom)
+    monkeypatch.setattr(db, "identify", boom)
 
 
 def _close(a, b):

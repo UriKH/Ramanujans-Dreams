@@ -154,7 +154,8 @@ def _delta_with(monkeypatch, shard, evaluator, high_res_digits, constant=None):
     monkeypatch.setattr(config.search, "CONSTANT_NO_DIGITS_HIGH_RES", high_res_digits)
     h = _handler(shard)
     h._constant = constant if constant is not None else R.log(2).value_sympy
-    return h.delta(), h._constant_resolution
+    # δ at an explicit depth: RD's δ machinery (precision escalation of the constant) for the identified form.
+    return h.delta_sequence([h.walk_depth()])[0], h._constant_resolution
 
 
 _evalf = lambda expr, digits: sp.sympify(expr).evalf(int(digits))
@@ -238,14 +239,14 @@ class TestErrorResolution:
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("high_res_digits", [10_000, 20])
 def test_delta_equals_true_delta(monkeypatch, log2_shard, high_res_digits):
-    """δ from the handler equals δ computed from the true error (constant to
+    """δ at an explicit depth (RD's δ machinery) equals δ computed from the true error (constant to
     far more digits than the estimate agrees with)."""
     from dreamer.configs import config
 
     monkeypatch.setattr(config.search, "CONSTANT_NO_DIGITS_HIGH_RES", high_res_digits)
     h = _handler(log2_shard)
     h._constant = R.log(2).value_sympy
-    delta = h.delta()
+    delta = h.delta_sequence([h.walk_depth()])[0]
     (p, q), _ = h._pq_vector()
     col = sp.Matrix(h._effective_walk_values(h.walk_depth())[0])
     estimate = sp.Abs(sp.Rational(sp.Matrix(p).T.dot(col), sp.Matrix(q).T.dot(col)))
@@ -363,11 +364,13 @@ class TestNodeCoverage:
 # The legacy δ path (Searchable.calc_delta) uses the same rule
 # ---------------------------------------------------------------------------
 
+@pytest.mark.skip(reason="R41: the deprecated Searchable LIReC call is commented out")
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
 def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
-    """``Searchable.calc_delta`` (DataManager path) and the handler compute the
-    same δ for the same trajectory, walk type and depth."""
+    """``Searchable.calc_delta`` (deprecated DataManager path) and the handler compute the
+    same δ for the same form, trajectory, walk type and depth (the legacy path finds its
+    form with LIReC; the handler is given that form)."""
     import numpy as np
     from ramanujantools import Position
     from dreamer.configs import config
@@ -385,9 +388,12 @@ def test_legacy_calc_delta_matches_handler(monkeypatch, log2_shard):
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=depth, walk_type=2,
                                     searchable=log2_shard)
     assert legacy is not None and pq is not None
-    assert legacy == pytest.approx(h.delta(), rel=1e-9)
+    form = (list(pq.row(0)), list(pq.row(1)))                                # legacy returns Matrix([p, q])
+    h._utility_cache["pq_vector"] = (form, None)                             # the legacy path's form
+    assert legacy == pytest.approx(h.delta_sequence([depth])[0], rel=1e-9)
 
 
+@pytest.mark.skip(reason="R41: the deprecated Searchable LIReC call is commented out")
 @pytest.mark.timeout(300)
 @pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
 def test_legacy_calc_delta_negated_constant(monkeypatch, log2_shard):
@@ -441,6 +447,21 @@ def test_legacy_calc_delta_gives_up_beyond_max(monkeypatch, log2_shard):
     traj_len = float(np.sqrt(sum(float(v) ** 2 for v in traj.values())))
     m = log2_shard.cmf.trajectory_matrix(traj, start)
     assert log2_shard.calc_delta(m, traj, start, R.log(2).value_sympy, traj_len) == (None, None, None)
+
+
+@pytest.mark.timeout(300)
+def test_lll_delta_equals_true_delta(log2_shard):
+    """LLL engine: δ (read at the held-out depth) equals δ from the true error at that depth."""
+    h = _handler(log2_shard)
+    h._constant = R.log(2).value_sympy
+    delta = h.delta()
+    assert math.isfinite(delta)
+    (p, q), _ = h._pq_vector()
+    col = sp.Matrix(h._effective_walk_values(h.delta_depth())[0])
+    estimate = sp.Abs(sp.Rational(sp.Matrix(p).T.dot(col), sp.Matrix(q).T.dot(col)))
+    digits = _true_error_digits(estimate, R.log(2).value_sympy, 20_000)
+    true_delta = -1 + digits / float(sp.log(estimate.q, 10).evalf(30))
+    assert delta == pytest.approx(true_delta, rel=1e-9)
 
 
 # ---------------------------------------------------------------------------

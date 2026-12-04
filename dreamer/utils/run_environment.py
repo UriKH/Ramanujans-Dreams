@@ -11,7 +11,9 @@ from __future__ import annotations
 import os
 import platform
 import subprocess
+import json
 import sys
+from functools import lru_cache
 from typing import Any, Dict, Optional
 
 #: Packages whose version matters for reproducing a result.
@@ -43,6 +45,42 @@ def code_version(repo: Optional[str] = None) -> Dict[str, Any]:
     status = _git(["status", "--porcelain", "--untracked-files=no"], repo)
     info["dirty"] = bool(status)
     return info
+
+
+#: Environment variable through which a process hands its result code version to the processes it starts.
+RESULT_CODE_VERSION_ENV = "DREAMER_RESULT_CODE_VERSION"
+
+
+@lru_cache(maxsize=1)
+def _result_code_version() -> tuple:
+    raw = os.environ.get(RESULT_CODE_VERSION_ENV)
+    if raw:
+        try:
+            return tuple(sorted(json.loads(raw).items()))
+        except ValueError:
+            pass
+    info = dict(code_version())
+    info = {k: info.get(k) for k in ("commit", "dirty") if k in info}
+    rt = package_versions().get("ramanujantools")
+    if rt is not None:
+        info["ramanujantools"] = rt
+    return tuple(sorted(info.items()))
+
+
+def result_code_version() -> dict:
+    """Code version stored with every result row: RD git commit + dirty flag, ramanujantools version.
+
+    Read once per process (git is not called per row). A process started by one that called
+    :func:`publish_result_code_version` takes its parent's value, so all rows of a run agree even when a
+    worker imports another copy of the package. Fields that cannot be read are left out.
+    :return: ``{"commit", "dirty", "ramanujantools"}`` (subset).
+    """
+    return dict(_result_code_version())
+
+
+def publish_result_code_version() -> None:
+    """Hand this process's :func:`result_code_version` to the processes it starts (environment variable)."""
+    os.environ[RESULT_CODE_VERSION_ENV] = json.dumps(result_code_version(), sort_keys=True)
 
 
 def package_versions() -> Dict[str, str]:

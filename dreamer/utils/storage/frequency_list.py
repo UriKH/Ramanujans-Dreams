@@ -115,3 +115,12 @@ class FrequencyList:
                     curr_idx -= 1
                 return item[0]
         return None
+
+    def values(self) -> list:
+        """
+        Every cached value (most frequently matched first), after pulling in other processes' discoveries.
+        The LLL shard-cache policy (P4) scores all cached forms, not only the first match.
+        :return: List of values.
+        """
+        self._sync_from_shared()
+        return [item[0] for item in self.items]

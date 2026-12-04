@@ -22,7 +22,8 @@ the target constant. Analysis is the cheap triage pass:
    of CMF dimension).
 2. **Compute Tier-1 attributes** for each sampled trajectory — the cheap,
    always-available values: the irrationality measure **δ**, whether the
-   trajectory **identified** the constant (via LIReC), the limit, and the p/q
+   trajectory **identified** the constant (identification pipeline: LLL by default, see
+   `config.identification`), the limit, and the p/q
    convergent vectors. These are computed for *every* constant bound to the shard
    in a single shared walk.
 3. **Filter**: a shard is discarded if the fraction of its sampled trajectories

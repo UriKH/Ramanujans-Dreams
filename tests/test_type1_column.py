@@ -35,7 +35,7 @@ CASES = {
             {"x0": 1, "x1": 1, "x2": 1, "x3": 2, "y0": 3, "y1": 3, "y2": 4}),
 }
 #: Cases where LIReC identifies log 2 with walk type 1 (only those build ``Limit`` objects).
-IDENTIFIED_TYPE1 = {"2f1", "3f2b", "4f3"}
+IDENTIFIED_TYPE1 = {"2f1", "3f2", "3f2b", "4f3"}   # 3f2: identified by LLL (R2)
 
 
 def _traj_matrix(case):

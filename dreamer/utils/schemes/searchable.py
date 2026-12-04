@@ -184,12 +184,17 @@ class Searchable(ABC):
                 ).log()
                 return None, None, None
 
-            try:
-                with Logger.simple_timer('LIReC identify'):
-                    res = db.identify([low_res_constant] + walk_col[1:])
-            except Exception as e:
-                Logger(f'LIReC failed with: "{e}"', Logger.Levels.exception).log()
-                return None, None, None
+            # R41 (user 2026-11-30): the deprecated LIReC call is commented out — unused, and it left mpmath's global
+            # precision at LIReC's input precision (R39).  Identification is TrajectoryAttributesHandler's pipeline.
+            # try:
+            #     with Logger.simple_timer('LIReC identify'):
+            #         res = db.identify([low_res_constant] + walk_col[1:])
+            # except Exception as e:
+            #     Logger(f'LIReC failed with: "{e}"', Logger.Levels.exception).log()
+            #     return None, None, None
+            Logger('Searchable.calc_delta: the deprecated LIReC identification is disabled (R41); no form.',
+                   Logger.Levels.warning).log()
+            res = None
 
             # if LIReC failed to identify the constant
             if not res:

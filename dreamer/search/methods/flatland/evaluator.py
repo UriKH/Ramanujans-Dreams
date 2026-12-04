@@ -294,7 +294,8 @@ def evaluate_in_flatland(
         if stats is not None:
             stats.walked(trajectory_id, cached_walk=cached_handler is not None, ok=False)
         return float("-inf"), False
-    dto = dtos[0]
+    from dreamer.utils.storage.trajectory_attributes import preferred_row
+    dto = preferred_row(dtos)
     if stats is not None:
         stats.walked(trajectory_id, cached_walk=cached_handler is not None, ok=True)
 

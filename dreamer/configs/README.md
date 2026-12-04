@@ -49,6 +49,7 @@ summary of the knobs you are most likely to touch, not an exhaustive dump.
 | `config.extraction` | `extraction.py` | shard-extraction strategy + trajectory sampling |
 | `config.analysis` | `analysis.py` | shard filtering / prioritisation |
 | `config.search` | `search.py` | deep search + Tier-2 attributes (largest category) |
+| `config.identification` | `identification.py` | identification of p/q forms by LLL (the pipeline's every knob) |
 | `config.post_process` | `post_process.py` | Tier-3 attributes |
 | `config.graph` | `graph.py` | post-process graphing |
 | `config.logging` | `logging.py` | logging / profiling / watchdogs |
@@ -82,7 +83,7 @@ Mostly **where things go** and **how many cores to use**.
 | `STAGE_POOL_WORKERS` | Cap for the per-stage trajectory pools (analysis, hedgehog search, Tier-3). `None`/`0` ⇒ full core budget; `1` ⇒ serial in-process. |
 | `STAGE_POOL_CHUNKSIZE` | Trajectories handed to a stage-pool worker at a time (default `1` = full dynamic load balancing). |
 | `CONSTANTS` | Default constants to search when `run()` is given none. |
-| `OPTIMIZATION_OBJECTIVE` | The numeric trajectory attribute the **whole pipeline** optimises for — both the analysis-stage shard ranking and the search-stage optimisers. `'delta'` (default) reproduces the historical behaviour exactly. Must be a registered objective (see below); each objective knows whether its optimum is the highest or lowest value, so "smaller is better" metrics work without inverting the search. Identification (LIReC) is always required regardless of the objective. |
+| `OPTIMIZATION_OBJECTIVE` | The numeric trajectory attribute the **whole pipeline** optimises for — both the analysis-stage shard ranking and the search-stage optimisers. `'delta'` (default) reproduces the historical behaviour exactly. Must be a registered objective (see below); each objective knows whether its optimum is the highest or lowest value, so "smaller is better" metrics work without inverting the search. Identification (see `identification`) is always required regardless of the objective. |
 
 **Optimisation objectives.** `OPTIMIZATION_OBJECTIVE` must name an entry in
 `dreamer.utils.storage.optimization_objectives.OBJECTIVES` — the registry that
@@ -93,7 +94,7 @@ and stores that direction. Shipped objectives: `delta` (max) and
 common-denominator δ of a joint target such as `joint(zeta(3), zeta(4))` from
 `dreamer.utils.constants.ready_made_consts`; numerical evidence of Q-linear
 independence, not proof — for joint targets "identified" means the joint forms
-were recognised, LIReC is not used). Since a stored result is one flat
+were found by the identification pipeline, every member passing every check). Since a stored result is one flat
 row per `(trajectory, constant)`, the objective is simply a **column** on that row
 (`delta` is the core field; `convergence_rate` etc. are their own key). Ranking
 reads it via `optimization_objectives.score_record`; the objective is **not** part
@@ -129,7 +130,7 @@ with its direction.
 | `IDENTIFY_THRESHOLD` | Minimum identified-fraction to keep a shard (`-1` disables filtering). Independent of the objective — identification is always a prerequisite; the shard is then *ranked* by `system.OPTIMIZATION_OBJECTIVE`. |
 | `SAMPLING_METHOD` | `'pt'` / `'discrete'` / `'raycast'` — sampler for analysis (independent of the search sampler). |
 | `STORE_TRAJECTORIES_SEPARATELY` | Write analysis records to their own store instead of the shared one. |
-| `USE_LIReC` | Use LIReC for identification. |
+| `USE_LIReC` | Legacy δ path only (`SerialSearcher` / `Searchable.compute_trajectory_data`, deprecated). The identification engine of the current pipeline is `identification.ENGINE`. |
 
 ## `search`
 
@@ -144,12 +145,13 @@ The largest category. Shared knobs plus one block per optimiser
 | `DEPTH_FROM_TRAJECTORY_LEN` | Walk depth as a function of trajectory length + dimension (default: between 1000 and 1500; shorter trajectories walk deeper). |
 | `CONSTANT_NO_DIGITS_HIGH_RES` / `MAX_CONSTANT_RESOLUTION` | Precision of the constant for δ: starts at `HIGH_RES` digits (10 000) and doubles until the estimate's error is clearly larger than the constant's rounding, up to `MAX_CONSTANT_RESOLUTION` (1 000 000). Long trajectories need ~10⁵ digits; constants are evaluated with FLINT's arb, so this is cheap (ζ(3) at 10⁶ digits ≈ 0.4 s, 20 MB). |
 | `MAX_CONSTANT_CACHE_MB` | Memory (MB, default 50) a constant may leave in mpmath's caches. Only constants arb cannot evaluate use mpmath, which keeps ≈ 0.42 MB·(digits/1000)² per precision and never frees it. Above `1000·√(MB/0.42)` digits (50 MB → ~10 900; 20 MB → ~6 900; 0 = always) RD logs a warning and frees those caches after the evaluation. Limits what stays after the call, not the peak during it; values are unchanged. |
-| `JOINT_RECOGNITION_DEPTH` / `JOINT_RECOGNITION_DPS` / `JOINT_VERIFY_DEPTH` / `JOINT_PSLQ_MAX_COEFF` | Joint targets (`joint(zeta(3), zeta(4))`): depth and precision of the homogeneous-PSLQ recognition of the common-denominator forms, the deeper walk every relation is re-verified on (at twice the precision), and the PSLQ coefficient bound. Part of the Tier-1 fingerprint. |
+| `JOINT_PSLQ_MAX_COEFF` | Joint targets (`joint(zeta(3), zeta(4))`) with `identification.ENGINE = 'lirec'`: coefficient bound of the homogeneous-PSLQ recognition, the LIReC engine's joint candidate generator. Joint targets go through the same identification pipeline as scalar ones (depths, checks, δ at the held-out depth: see `identification`); every member must pass every check. Part of the Tier-1 fingerprint. |
 | `JOINT_SERIES_FRACTIONS` | Fractions of the walk depth at which `joint_series` stores the joint δ, interval scores and LS slope. |
-| `JOINT_REUSE_SHARD_FORMS` | Reuse joint forms found on another trajectory of the same shard after a per-trajectory check (default `True`). |
+| `JOINT_REUSE_SHARD_FORMS` | Start the joint search from forms found on another trajectory of the same shard (default `True`; a start, followed by a window step — never a shortcut). |
 | `SEARCH_MAX_TRAJ_LEN` / `SEARCH_TRAJ_NORM` | Cap on trajectory length (bounds symbolic cost) and the norm it's measured in. |
 | `SAMPLING_METHOD` | Sampler for the default hedgehog searcher. |
 | `TIER2_ATTRIBUTES` | Background-worker attributes computed during search (empty ⇒ no subprocesses). |
+| `CONSOLIDATE_SHARD_FORMS` | Shard consolidation pass (default on): after a shard's search every identified trajectory is offered the shard's distinct forms; a form enters only if it passes every identification check on that trajectory's own columns, then the same choice decides — the result does not depend on the identification order. Columns go to a temporary file per row (`<shard>.jsonl.consolidate/`, removed after the pass); changed rows get a patch line. |
 | `ENABLE_MICRO_HILL_CLIMB` | The shared resolution-doubling finalization endgame after every method. |
 | `GA_*` | Genetic-algorithm knobs. |
 | `SA_*` | Small-Angle search knobs. |
@@ -157,6 +159,30 @@ The largest category. Shared knobs plus one block per optimiser
 | `ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE` | Shards searched at once by simulated annealing (0 = auto: min(#shards, cores × `ANNEAL_OVERSUBSCRIBE` // workers per shard, shard processes that fit in memory); 1 = one after another) and workers per shard process (0 = max(D + 1, cores // #shards): one shard gains little from many workers, so many shards get small pools and more run at once). `ANNEAL_OVERSUBSCRIBE` > 1 runs more workers than cores so the cores one shard leaves idle are used (default 1.25: fastest measured, together with `ANNEAL_LOOKAHEAD` on; ~20 % more memory). Each shard process gets its share of `TOTAL_CORES` and of the memory budget (`MEMORY_LIMIT_MB`). Results per shard are unchanged (up to the known order effect of the shard's (p, q) form cache). |
 | `GRAD_*` | Gradient-Ascent knobs. |
 | `SPSA_*` | Hybrid SPSA + Adam knobs. |
+
+## `identification`
+
+Identification of the integer form (p, q) with p·v / q·v → L, and its δ, by LLL
+(`dreamer/utils/identification/`). Flow: refuse rational targets → walk once to the fit depth with the
+convergence depths (0.9N, 0.95N, N−1, N) → stop if the column does not converge or is frozen → column dependences →
+shard cache forms (each followed by window steps) or an LLL ladder, then window steps → accept a candidate only if
+it is not a rational-limit form and is significant against chance → rank → the chosen form must hold
+`REQUIRED_DIGITS` at the fit depth (else the next depth) → held-out check and δ at `DELTA_DEPTH_FACTOR` × the fit
+depth. Rows store the reason (`identify_reason`), `delta_depth`, `identify_digits`, `identify_excess` and the code
+version.
+
+| Field | Meaning |
+|-------|---------|
+| `ENGINE` | `'lll'` (default) or `'lirec'` (the previous LIReC path, kept for comparison). |
+| `REQUIRED_DIGITS` | The identified form must hold at least this many digits (default 1000); no p, q or δ is stored from a less accurate approximation — reason `low precision identification`. |
+| `DEPTH_LADDER` | Fit depths tried in order (default 1000, 2000, 4000); a deeper rung continues the same walk. |
+| `DELTA_DEPTH_FACTOR` | δ is computed at this multiple of the fit depth (default 1.25), on a column the form was not fitted to. |
+| `LADDER_WEIGHTS` / `WINDOW_MARGIN` / `MAX_WINDOW_STEPS` | LLL search: weights (decimal exponents), also shifted above every digit level the column dependences hold (the dependence search steps up like the form search), at every weight (no early stop; the top eigen level stops it), then window steps from the best-ranked form at weight = its digits + margin. Speed only — acceptance is the significance rule. |
+| `ALPHA` / `MAX_LATTICES` | Significance: accept iff K·cap·M·10^−E < α, E = digits beyond a chance relation of the same coefficient size; M a fixed bound on a run's LLL lattices (default 10^8; each ×10 adds one digit to the bar). |
+| `RANKING` | How candidates are compared: `'level'` (default; a form independent of the fit depth — fastest convergence level, then smallest reduced denominator, then smallest coefficients, one fixed representative along the column dependences; joint targets use `'excess'`), `'excess'` (a form tuned to the fit depth along a column dependence does not win), `'digits'`, `'held_out_digits'`, `'delta'`. |
+| `LINE_MARGIN` | Held-out line rule (default 10; `None` = report only — necessary in production: without it a form with coefficients 10^471 tuned to N was chosen). The tolerance is `LINE_MARGIN + (DELTA_DEPTH_FACTOR − 1)·log10 H`, H the form's largest coefficient (a genuine form's constant digit offset grows with its coefficient size; 6F5(1) ζ(5): H 10^65.5, deficit 14): a form must hold at least `DELTA_DEPTH_FACTOR`·D(N) − margin digits at the δ depth (line through the origin and its digits at the fit depth N). One-sided — faster-than-linear growth (1F1) passes — and fixed in digits: a genuine form misses ≤ 4 digits at any depth, a form tuned to N misses its tuning. The deficit is stored per row (`identify_line_deficit`). |
+| `DIGIT_MARGIN` | Noise margin (default 10 digits) of the `level` ranking: convergence levels within it at the δ depth are one level, reduced denominators within it are equal, a representative must keep the form's digits within it. |
+| `MODULAR_LCM_FACTORS` | Congruence-constrained LLL calls of the `level` ranking (default `()` = off — a heuristic tested on two shards only; e.g. `(1, 2)` to enable): one call per k with p·a ≡ q·a ≡ 0 (mod lcm(1, …, k·N)) at the top level's weight — finds same-level forms whose P, Q share that factor (much better δ, e.g. 4F3(½) shard 4140: −0.07 → +0.15). |
 
 ## `post_process`
 
