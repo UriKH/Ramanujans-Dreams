@@ -1052,3 +1052,29 @@ class TestCertifiedCacheStart:
         calls = self._ladder_calls(monkeypatch)
         pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=close)
         assert calls
+
+
+class TestReportedScoresDoNotDependOnThePath:
+    """R2 (jj) (user 2026-12-04: "Ok I think we should go with (1)"): the stored numbers of an identification (digits at
+    N and at the held-out depth, line deficit, excess, δ) must not depend on which path scored the chosen form first
+    (cache acceptance vs an LLL call start the precision escalation at different P, and the digits move at ≈ 10⁻¹²) —
+    sequential and concurrent shard searches wrote different rows (`test_sa_module_rows_identical_sequential_and_
+    concurrent`).  They are rescored for the chosen form at a precision set by the form alone."""
+
+    def test_cache_start_and_cold_search_store_identical_numbers(self, src_a):
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.identification import eigen
+        P = eigen.poincare_polynomial(rt_pFq(3, 2, sp.Rational(1, 2)), START_A, DIR_A, 1)
+        info = pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
+        warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=info)
+        assert _canon(warm.form) == _canon(cold.form)
+        for name in ("digits_fit", "digits_delta", "line_deficit", "excess", "delta"):
+            assert getattr(warm, name) == getattr(cold, name), name
+
+    def test_score_hint_does_not_change_the_reported_digits(self, src_a):
+        c = src_a([1000])[1000]
+        ic = pl.IntegerColumn.from_rationals(c)
+        a = pl.reported_score(ic, STRONG_A, sp.log(2))
+        b = pl.reported_score(ic, STRONG_A, sp.log(2))
+        assert a.digits == b.digits and a.digits > 1000
