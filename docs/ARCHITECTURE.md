@@ -180,7 +180,11 @@ investigation notes named in `dreamer/utils/identification/pipeline.py`.
 | `DIGIT_MARGIN` 10 | must exceed a genuine form's digit noise (≤ 3.8) | measured: identical identifications for 2.5–40, forms change only below 5 |
 | Canonical member modulo exact dependences | exactly equivalent forms have the same ratio at every depth; exact CVP + lexicographic ties | proved |
 | `LIMIT_DIFF_ERROR_BOUND` 1e−10 | RD's convergence guardrail | measured: never binds (smallest agreement 43.5 digits) |
+| Skip the ladder and rungs for a cached form certified at the top exact eigen level (pFq) | Poincaré–Perron: no form converges faster than the top level | proved that nothing faster is skipped; the level assignment at finite depth and the member of the top level reported are measured (same results and same forms per shard on 1373 trajectories) |
+| Stored digits, line deficit, excess, δ rescored at a precision set by the form | the scoring precision moves the digits at ≈ 10⁻¹²; a form-determined precision makes them path-independent | exact except when the digits lie within that noise of a multiple of 100 |
 | REQUIRED_DIGITS 1000, depth ladder, δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
+
+How to add a CMF kind, fast eigen data or another candidate generator: `dreamer/utils/identification/README.md`.
 
 ---
 
