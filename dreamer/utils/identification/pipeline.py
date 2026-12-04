@@ -633,6 +633,43 @@ def step_margin(ic: IntegerColumn, joint: JointForm, settings: IdentifySettings)
     return h + max(hr, 0.0) + settings.digit_margin
 
 
+def reported_score(column: IntegerColumn, form: Form, constant: sp.Expr, digits_hint: Optional[float] = None,
+                   with_delta: bool = False) -> Optional[FormScore]:
+    """
+    A form's score for the STORED result, at a precision set by the form alone (R2 (jj); user 2026-12-04: "Ok I think
+    we should go with (1)").  :func:`score` starts its precision escalation from the caller's hint (cache acceptance,
+    an LLL call, the held-out check use different ones) and the digits move at ≈ 10⁻¹² with the precision — a sequential
+    and a concurrent shard search stored different rows.  Here the escalation starts at
+    P = 2·(⌊D/100⌋·100 + 100) + 100 from the form's digits D: identical for every path unless D lies within the
+    ≈ 10⁻¹² noise of a multiple of 100.
+    :param column: The column.
+    :param form: (p, q).
+    :param constant: Target L.
+    :param digits_hint: The form's digits on this column, if known (any path's value; only its hundreds are used).
+    :param with_delta: Also compute δ.
+    :return: The score, or None when q·v = 0.
+    """
+    if digits_hint is None:
+        s0 = score(column, form, constant, 100)
+        if s0 is None:
+            return None
+        digits_hint = s0.digits
+    P = 2 * (math.floor(max(digits_hint, 0.0) / 100) * 100 + 100) + 100
+    return score(column, form, constant, P, with_delta=with_delta)
+
+
+def _reported_fields(best: _Candidate, ic_fit: IntegerColumn, ic_held: IntegerColumn, held_digits: float,
+                     members: Sequence[_Member], settings: IdentifySettings) -> Dict[str, object]:
+    """The stored numbers of a scalar identification, rescored by :func:`reported_score` (path-independent)."""
+    mem, form = members[0], best.forms[0]
+    s_fit = reported_score(ic_fit, form, mem.expr, best.digits)
+    s_held = reported_score(ic_held, form, mem.expr, held_digits, with_delta=True)
+    return dict(digits_fit=s_fit.digits, digits_delta=s_held.digits, delta=s_held.delta, best_digits=s_fit.digits,
+                member_digits={mem.name: s_fit.digits},
+                excess=sg.excess_from_score(ic_fit, form, s_fit.digits, s_fit.den_abs, mem.value),
+                line_deficit=line_deficit(s_fit.digits, s_held.digits, settings.delta_depth_factor))
+
+
 def _certified_top_level(cand: _Candidate, search: "_Search", source: ColumnSource, depth: int,
                          eigen: Optional[EigenInfo], settings: IdentifySettings) -> bool:
     """
@@ -1107,11 +1144,9 @@ def rechoose(columns: Dict[int, IntegerColumn], forms: Sequence, constant, setti
         return Identification(Reason.HELD_OUT_FAILED, dependences=deps)
     best, h = choice
     q, ps = best.joint
-    return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint,
-                          member_digits={mem.name: d for mem, d in zip(members, best.member_digits)},
-                          delta=h.delta, fit_depth=depth, delta_depth=d_depth, digits_fit=best.digits,
-                          digits_delta=h.digits, excess=best.excess, best_digits=best.digits, dependences=deps,
-                          line_deficit=h.deficit)
+    return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint, fit_depth=depth,
+                          delta_depth=d_depth, dependences=deps,
+                          **_reported_fields(best, ic, columns[d_depth], h.digits, members, settings))
 
 
 def _flat(c: _Candidate) -> List[int]:
@@ -1387,7 +1422,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             if held is None:
                 return Identification(Reason.WALK_FAILED, lattices=lattices)
             n_lll = search.lattices
-            choice = _choose_by_level(search, ics, IntegerColumn.from_rationals(held), depth, d_depth, settings,
+            ic_held = IntegerColumn.from_rationals(held)
+            choice = _choose_by_level(search, ics, ic_held, depth, d_depth, settings,
                                       eigen.unit_levels if eigen is not None else ())
             lattices += search.lattices - n_lll
             if choice is None:
@@ -1409,13 +1445,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                                           dependences=deps, vanishing_entries=vanishing)
                 continue
             q, ps = best.joint
-            return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint,
-                                  member_digits={mem.name: d for mem, d in zip(members, best.member_digits)},
-                                  delta=h.delta, fit_depth=depth, delta_depth=d_depth,
-                                  digits_fit=best.digits, digits_delta=h.digits, excess=best.excess,
-                                  best_digits=best.digits, from_cache=best.joint in [c.joint for c in cached],
+            return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint, fit_depth=depth,
+                                  delta_depth=d_depth, from_cache=best.joint in [c.joint for c in cached],
                                   lattices=lattices, dependences=deps, vanishing_entries=vanishing, note=note,
-                                  line_deficit=h.deficit)
+                                  **_reported_fields(best, ic, ic_held, h.digits, members, settings))
         held_ranking = settings.ranking in ("held_out_digits", "delta")
         fit_key = (lambda c: c.excess) if settings.ranking in ("excess", "level") else (lambda c: c.digits)
         ranked = sorted(search.seen.values(), key=fit_key, reverse=True)
