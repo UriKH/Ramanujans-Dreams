@@ -1,0 +1,60 @@
+# Identification
+
+Finds, for one trajectory, the integer form (p, q) with p·v / q·v → L (v = the walk column, L the target constant),
+and its δ. The default engine is LLL; LIReC is an alternative candidate generator of the same pipeline. The flow,
+its checks and what each rule rests on are described in `pipeline.py` (module docstring) and in
+`docs/ARCHITECTURE.md` §3.
+
+## Directory contents
+
+| file | what |
+|---|---|
+| `pipeline.py` | `identify(source, constant, settings, cached_forms, eigen)`: walk depths, convergence and frozen checks, column dependences, the form search, the level choice, δ |
+| `lattice.py` | LLL relation lattices (single and joint constants, column-only dependences) |
+| `scoring.py` | integer scoring of a form on a column (digits, reduced denominator, δ) |
+| `significance.py` | the significance rule (excess over chance relations) |
+| `eigen.py` | exact Poincaré polynomial, tie test and digit levels (pFq) |
+| `lirec.py` | the LIReC candidate generator |
+| `constants.py` | per-worker cache of the target constants at high precision |
+
+## Extending identification
+
+The pipeline does not know the CMF kind. It needs only:
+
+- **a column source** — `source(depths) -> {depth: [exact rational column entries] or None}` (None = the walk failed).
+  The handler (`TrajectoryAttributesHandler._identification`) builds it from any ramanujantools CMF through
+  `cmf.trajectory_matrix`; a walk may serve several depths in one pass and continue from a stored product;
+- **optionally, exact eigen data** — `EigenInfo(top_tie, unit_levels)`: whether the top characteristic root is
+  repeated, and the digit levels per walk step, log10|λ₁/λ_k| for each lower root modulus (ascending).
+
+### A new CMF kind
+
+Any ramanujantools `CMF` works without changes: the handler walks it and the pipeline runs on the column. Without
+eigen data the pipeline runs its generic path: no exact tie test, no eigen rungs, no early stop at the top level, no
+skipping of the search for a cached form (those need exact levels), and levels are compared by measured rates.
+
+Walk type 2 (the forward product) is converted to walk type 1 on the adjoint CMF only for pFq and Meijer-G formatters
+(`dreamer/loading/funcs/walk_type_conversion.py`); other CMF kinds are walked as given.
+
+### Fast eigen data for a CMF kind
+
+`TrajectoryAttributesHandler._eigen_info` returns `EigenInfo` for pFq (`identification.EIGEN = "auto"`), using the exact
+Poincaré polynomial of `eigen.poincare_polynomial`. To add another kind, return its exact characteristic polynomial of
+the trajectory's limit there; `eigen.top_tie` and `eigen.digit_levels` turn it into `EigenInfo`.
+`identification.EIGEN = "force"` runs the generic `eigen.poincare_polynomial_from_matrix` (Newton polygon, up to a
+dimension bound) for any CMF; `"off"` disables eigen data.
+
+### A new candidate generator (engine)
+
+An engine proposes candidate forms; every candidate then passes the same checks (structure, rank safeguard,
+significance, convergence, held-out check, line rule) and the same choice, whatever produced it.
+
+1. In `_Search._generate(weight)`, return `List[JointForm]` — `(q, (p_1, …, p_m))` as integer tuples — for the
+   column `self.ic`, the members `self.members` (their `expr`) and the precision `weight` (digits).
+2. Add the engine's name to the check at the start of `identify` and to `identification.ENGINE`'s description.
+3. Optionally give it its own scalar flow, as `_identify_lirec` does for LIReC.
+
+## Key configurations
+
+The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
+engine, required digits, depth ladder, δ depth factor, α, the lattice bound, ranking, line margin, digit margin.

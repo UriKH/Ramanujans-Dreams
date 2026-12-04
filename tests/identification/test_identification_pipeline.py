@@ -751,3 +751,330 @@ class TestDerivedSchedule:
         shallow, ic = pl.IntegerColumn.from_rationals(c[900]), pl.IntegerColumn.from_rationals(c[1000])
         weights, _ = pl.schedule(ic, shallow, pl._dependences(ic, shallow, s), [], s)
         assert asked[:len(weights)] == sorted(weights)
+
+
+# 4F3(½) trajectories of the multi-level CMF test set (``context/investigations/identify_lll/lirec_modes/ml_tasks.jsonl``),
+# walk type 1, target log 2: (start, direction) as (x0..x3, y0..y2).
+SHARD_690_0 = ((-3, 1, 4, -3, -1, -5, 3), (-1, 0, 5, -4, -1, -4, 5))
+SHARD_1380_0 = ((2, 4, -1, -4, -5, 1, -2), (4, 2, 0, -7, -7, 1, -4))
+
+
+def _cols_4f3(start, direction, depths):
+    from ramanujantools.cmf import pFq as rt_pFq
+    src = source_for(start, direction, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+    c = src(list(depths))
+    return [pl.IntegerColumn.from_rationals(c[d]) for d in depths]
+
+
+class TestDependenceFinder:
+    """The column-dependence finder (R43 rest, R44 (a)+(c); user 2026-12-03: "I would like to fix the fragile and
+    hazarduous places you mentioned. We want the algorithm to be stable"; design approved the same day).
+
+    A dependence d of the column satisfies d·v_n/|v_n| ≈ Σ_{j≥2} c_j (λ_j/λ_1)^n d·u_j at EVERY depth n: the same vector
+    holds ≈ ℓ·n + b digits (b ≲ its coefficient size).  It is visible to one reduction on (D_slow + h, k/(k−1)·(D + h)),
+    so weights growing by k/(k−1) up to log10 max|a| (|d·a| ≥ 1 for an inexact integer relation) meet every window
+    (``context/investigations/identify_lll/weights/README.md`` §6)."""
+
+    def test_no_fixed_dependence_weights(self):
+        from dreamer.configs import config
+        s = pl.IdentifySettings()
+        for name in ("dependence_weights", "window_margin", "max_window_steps"):
+            assert not hasattr(s, name)
+        for name in ("WINDOW_MARGIN", "MAX_WINDOW_STEPS"):
+            assert not hasattr(config.identification, name)
+
+    def test_weights_grow_by_k_over_k_minus_1_past_the_column_size(self):
+        _, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        s = pl.IdentifySettings()
+        ws = pl.dependence_weights(ic, s)
+        r = ic.k / (ic.k - 1)
+        assert ws[0] == int(s.digit_margin)
+        assert all(b / a <= r * (1 + 1e-9) + 1 / a for a, b in zip(ws, ws[1:]))      # int() rounding only
+        top = math.log10(ic.amax)
+        assert ws[-1] > top and ws[-2] <= top
+
+    @pytest.mark.timeout(300)
+    def test_level_above_a_weak_one_is_found(self):
+        """4F3(½) shard 1380 #0 at depth 1000: dependences hold 299 digits and one holds ≈ 4155 (an eigen level).  The
+        fixed finder stepped up only from a dependence of ≥ 300 digits, so it never saw the 4155-digit level."""
+        shallow, ic = _cols_4f3(*SHARD_1380_0, (900, 1000))
+        deps = pl._dependences(ic, shallow, pl.IdentifySettings())
+        levels = pl.dependence_levels(ic, deps, 10)
+        assert any(abs(lv - 4155) < 20 for lv in levels)
+
+    @pytest.mark.timeout(300)
+    def test_exact_relation_of_one_depth_is_not_a_dependence(self, monkeypatch):
+        """4F3(½) shard 690 #0 at depth 1000 (log10 max|a| ≈ 5324): above the column's size the lattice returns EXACT
+        relations d·a = 0 with coefficients ≈ 10^1227 — identities of the depth-N integers that hold nothing at 0.9N.
+        Counted as infinitely significant they became 'dependences', and k − 1 of them made the rank safeguard reject
+        every form (11 trajectories lost under a geometric ladder, 2026-12-03)."""
+        from dreamer.utils.identification import lattice as lt
+        shallow, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        top = math.log10(ic.amax)
+        exact = []
+        w = top
+        for _ in range(4):
+            exact = [d for d in lt.column_relations(ic, int(w)) if ic.dot(d) == 0 and max(map(abs, d)) > 10 ** 10]
+            if exact:
+                break
+            w *= ic.k / (ic.k - 1)
+        assert exact, "the lattice returns the column's own exact relations above its size"
+        d = exact[0]
+        assert shallow.dot(d) != 0
+        real = lt.column_relations
+        monkeypatch.setattr(lt, "column_relations", lambda column, weight: [d] + real(column, weight))
+        assert d not in pl._dependences(ic, shallow, pl.IdentifySettings())
+
+    def test_a_dependence_is_significant_at_the_shallow_depth_too(self):
+        """The same vector must hold significantly at 0.9N as well, and more at N.  Not a line through the origin: a
+        column whose entries separate faster than geometrically (Gompertz G^{0,2}_{2,1}(1) off-plane ray: an entry
+        ratio ≈ 1/N!, 2562 digits at N, 2264 at 0.9N — below the line's 2305) is a genuine dependence."""
+        s = pl.IdentifySettings()
+        big = 10 ** 1000
+        ic = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 300), sp.Integer(7)])
+        faster = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 200), sp.Integer(7)])
+        nothing = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(big // 7 + 12345), sp.Integer(7)])
+        shrinking = pl.IntegerColumn.from_rationals([sp.Integer(big), sp.Integer(3 * big + big // 10 ** 400), sp.Integer(7)])
+        d = (3, -1, 0)
+        assert pl.is_column_dependence(ic, faster, d, s)
+        assert not pl.is_column_dependence(ic, nothing, d, s)
+        assert not pl.is_column_dependence(ic, shrinking, d, s)
+
+    def test_vanishing_entry_stays_a_dependence(self):
+        """An entry that is exactly 0 at every depth is a structural exact relation (d = e_i, H = 1): kept."""
+        s = pl.IdentifySettings()
+        a = [sp.Integer(10 ** 500 + 7), sp.Integer(0), sp.Integer(3 * 10 ** 499 + 11)]
+        b = [sp.Integer(10 ** 450 + 3), sp.Integer(0), sp.Integer(3 * 10 ** 449 + 1)]
+        ic, shallow = pl.IntegerColumn.from_rationals(a), pl.IntegerColumn.from_rationals(b)
+        assert pl.is_column_dependence(ic, shallow, (0, 1, 0), s)
+        assert (0, 1, 0) in pl._dependences(ic, shallow, s)
+
+    def test_random_columns_have_no_dependences(self):
+        """Unrelated integer columns at N and 0.9N: every relation the lattice returns (exact ones above the columns'
+        size included) is chance or specific to one depth."""
+        import random
+        rng = random.Random(7)
+        s = pl.IdentifySettings()
+        for k in (3, 4, 6):
+            ic = pl.IntegerColumn.from_rationals([sp.Integer(rng.getrandbits(3000)) for _ in range(k)])
+            shallow = pl.IntegerColumn.from_rationals([sp.Integer(rng.getrandbits(2700)) for _ in range(k)])
+            assert pl._dependences(ic, shallow, s) == []
+
+    @pytest.mark.timeout(300)
+    def test_shard_690_identifies_with_every_dependence_found(self):
+        """The trajectory the exact relations broke: identified with the multi-level set's form, δ −0.829."""
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for(*SHARD_690_0, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings())
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(((2, -3, -3, 1), (-4, 2, -1, 1)))
+        assert r.delta == pytest.approx(-0.8292, abs=1e-3)
+
+
+class TestCanonicalRepresentative:
+    """R44 (d) (user 2026-12-03: "We want the algorithm to be stable"): forms differing by EXACT column dependences
+    (d·v = 0 at every depth) have the same ratio p·v/q·v at every depth — same digits, reduced denominator and δ — so the
+    reported member must depend on the class only: p and q are each reduced to the smallest-norm member of their coset
+    modulo the exact-dependence lattice (exact CVP, ties broken lexicographically).  Before, the member depended on the
+    candidate pool and the digit margin (z3-apery, d = (0, 1, 12): p moved by 7·d and q by 10·d between margins 2.5, 10
+    and 40, δ identical)."""
+
+    D_APERY = (0, 1, 12)
+    CLASS = ((351, 444, -38), (292, 369, -36))
+
+    def test_every_member_of_a_coset_maps_to_one_vector(self):
+        d = self.D_APERY
+        for x in self.CLASS:
+            outs = {tuple(pl.canonical_mod([xi + t * di for xi, di in zip(x, d)], [d])) for t in range(-9, 10)}
+            assert outs == {x}
+
+    def test_ties_are_broken_the_same_way_from_both_sides(self):
+        """x halfway between two lattice points: both coset members have the same norm; the smaller one is chosen."""
+        d = (0, 2, 0)
+        assert pl.canonical_mod([5, 1, 3], [d]) == pl.canonical_mod([5, -1, 3], [d]) == [5, -1, 3]
+
+    def test_rank_two_lattice(self):
+        basis = [(1, 0, 0, 5), (0, 1, 0, 7)]
+        x = [2, 3, 1, 0]
+        ref = pl.canonical_mod(x, basis)
+        for a in range(-3, 4):
+            for b in range(-3, 4):
+                y = [xi + a * u + b * v for xi, u, v in zip(x, *basis)]
+                assert pl.canonical_mod(y, basis) == ref
+        assert sum(t * t for t in ref) <= sum(t * t for t in x)
+
+    def test_no_exact_dependences_leave_the_form(self):
+        assert pl.canonical_mod([4, -1, 7], []) == [4, -1, 7]
+
+    @pytest.mark.timeout(600)
+    @pytest.mark.parametrize("margin", [2.5, 10.0, 40.0])
+    def test_apery_form_does_not_depend_on_the_margin(self, margin, monkeypatch):
+        """The paper benchmark's ζ(3) Apéry row (4F3(1), table walk type F = RD walk type 2): one form at every margin."""
+        from ramanujantools import Position
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.configs import config
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        monkeypatch.setattr(config.identification, "DIGIT_MARGIN", margin)
+        cmf = rt_pFq(4, 3, 1)
+        keys = list(cmf.matrices.keys())
+        h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (-1, -1, 1, 1, 0, 0, 0)))),
+                                                 Position(dict(zip(keys, (-2, -2, 3, 3, 1, 1, 1)))),
+                                                 constant=sp.zeta(3), walk_type=2)
+        r = h._identification()
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert _canon(r.form) == _canon(self.CLASS)
+
+
+class TestDependenceFinderSpeed:
+    """R44 (h) (user 2026-12-03: "Easy optimizations are good and do what you can and find useful. Every 1% counts."):
+    the dependence ladder warm-starts each reduction from the previous weight's reduced basis, and with exact eigen
+    levels (pFq) stops above the top level — a dependence of the walk holds at most the top level's digits
+    (d ⟂ u_1, …, u_j holds ℓ_j).  Same dependences; ``context/investigations/identify_lll/weights/README.md`` §9."""
+
+    def test_ladder_stops_above_the_top_eigen_level(self):
+        _, ic = _cols_4f3(*SHARD_690_0, (900, 1000))
+        s = pl.IdentifySettings()
+        full = pl.dependence_weights(ic, s)
+        top = 2709.3
+        capped = pl.dependence_weights(ic, s, top_level=top)
+        assert capped == [w for w in full if w <= capped[-1]]
+        assert capped[-1] > top + s.digit_margin >= capped[-2]
+        assert pl.dependence_weights(ic, s, top_level=10 ** 9) == full
+
+    @pytest.mark.timeout(300)
+    @pytest.mark.parametrize("traj", [SHARD_690_0, SHARD_1380_0])
+    def test_warm_ladder_returns_the_cold_ladders_relations(self, traj):
+        """Every relation the cold ladder (one reduction per weight from scratch) accepts, the warm one accepts."""
+        from dreamer.utils.identification import lattice as lt
+        shallow, ic = _cols_4f3(*traj, (900, 1000))
+        s = pl.IdentifySettings()
+        ws = pl.dependence_weights(ic, s)
+        cold = []
+        for w in ws:
+            for d in lt.column_relations(ic, w):
+                if d not in cold and pl.is_column_dependence(ic, shallow, d, s, weight=w):
+                    cold.append(d)
+        warm = []
+        for w, rels in lt.column_relations_ladder(ic, ws):
+            for d in rels:
+                if d not in warm and pl.is_column_dependence(ic, shallow, d, s, weight=w):
+                    warm.append(d)
+        assert sorted(warm) == sorted(cold)
+        assert sorted(pl._dependences(ic, shallow, s)) == sorted(cold)
+
+    def test_identify_caps_the_ladder_with_eigen_levels(self, monkeypatch):
+        from ramanujantools.cmf import pFq as rt_pFq
+        src = source_for(*SHARD_690_0, cmf=rt_pFq(4, 3, sp.Rational(1, 2)))
+        seen, real = [], pl.dependence_weights
+        monkeypatch.setattr(pl, "dependence_weights",
+                            lambda ic, s, top_level=None: seen.append(top_level) or real(ic, s, top_level=top_level))
+        eigen = pl.EigenInfo(top_tie=False, unit_levels=(0.9031, 1.2041, 2.7093))
+        pl.identify(src, sp.log(2), pl.IdentifySettings(), eigen=eigen)
+        assert seen and seen[0] == pytest.approx(2709.3, abs=0.1)
+
+
+class TestRankSafeguardSpeed:
+    """R44 (h) (user 2026-12-03: "Every 1% counts"): the rank safeguard took 31 % of identification time on the
+    multi-level set (sympy ranks of big integer matrices, rank D recomputed for every candidate).  Exact integer ranks
+    by FLINT give the same verdicts."""
+
+    def test_no_sympy_matrix_in_the_safeguard(self, monkeypatch):
+        monkeypatch.setattr(pl.sp, "Matrix", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sympy Matrix")))
+        deps = [(3, -1, 0)]
+        assert pl.is_rational_limit_form(((4, -1, 5), (2, 0, 10)), deps) is True        # p = u + d, q = 2u
+        assert pl.is_rational_limit_form(((3, -1, 0), (6, -2, 0)), deps) is False
+
+    def test_same_verdicts_as_exact_sympy_ranks(self):
+        import random
+        rng = random.Random(3)
+        for _ in range(200):
+            k = rng.choice((3, 4, 6))
+            deps = [tuple(rng.randint(-10 ** 9, 10 ** 9) for _ in range(k)) for _ in range(rng.randint(0, k - 1))]
+            base = [tuple(rng.randint(-5, 5) for _ in range(k)) for _ in range(2)]
+            comb = lambda: tuple(sum(c * d[i] for c, d in zip((rng.randint(-3, 3) for _ in deps), deps))  # noqa: E731
+                                 for i in range(k)) if deps else (0,) * k
+            u = base[0]
+            p = tuple(a * rng.randint(0, 2) + b for a, b in zip(u, comb()))
+            q = tuple(a * rng.randint(0, 2) + b for a, b in zip(u if rng.random() < 0.7 else base[1], comb()))
+            rank_d = sp.Matrix([list(d) for d in deps]).rank() if deps else 0
+            ref = sp.Matrix([list(p), list(q)] + [list(d) for d in deps]).rank() == rank_d + 1
+            assert pl.is_rational_limit_form((p, q), deps) is ref
+
+
+class TestCertifiedCacheStart:
+    """R2 (hh) (user 2026-12-03: "I want to go with the optimized way which massively reduces the number of LLL calls
+    but I want to make sure the decision is mathematically sound and will not harm results"): a search that starts
+    from a shard-cached form F skips the LLL ladder and the eigen rungs ONLY when F is certified at the top exact eigen
+    level — by Poincaré–Perron no form converges faster than the top level (distinct root moduli), so those weights
+    cannot return a faster form.  Certified = F's per-step digits at the held-out depth 1.25N are nearest the top unit
+    level, and the top level is resolved at N ((u_top − u_next)·N ≥ digit_margin).  Anything else → the full search.
+    ``context/investigations/identify_lll/shard_replay/certified_p4.md``."""
+
+    @staticmethod
+    def _info():
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.identification import eigen
+        P = eigen.poincare_polynomial(rt_pFq(3, 2, sp.Rational(1, 2)), START_A, DIR_A, 1)
+        return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+
+    @staticmethod
+    def _ladder_calls(monkeypatch):
+        calls, real = [], pl._Search.ladder
+        monkeypatch.setattr(pl._Search, "ladder", lambda self, *a, **k: calls.append(a) or real(self, *a, **k))
+        return calls
+
+    def test_certified_top_level_form_skips_the_ladder(self, src_a, monkeypatch):
+        info = self._info()
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
+        calls = self._ladder_calls(monkeypatch)
+        warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=info)
+        assert calls == []
+        assert warm.reason == cold.reason == pl.Reason.IDENTIFIED
+        assert _canon(warm.form) == _canon(cold.form) and warm.delta == pytest.approx(cold.delta, abs=1e-12)
+        assert warm.lattices < cold.lattices
+
+    def test_lower_level_form_runs_the_full_search(self, src_a, monkeypatch):
+        calls = self._ladder_calls(monkeypatch)
+        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[WEAK_A], eigen=self._info())
+        assert calls
+        assert _canon(r.form) == _canon(STRONG_A)
+
+    def test_no_eigen_data_runs_the_full_search(self, src_a, monkeypatch):
+        calls = self._ladder_calls(monkeypatch)
+        pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=None)
+        assert calls
+
+    def test_unresolved_top_level_runs_the_full_search(self, src_a, monkeypatch):
+        """Two levels 1 digit apart at N = 1000 (< digit_margin): no certification."""
+        info = self._info()
+        top = info.unit_levels[-1]
+        close = pl.EigenInfo(top_tie=False, unit_levels=(top - 0.001, top))
+        calls = self._ladder_calls(monkeypatch)
+        pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=close)
+        assert calls
+
+
+class TestReportedScoresDoNotDependOnThePath:
+    """R2 (jj) (user 2026-12-04: "Ok I think we should go with (1)"): the stored numbers of an identification (digits at
+    N and at the held-out depth, line deficit, excess, δ) must not depend on which path scored the chosen form first
+    (cache acceptance vs an LLL call start the precision escalation at different P, and the digits move at ≈ 10⁻¹²) —
+    sequential and concurrent shard searches wrote different rows (`test_sa_module_rows_identical_sequential_and_
+    concurrent`).  They are rescored for the chosen form at a precision set by the form alone."""
+
+    def test_cache_start_and_cold_search_store_identical_numbers(self, src_a):
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.identification import eigen
+        P = eigen.poincare_polynomial(rt_pFq(3, 2, sp.Rational(1, 2)), START_A, DIR_A, 1)
+        info = pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
+        cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
+        warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=info)
+        assert _canon(warm.form) == _canon(cold.form)
+        for name in ("digits_fit", "digits_delta", "line_deficit", "excess", "delta"):
+            assert getattr(warm, name) == getattr(cold, name), name
+
+    def test_score_hint_does_not_change_the_reported_digits(self, src_a):
+        c = src_a([1000])[1000]
+        ic = pl.IntegerColumn.from_rationals(c)
+        a = pl.reported_score(ic, STRONG_A, sp.log(2))
+        b = pl.reported_score(ic, STRONG_A, sp.log(2))
+        assert a.digits == b.digits and a.digits > 1000

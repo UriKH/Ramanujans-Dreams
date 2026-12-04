@@ -47,16 +47,6 @@ class IdentificationConfig(Configurable):
         metadata={"description": "delta is computed at this multiple of the fit depth, on a column "
                   "the form was not fitted to (held-out check; deeper delta is less noisy)."},
     )
-    WINDOW_MARGIN: int = field(
-        default=30,
-        metadata={"description": "column-dependence finder only: its window steps search at weight = the strongest "
-                  "dependence's digits + this margin. The form search's LLL weights are derived from the column and "
-                  "the forms found (pipeline.schedule / step_margin, R43)."},
-    )
-    MAX_WINDOW_STEPS: int = field(
-        default=10,
-        metadata={"description": "column-dependence finder only: most window steps (one LLL reduction each)."},
-    )
     ALPHA: float = field(
         default=1e-6,
         metadata={"description": "accepted probability of one false identification among "
