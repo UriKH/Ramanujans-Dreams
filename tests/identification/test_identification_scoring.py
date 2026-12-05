@@ -73,3 +73,42 @@ class TestDelta:
         expected = -1 + _mp_digits(column_a, STRONG_A, 5000) / math.log10(int(r.q))
         assert s.delta == pytest.approx(expected, abs=1e-9)
         assert s.delta == pytest.approx(-0.2252, abs=2e-3)       # meeting_followup.md, case A strong form
+
+
+class TestFlintArithmetic:
+    """Big-integer work in python-flint (user 2026-12-05: "Always use flint rather than slow python
+    implementations!"): exactly the results of the pure-Python formulas, on numbers of ~50k digits."""
+
+    @staticmethod
+    def _column(seed, k=3, digits=50_000):
+        import random
+        rnd = random.Random(seed)
+        return sc.IntegerColumn(a=[rnd.randrange(10 ** (digits - 1), 10 ** digits) for _ in range(k)], denominator=1)
+
+    def test_form_score_delta_equals_python_gcd(self):
+        col = self._column(1)
+        form = ((3, -7, 11), (5, 2, -9))
+        lint = sc.scaled_constant(sp.log(2), 3000)
+        s = sc.form_score(col, form, lint, 3000, with_delta=True)
+        num, den = col.dot(form[0]), col.dot(form[1])
+        assert s.denominator == abs(den // math.gcd(num, den))
+        assert isinstance(s.denominator, int)
+
+    def test_form_score_common_factor(self):
+        """A large common factor of p·v and q·v (the case the consolidation pass exists for) is found exactly."""
+        g = 10 ** 877 + 3
+        col = sc.IntegerColumn(a=[g * 7, g * 11, g * 13], denominator=1)
+        s = sc.form_score(col, ((1, 0, 0), (0, 1, 1)), sc.scaled_constant(sp.Rational(7, 24), 100), 100,
+                          with_delta=True)
+        assert s.denominator == 24
+
+    def test_form_converges_equals_python_cross_products(self):
+        from fractions import Fraction
+        from dreamer.utils.identification.pipeline import form_converges
+        cols = {d: self._column(d) for d in (900, 950, 999, 1000)}
+        form = ((1, 2, 3), (4, 5, 6))
+        vals = [Fraction(cols[d].dot(form[0]), cols[d].dot(form[1])) for d in sorted(cols)]
+        for bound in (sp.Rational(1, 10 ** 3), sp.Rational(1, 10 ** 30)):
+            expect = (len(set(vals)) > 1
+                      and all(abs(a - b) < Fraction(int(bound.p), int(bound.q)) for a, b in zip(vals, vals[1:])))
+            assert form_converges(cols, form, bound) == expect
