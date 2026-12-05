@@ -27,8 +27,8 @@ class AnalysisConfig(Configurable):
         metadata={
             "description": (
                 "Trajectory-sampling engine used during the analysis stage: "
-                "'raycast' (default), 'discrete' (DiscreteMCMCSampler), or 'pt' "
-                "(ParallelTemperingSampler).  Mirrors search.SAMPLING_METHOD but is "
+                "'pt' (ParallelTemperingSampler, default), 'raycast', or 'discrete' "
+                "(DiscreteMCMCSampler).  Mirrors search.SAMPLING_METHOD but is "
                 "independent, so analysis and search can use different samplers.  See "
                 "that knob for the engine descriptions."
             )
