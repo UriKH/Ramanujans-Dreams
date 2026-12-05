@@ -164,3 +164,61 @@ class TestParallelPlanning:
 
         monkeypatch.setattr(am, "StagePool", _no_pool)
         _analyse(shards[:1], tmp_path, monkeypatch)
+
+
+# ---------------------------------------------------------------------------
+# Skipped shards: warning + end-of-stage summary to rerun them exactly
+# ---------------------------------------------------------------------------
+
+def _broken(shard):
+    """A copy of *shard* whose planning fails (no constants ⇒ ``consts[0]`` raises),
+    in the main process and in a spawned worker alike."""
+    import copy
+    bad = copy.copy(shard)
+    bad.consts = []
+    return bad
+
+
+def _skip_summaries(caplog):
+    return [r for r in caplog.records if getattr(r, "event", None) == "analysis_shards_skipped"]
+
+
+@pytest.mark.timeout(600)
+class TestSkippedShards:
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_failing_shard_is_skipped_and_summarised(self, shards, env, tmp_path, monkeypatch, caplog, workers):
+        """The stage finishes; the other shards are analysed; one summary names the
+        skipped shard with the start point to rerun it alone (relative to the shift)."""
+        import logging
+        _workers(monkeypatch, workers)
+        bad = _broken(shards[1])
+        mixed = [shards[0], bad, shards[2]]
+        caplog.set_level(logging.INFO)
+
+        _analyse(mixed, tmp_path, monkeypatch)
+
+        files = _files(tmp_path, mixed)
+        bad_id = derive_cmf_and_shard_ids(bad)[1]
+        assert files[f"{bad_id}.jsonl"] == ""
+        assert all(text for name, text in files.items() if name != f"{bad_id}.jsonl")
+
+        summaries = _skip_summaries(caplog)
+        assert len(summaries) == 1
+        rec = summaries[0]
+        assert rec.levelname == "WARNING"
+        [entry] = rec.fields["shards"]
+        assert entry["shard_id"] == bad_id
+        assert entry["cmf_name"] == bad.cmf_name
+        assert entry["reason"]
+        interior = bad.get_interior_point()
+        expected_rel = [str(interior[s] - bad.shift[s]) for s in bad.symbols]
+        assert entry["selected_start_point"] == expected_rel
+        assert entry["start_point"] == [str(interior[s]) for s in bad.symbols]
+        assert bad_id in rec.getMessage() and "only_selected=True" in rec.getMessage()
+
+    def test_no_summary_when_nothing_skipped(self, shards, env, tmp_path, monkeypatch, caplog):
+        import logging
+        _workers(monkeypatch, 1)
+        caplog.set_level(logging.INFO)
+        _analyse(shards[:2], tmp_path, monkeypatch)
+        assert _skip_summaries(caplog) == []
