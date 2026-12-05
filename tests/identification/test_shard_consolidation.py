@@ -241,6 +241,23 @@ class TestNeverLowerDelta:
         assert patch["delta"] > own[patch["trajectory_id"]]
 
 
+    @pytest.mark.timeout(900)
+    def test_float_noise_is_not_a_gain(self, shard_copy):
+        """Equivalent forms reach the same δ up to float rounding (2e-16 seen on π/√3 shard 36d7): no patch for that."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.identification.scoring import IntegerColumn
+        out, const = shard_copy
+        for path in _row_files(out).values():
+            rec = _read(path)
+            if _canon(rec["form"]) == _canon(COLD):
+                cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
+                r = pl.choose_best_delta(cols, [BETTER], const.value_sympy, rec["settings"], depth=rec["fit_depth"])
+                rec["delta"] = r.delta - 2e-16
+                with open(path, "wb") as fh:
+                    pickle.dump(rec, fh)
+        assert sc.consolidate_shard(out, [const]) == 0
+
+
 class TestStoredDependences:
     @pytest.mark.timeout(900)
     def test_row_file_holds_the_identifications_dependences(self, shard_copy):
