@@ -20,10 +20,13 @@ bound to the shard; the per-constant attributes (``delta``, ``p_vector``,
 **Per-shard deduplication** — each unique shard (by shard_id) is processed
 exactly once even if it appears under several constants in the input dict.
 
-**Parallelism** — sampling and cache reuse run in the main process; every
-trajectory that needs a walk (across *all* shards) is computed on one
-stage-wide :class:`~dreamer.utils.stage_pool.StagePool`, and the main process
-is the single writer of the JSONL (buffered appends).  See :meth:`execute`.
+**Parallelism** — per-shard planning (JSONL load, trajectory sampling, cache
+reuse) runs as one pool task per shard when there are several shards and
+several cores, else in the main process; every trajectory that needs a walk
+(across *all* shards) is computed on one stage-wide
+:class:`~dreamer.utils.stage_pool.StagePool` (the same pool as the planning, when
+that ran on one), and the main process is the single writer of the JSONL
+(buffered appends).  See :meth:`execute`.
 
 **Analysis threshold** — a shard is kept for constant C if C's
 ``identified_pct`` meets ``IDENTIFY_THRESHOLD``.  The shard is placed in
@@ -33,7 +36,7 @@ passes for none of its constants is discarded entirely.
 
 import json
 import os
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -63,7 +66,9 @@ from dreamer.utils.stage_pool import (
     StagePool,
     TaskError,
     Tier1Task,
+    resolve_stage_workers,
     run_tier1_task,
+    stage_shard,
     total_core_budget,
 )
 from dreamer.utils.storage.atlas_writer import update_shard_found_constants
@@ -111,12 +116,16 @@ class AnalyzerModV1(AnalyzerModScheme):
 
         Runs in three phases so every core is busy while walks are computed:
 
-        1. **Plan** (main process): for every unique shard, load its JSONL once,
-           sample the trajectory pairs, reuse fresh cached rows, and queue a
-           Tier-1 task for every trajectory that needs a walk.
+        1. **Plan**: for every unique shard, load its JSONL once, sample the
+           trajectory pairs, reuse fresh cached rows, and queue a Tier-1 task for
+           every trajectory that needs a walk (:func:`plan_shard`).  With several
+           shards and a multi-worker budget each shard is one task on a
+           :class:`~dreamer.utils.stage_pool.StagePool`; otherwise it runs in the
+           main process.  Plans are merged in shard order either way, so the walk
+           queue — and the JSONL — is identical.
         2. **Compute**: all queued walks — across *all* shards — stream through
-           one :class:`~dreamer.utils.stage_pool.StagePool` (``chunksize`` 1,
-           dynamic load balancing).  The main process is the single writer: it
+           one :class:`~dreamer.utils.stage_pool.StagePool` (the planning pool when
+           there was one; ``chunksize`` 1, dynamic load balancing).  The main process is the single writer: it
            appends each returned row through a buffered writer and folds it into
            the shard's statistics.
         3. **Finish** (main process): per-shard summaries, found-constants
@@ -165,33 +174,25 @@ class AnalyzerModV1(AnalyzerModScheme):
                     run_by_id[shard_id] = run
                 listing.append((constant, i, shard_width, run))
 
-        # Phase 1 — plan every shard (sampling + cache reuse) in the main process.
-        tasks: List[Tier1Task] = []
-        for run in SmartTQDM(runs, desc='Sampling shards', **sys_config.TQDM_CONFIG):
-            tasks.extend(self._plan_shard(run))
-
-        # Phase 2 — compute every queued walk on one stage-wide pool; the main
-        # process is the single writer.
-        if tasks:
-            workers = min(total_core_budget(), len(tasks))
-            with StagePool([r.shard for r in runs], workers=workers) as pool, \
-                    BufferedJsonlWriter() as writer:
-                results = pool.imap(_analysis_walk_task(), tasks)
-                # Run-monitor shard level: tasks of all shards stream through one
-                # pool, so report shards completed (all their walks absorbed) and
-                # the shard of the latest result next to the trajectory count.
-                left_per_shard = Counter(t.shard_idx for t in tasks)
-                shards_done = sum(1 for r in runs if r.index not in left_per_shard)
-                bar = SmartTQDM(results, total=len(tasks), desc='Analyzing trajectories',
-                                **sys_config.TQDM_CONFIG)
-                node = monitoring.progress()
-                for task, res in zip(tasks, bar):
-                    run = runs[task.shard_idx]
-                    self._absorb_result(run, task, res, writer)
-                    left_per_shard[task.shard_idx] -= 1
-                    if left_per_shard[task.shard_idx] == 0:
-                        shards_done += 1
-                    node.metric(shards=f"{shards_done}/{len(runs)}", shard=run.shard_id[:12])
+        # Phase 1 — plan every shard (sampling + cache reuse); Phase 2 — compute
+        # every queued walk on one stage-wide pool, the main process being the
+        # single writer.  With several shards and several cores the planning runs
+        # on the pool too (one task per shard), and Phase 2 reuses that pool, so
+        # the workers start once.
+        plan_tasks = [_PlanTask.of(run) for run in runs]
+        budget = total_core_budget()
+        if resolve_stage_workers(min(budget, len(runs))) > 1:
+            with StagePool([r.shard for r in runs], workers=budget) as pool:
+                tasks = self._merge_plans(runs, pool.imap(_plan_shard_task, plan_tasks))
+                if tasks:
+                    self._compute_walks(pool, runs, tasks)
+        else:
+            tasks = self._merge_plans(
+                runs, (plan_shard(run.shard, pt) for run, pt in zip(runs, plan_tasks))
+            )
+            if tasks:
+                with StagePool([r.shard for r in runs], workers=min(budget, len(tasks))) as pool:
+                    self._compute_walks(pool, runs, tasks)
 
         # Phase 3 — per-shard summaries + threshold filtering.
         shard_const_best: Dict[str, Dict[Constant, Optional[float]]] = {
@@ -233,89 +234,62 @@ class AnalyzerModV1(AnalyzerModScheme):
     # Per-shard phases
     # ------------------------------------------------------------------
 
-    def _plan_shard(self, run: "_ShardRun") -> List[Tier1Task]:
-        """Sample *run*'s trajectories, reuse cached rows, return the walks to compute.
+    @staticmethod
+    def _merge_plans(runs: List["_ShardRun"], plans) -> List[Tier1Task]:
+        """Fold per-shard plans into the shard states; return the walk queue.
 
-        Loads the shard JSONL once.  A trajectory is reused (no walk) only when
-        **every** shard constant has a fresh row — matching ``config_fingerprint``
-        — that carries the active objective's column; its rows are folded into the
-        shard statistics right away.  Every other trajectory becomes one
-        :class:`Tier1Task` that walks once and emits one row per shard constant.
-
-        :param run: The shard's mutable analysis state.
-        :return: Tier-1 tasks for this shard (possibly empty).
+        :param runs: The stage's shard states, in shard order.
+        :param plans: One :class:`_PlanResult` (or :class:`TaskError`) per run, in
+            the same order (``StagePool.imap`` delivers in task order).
+        :return: Every Tier-1 task to compute, in shard order.
         """
-        shard = run.shard
-        Logger(
-            f"Starting analysis on shard {run.shard_id} "
-            f"(cmf={run.cmf_id}, encoding={run.encoding_str})",
-            Logger.Levels.debug,
-        ).log()
-        run.seen = load_seen_trajectories(run.jsonl_path, omit_values_over=SLIM_VALUE_CHARS)
-
-        # Use the first constant just to drive the SerialSearcher for pair sampling
-        # (trajectory sampling is constant-independent).
-        searcher = SerialSearcher(shard, shard.consts[0], use_LIReC=False)
-        try:
-            pairs = searcher.sample_pairs(
-                trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM,
-                sampling_method=analysis_config.SAMPLING_METHOD,
-            )
-        except ValueError as e:
-            Logger(
-                f"Skipping shard {run.shard_id}: {e}",
-                Logger.Levels.warning,
-            ).log()
-            run.skipped = True
-            return []
-
-        # Seed the user-supplied trajectory into the analysis set (first) so its δ is
-        # computed and recorded alongside the sampled ones.  It is paired with the
-        # shard's interior point, exactly like ``sample_pairs``.  Per-run dedup below
-        # avoids walking it twice if the sampler happened to draw the same direction.
-        if getattr(shard, "selected_trajectory", None) is not None:
-            pairs = [(shard.selected_trajectory, shard.get_interior_point())] + list(pairs)
-
-        objective_name = config.system.OPTIMIZATION_OBJECTIVE
-        consts = tuple(shard.consts)
-        processed_tids: set = set()
         tasks: List[Tier1Task] = []
-        for traj, start in pairs:
-            start_t = _position_to_tuple(start)
-            dir_t = _position_to_tuple(traj)
-            tid = derive_trajectory_id(
-                run.shard_id, shard.cmf_name, run.encoding_str, start_t, dir_t,
-            )
-            # Skip a trajectory already handled in this run (e.g. the injected
-            # seed also drawn by the sampler) — count + write it only once.
-            if tid in processed_tids:
+        bar = SmartTQDM(plans, total=len(runs), desc='Sampling shards', **sys_config.TQDM_CONFIG)
+        for run, plan in zip(runs, bar):
+            if isinstance(plan, TaskError):
+                Logger(f"Skipping shard {run.shard_id}: planning failed: {plan.message}",
+                       Logger.Levels.warning).log()
+                run.skipped = True
                 continue
-            processed_tids.add(tid)
-
-            current_fp = tier1_config_fingerprint(
-                walk_depth_for(shard.cmf, traj), walk_type=searchable_walk_type(shard),
-            )
-            bucket = run.seen.get(tid, {})
-            # Reuse only when *every* shard constant has a fresh, objective-
-            # covered row — else recompute (a changed walk depth / walk type /
-            # identification tolerance, or a switched objective column).
-            if all(_reusable(bucket.get(c.name), current_fp, objective_name) for c in consts):
-                for c in consts:
-                    run.accumulate(bucket[c.name], c.name, objective_name)
-                run.total += 1
+            if plan.skip_reason is not None:
+                Logger(f"Skipping shard {run.shard_id}: {plan.skip_reason}", Logger.Levels.warning).log()
+                run.skipped = True
                 continue
-
-            tasks.append(Tier1Task(
-                key=tid, shard_idx=run.index, trajectory=traj, start=start,
-                constants=consts, cmf_id=run.cmf_id, shard_id=run.shard_id,
-                shard_encoding_str=run.encoding_str,
-            ))
-        Logger(
-            f"Shard {run.shard_id[:24]}…: {len(processed_tids)} trajectories → "
-            f"{len(processed_tids) - len(tasks)} reused · {len(tasks)} new",
-            Logger.Levels.info,
-        ).log()
+            run.total = plan.reused
+            run.identified_count.update(plan.identified_count)
+            run.best_score.update(plan.best_score)
+            Logger(
+                f"Shard {run.shard_id[:24]}…: {plan.reused + len(plan.tasks)} trajectories → "
+                f"{plan.reused} reused · {len(plan.tasks)} new",
+                Logger.Levels.info,
+            ).log()
+            tasks.extend(plan.tasks)
         return tasks
+
+    def _compute_walks(self, pool: StagePool, runs: List["_ShardRun"], tasks: List[Tier1Task]) -> None:
+        """Phase 2: stream *tasks* through *pool*; write and fold every result.
+
+        :param pool: An open stage pool over ``[r.shard for r in runs]``.
+        :param runs: The stage's shard states (indexed by ``task.shard_idx``).
+        :param tasks: The merged walk queue.
+        """
+        with BufferedJsonlWriter() as writer:
+            results = pool.imap(_analysis_walk_task(), tasks)
+            # Run-monitor shard level: tasks of all shards stream through one
+            # pool, so report shards completed (all their walks absorbed) and
+            # the shard of the latest result next to the trajectory count.
+            left_per_shard = Counter(t.shard_idx for t in tasks)
+            shards_done = sum(1 for r in runs if r.index not in left_per_shard)
+            bar = SmartTQDM(results, total=len(tasks), desc='Analyzing trajectories',
+                            **sys_config.TQDM_CONFIG)
+            node = monitoring.progress()
+            for task, res in zip(tasks, bar):
+                run = runs[task.shard_idx]
+                self._absorb_result(run, task, res, writer)
+                left_per_shard[task.shard_idx] -= 1
+                if left_per_shard[task.shard_idx] == 0:
+                    shards_done += 1
+                node.metric(shards=f"{shards_done}/{len(runs)}", shard=run.shard_id[:12])
 
     @staticmethod
     def _absorb_result(run: "_ShardRun", task: Tier1Task, res, writer: BufferedJsonlWriter) -> None:
@@ -337,9 +311,7 @@ class AnalyzerModV1(AnalyzerModScheme):
         for c, dto in zip(run.shard.consts, res.dtos):
             line = dto.to_json_line()
             writer.write_line(run.jsonl_path, line)
-            record = json.loads(line)
-            run.seen.setdefault(task.key, {})[c.name] = record
-            run.accumulate(record, c.name, objective_name)
+            run.accumulate(json.loads(line), c.name, objective_name)
         run.total += 1
 
     def _finish_shard(self, run: "_ShardRun") -> Dict[Constant, Optional[float]]:
@@ -446,7 +418,6 @@ class _ShardRun:
     shard_id: str
     encoding_str: str
     jsonl_path: str
-    seen: dict = field(default_factory=dict)
     total: int = 0
     skipped: bool = False
     identified_count: Dict[str, int] = field(default_factory=lambda: defaultdict(int))
@@ -470,6 +441,130 @@ class _ShardRun:
             cur = self.best_score.get(const_name)
             if cur is None or sc > cur:
                 self.best_score[const_name] = sc
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 — per-shard planning (runs in a pool worker or in the main process)
+# ---------------------------------------------------------------------------
+
+class _PlanTask(namedtuple("_PlanTask", ["key", "shard_idx", "cmf_id", "shard_id",
+                                         "encoding_str", "jsonl_path"])):
+    """One shard's planning job (small and picklable; the shard itself reaches a
+    worker through the stage pool, addressed by ``shard_idx``)."""
+
+    @classmethod
+    def of(cls, run: "_ShardRun") -> "_PlanTask":
+        """Build the planning task of *run*."""
+        return cls(run.shard_id, run.index, run.cmf_id, run.shard_id,
+                   run.encoding_str, run.jsonl_path)
+
+
+#: One shard's plan: the walks to compute, plus the statistics of the reused
+#: cached rows (``reused`` trajectories, plain-dict counts and best scores).
+#: ``skip_reason`` is set when the shard cannot be sampled (no other field used).
+_PlanResult = namedtuple("_PlanResult",
+                         ["tasks", "reused", "identified_count", "best_score", "skip_reason"])
+
+
+def plan_shard(shard: Shard, pt: _PlanTask) -> _PlanResult:
+    """Sample *shard*'s trajectories, reuse cached rows, return the walks to compute.
+
+    Loads the shard JSONL once.  A trajectory is reused (no walk) only when
+    **every** shard constant has a fresh row — matching ``config_fingerprint`` —
+    that carries the active objective's column; its rows are folded into the
+    returned statistics.  Every other trajectory becomes one :class:`Tier1Task`
+    that walks once and emits one row per shard constant.
+
+    Deterministic: the sampler's seed derives from the shard id and the global
+    seed (:func:`dreamer.utils.rand.derive_seed`), so the plan is the same in a
+    pool worker and in the main process.  Reads the JSONL only; never writes.
+
+    :param shard: The shard to plan.
+    :param pt: Its :class:`_PlanTask`.
+    :return: :class:`_PlanResult`.
+    """
+    Logger(
+        f"Starting analysis on shard {pt.shard_id} "
+        f"(cmf={pt.cmf_id}, encoding={pt.encoding_str})",
+        Logger.Levels.debug,
+    ).log()
+    seen = load_seen_trajectories(pt.jsonl_path, omit_values_over=SLIM_VALUE_CHARS)
+
+    # Use the first constant just to drive the SerialSearcher for pair sampling
+    # (trajectory sampling is constant-independent).
+    searcher = SerialSearcher(shard, shard.consts[0], use_LIReC=False)
+    try:
+        pairs = searcher.sample_pairs(
+            trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM,
+            sampling_method=analysis_config.SAMPLING_METHOD,
+        )
+    except ValueError as e:
+        return _PlanResult([], 0, {}, {}, str(e))
+
+    # Seed the user-supplied trajectory into the analysis set (first) so its δ is
+    # computed and recorded alongside the sampled ones.  It is paired with the
+    # shard's interior point, exactly like ``sample_pairs``.  Per-run dedup below
+    # avoids walking it twice if the sampler happened to draw the same direction.
+    if getattr(shard, "selected_trajectory", None) is not None:
+        pairs = [(shard.selected_trajectory, shard.get_interior_point())] + list(pairs)
+
+    objective_name = config.system.OPTIMIZATION_OBJECTIVE
+    consts = tuple(shard.consts)
+    stats = _ShardRun(index=pt.shard_idx, shard=shard, cmf_id=pt.cmf_id, shard_id=pt.shard_id,
+                      encoding_str=pt.encoding_str, jsonl_path=pt.jsonl_path)
+    processed_tids: set = set()
+    tasks: List[Tier1Task] = []
+    for traj, start in pairs:
+        start_t = _position_to_tuple(start)
+        dir_t = _position_to_tuple(traj)
+        tid = derive_trajectory_id(
+            pt.shard_id, shard.cmf_name, pt.encoding_str, start_t, dir_t,
+        )
+        # Skip a trajectory already handled in this run (e.g. the injected
+        # seed also drawn by the sampler) — count + write it only once.
+        if tid in processed_tids:
+            continue
+        processed_tids.add(tid)
+
+        current_fp = tier1_config_fingerprint(
+            walk_depth_for(shard.cmf, traj), walk_type=searchable_walk_type(shard),
+        )
+        bucket = seen.get(tid, {})
+        # Reuse only when *every* shard constant has a fresh, objective-
+        # covered row — else recompute (a changed walk depth / walk type /
+        # identification tolerance, or a switched objective column).
+        if all(_reusable(bucket.get(c.name), current_fp, objective_name) for c in consts):
+            for c in consts:
+                stats.accumulate(bucket[c.name], c.name, objective_name)
+            stats.total += 1
+            continue
+
+        tasks.append(Tier1Task(
+            key=tid, shard_idx=pt.shard_idx, trajectory=traj, start=start,
+            constants=consts, cmf_id=pt.cmf_id, shard_id=pt.shard_id,
+            shard_encoding_str=pt.encoding_str,
+        ))
+    return _PlanResult(tasks, stats.total, dict(stats.identified_count), dict(stats.best_score), None)
+
+
+def _plan_shard_task(pt: _PlanTask):
+    """Stage-pool task: :func:`plan_shard` on the pool's shard ``pt.shard_idx``.
+
+    Caps numba's thread count at 1 for the call (restored after): the stage
+    already runs one worker per core, and the ``raycast`` sampler's
+    ``parallel=True`` kernel would otherwise start a thread per core in every
+    worker.  Never raises — a failure comes back as :class:`TaskError`.
+    """
+    try:
+        import numba
+        threads = numba.get_num_threads()
+        numba.set_num_threads(1)
+        try:
+            return plan_shard(stage_shard(pt.shard_idx), pt)
+        finally:
+            numba.set_num_threads(threads)
+    except Exception as e:  # noqa: BLE001 — one bad shard must not abort the stage
+        return TaskError(pt.key, f"{type(e).__name__}: {e}")
 
 
 def _analysis_walk_task():
