@@ -188,7 +188,7 @@ class AnalyzerModV1(AnalyzerModScheme):
                     self._compute_walks(pool, runs, tasks)
         else:
             tasks = self._merge_plans(
-                runs, (plan_shard(run.shard, pt) for run, pt in zip(runs, plan_tasks))
+                runs, (_plan_safely(run.shard, pt) for run, pt in zip(runs, plan_tasks))
             )
             if tasks:
                 with StagePool([r.shard for r in runs], workers=min(budget, len(tasks))) as pool:
@@ -201,6 +201,7 @@ class AnalyzerModV1(AnalyzerModScheme):
         shard_objects: Dict[str, Shard] = {run.shard_id: run.shard for run in runs}
 
         self._report(listing, shard_const_best)
+        _report_skipped(runs)
 
         # Persist the actually-found constants into the per-CMF shard JSONL so the
         # cached records (and any no-extractor rerun) reflect only constants that an
@@ -246,14 +247,12 @@ class AnalyzerModV1(AnalyzerModScheme):
         tasks: List[Tier1Task] = []
         bar = SmartTQDM(plans, total=len(runs), desc='Sampling shards', **sys_config.TQDM_CONFIG)
         for run, plan in zip(runs, bar):
-            if isinstance(plan, TaskError):
-                Logger(f"Skipping shard {run.shard_id}: planning failed: {plan.message}",
-                       Logger.Levels.warning).log()
+            reason = (f"planning failed: {plan.message}" if isinstance(plan, TaskError)
+                      else plan.skip_reason)
+            if reason is not None:
+                Logger(f"Skipping shard {run.shard_id}: {reason}", Logger.Levels.warning).log()
                 run.skipped = True
-                continue
-            if plan.skip_reason is not None:
-                Logger(f"Skipping shard {run.shard_id}: {plan.skip_reason}", Logger.Levels.warning).log()
-                run.skipped = True
+                run.skip_reason = reason
                 continue
             run.total = plan.reused
             run.identified_count.update(plan.identified_count)
@@ -420,6 +419,7 @@ class _ShardRun:
     jsonl_path: str
     total: int = 0
     skipped: bool = False
+    skip_reason: Optional[str] = None
     identified_count: Dict[str, int] = field(default_factory=lambda: defaultdict(int))
     best_score: Dict[str, Optional[float]] = field(default_factory=dict)
 
@@ -559,12 +559,76 @@ def _plan_shard_task(pt: _PlanTask):
         import numba
         threads = numba.get_num_threads()
         numba.set_num_threads(1)
-        try:
-            return plan_shard(stage_shard(pt.shard_idx), pt)
-        finally:
+    except Exception:  # noqa: BLE001 — numba missing / no threading layer: run as is
+        threads = None
+    try:
+        return _plan_safely(stage_shard(pt.shard_idx), pt)
+    finally:
+        if threads is not None:
             numba.set_num_threads(threads)
+
+
+def _plan_safely(shard: Shard, pt: _PlanTask):
+    """:func:`plan_shard` that never raises: a failure becomes a :class:`TaskError`,
+    so the stage skips that shard (with a warning) instead of aborting.  Planning is
+    deterministic, so retrying the same shard would fail the same way; a worker
+    *death* is retried by the pool itself (fewer workers, then alone) first."""
+    try:
+        return plan_shard(shard, pt)
     except Exception as e:  # noqa: BLE001 — one bad shard must not abort the stage
         return TaskError(pt.key, f"{type(e).__name__}: {e}")
+
+
+def _fmt_point(values) -> str:
+    """``(a, b, …)`` of sympy/int values (a 1-tuple keeps its comma)."""
+    return "(" + ", ".join(values) + ("," if len(values) == 1 else "") + ")"
+
+
+def _report_skipped(runs: List["_ShardRun"]) -> None:
+    """End-of-stage summary of the skipped shards, with what is needed to rerun each.
+
+    One warning (structured event ``analysis_shards_skipped``, so the run monitor
+    keeps it) listing per shard its id, CMF, encoding, reason and start point —
+    absolute, and relative to the CMF's shift as the formatters'
+    ``selected_start_points`` take it (``only_selected=True`` then extracts only
+    that shard; pass its ``selected_trajectories`` too when the shard had one).
+    Nothing is logged when no shard was skipped.
+
+    :param runs: The stage's shard states.
+    """
+    skipped = [r for r in runs if r.skipped]
+    if not skipped:
+        return
+    entries, lines = [], []
+    for run in skipped:
+        shard = run.shard
+        entry = {"shard_id": run.shard_id, "cmf_name": shard.cmf_name, "encoding": run.encoding_str,
+                 "reason": run.skip_reason or "unknown"}
+        try:
+            interior = shard.get_interior_point()
+            entry["start_point"] = [str(interior[s]) for s in shard.symbols]
+            entry["selected_start_point"] = [str(interior[s] - shard.shift[s]) for s in shard.symbols]
+        except Exception as e:  # noqa: BLE001 — the summary must not fail the stage
+            entry["start_point"] = entry["selected_start_point"] = None
+            entry["reason"] += f" (start point unavailable: {e})"
+        traj = getattr(shard, "selected_trajectory", None)
+        if traj is not None:
+            entry["selected_trajectory"] = [str(traj[s]) for s in shard.symbols]
+        entries.append(entry)
+        rerun = ("start point unavailable" if entry["selected_start_point"] is None else
+                 f"selected_start_points=[{_fmt_point(entry['selected_start_point'])}]"
+                 + (f", selected_trajectories=[{_fmt_point(entry['selected_trajectory'])}]"
+                    if "selected_trajectory" in entry else "")
+                 + f" (absolute start {_fmt_point(entry['start_point'])})")
+        lines.append(f"  - shard {run.shard_id} (cmf {shard.cmf_name}, encoding {run.encoding_str}): "
+                     f"{rerun}; reason: {entry['reason']}")
+    Logger.event(
+        "analysis_shards_skipped",
+        f"Analysis skipped {len(skipped)} of {len(runs)} shard(s). To rerun one alone, pass its start "
+        f"point to the CMF formatter with only_selected=True:\n" + "\n".join(lines),
+        Logger.Levels.warning,
+        shards=entries,
+    )
 
 
 def _analysis_walk_task():

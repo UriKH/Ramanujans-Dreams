@@ -222,3 +222,33 @@ class TestSkippedShards:
         caplog.set_level(logging.INFO)
         _analyse(shards[:2], tmp_path, monkeypatch)
         assert _skip_summaries(caplog) == []
+
+    def test_summary_start_point_reruns_the_same_shard(self, env, tmp_path, monkeypatch, caplog):
+        """The printed recipe works on a *shifted* CMF: ``selected_start_points=[<summary
+        point>]`` with ``only_selected=True`` extracts exactly the skipped shard."""
+        import logging
+        import sympy as sp
+        from dreamer.extraction.extractor import ShardExtractor
+        from dreamer.loading import BaseCMF
+        from ramanujantools.cmf import pFq as _rt_pFq
+
+        shifts = [sp.Rational(1, 2), 0, 0]
+        monkeypatch.setattr(config.extraction, "STRATEGY", "heuristic")
+        monkeypatch.setattr(config.extraction, "LOAD_SHARD_CACHE", False)
+
+        def extract(**kw):
+            cmf = BaseCMF(LOG2, "pFq_2_1_-1", _rt_pFq(2, 1, -1), shifts=shifts, **kw).to_cmf()
+            return ShardExtractor([LOG2], cmf).extract()
+
+        target = sorted(extract(), key=lambda s: derive_cmf_and_shard_ids(s)[1])[0]
+        assert any(target.shift[s] != 0 for s in target.symbols), "shift not applied — test is vacuous"
+
+        _workers(monkeypatch, 1)
+        caplog.set_level(logging.INFO)
+        _analyse([_broken(target)], tmp_path, monkeypatch)   # planning fails ⇒ nothing is walked
+        [entry] = _skip_summaries(caplog)[0].fields["shards"]
+        assert entry["selected_start_point"] != entry["start_point"]
+
+        point = tuple(sp.sympify(x) for x in entry["selected_start_point"])
+        rerun = extract(selected_start_points=[point], only_selected=True)
+        assert [derive_cmf_and_shard_ids(s)[1] for s in rerun] == [entry["shard_id"]]

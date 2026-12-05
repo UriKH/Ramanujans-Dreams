@@ -48,6 +48,12 @@ Planning — loading each shard's JSONL, sampling its trajectories and checking
 the cache — runs as one task per shard on a stage-wide process pool when there
 are several shards and several cores (in the main process otherwise). The plans
 are merged in shard order, so the result does not depend on the worker count.
+A shard whose planning fails (after the pool's own recovery from dead workers:
+fewer workers, then the task alone) is **skipped with a warning**, not fatal. At
+the end of the stage one warning (event `analysis_shards_skipped`) lists every
+skipped shard with its reason and start point, both absolute and relative to the
+CMF shift. To rerun exactly that shard, pass the relative point to the CMF
+formatter as `selected_start_points=[point]` with `only_selected=True`.
 Every trajectory that needs a walk — across **all** shards — is then computed on
 the same stage-wide process pool
 (sized by `config.system.TOTAL_CORES`, capped by `STAGE_POOL_WORKERS`), with
