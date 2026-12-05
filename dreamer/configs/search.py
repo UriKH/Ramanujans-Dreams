@@ -327,10 +327,17 @@ class SearchConfig(Configurable):
         default=True,
         metadata={"description": "Shard consolidation pass (2026-11-26): after a shard's search every identified "
                   "trajectory is offered the shard's distinct forms; a form enters only if it passes every "
-                  "identification check on that trajectory's own columns, then the same choice decides. The result "
-                  "then does not depend on the order trajectories were identified in (the shard cache shows a "
-                  "trajectory only the forms found before it). Columns go to a temporary file per row "
+                  "identification check on that trajectory's own columns, and the highest δ replaces the row's form "
+                  "only when it beats the row's own δ (a row's δ never drops). The result then does not depend on "
+                  "the order trajectories were identified in (the shard cache shows a trajectory only the forms found "
+                  "before it). Rows run on the searcher's process pool. Columns go to a temporary file per row "
                   "(<shard>.jsonl.consolidate/), removed after the pass; changed rows get a patch line."},
+    )
+    CONSOLIDATION_MAX_FORMS: int = field(
+        default=10,
+        metadata={"description": "Shard consolidation pass: at most this many forms per constant are offered to the "
+                  "rows — the shard's forms with the best δ any of its rows reached (a pass costs rows × forms; "
+                  "user 2026-12-05: 'Limit by a big factor - e.g. 10 best delta forms'). 0: all forms."},
     )
 
     ENABLE_MICRO_HILL_CLIMB: bool = field(

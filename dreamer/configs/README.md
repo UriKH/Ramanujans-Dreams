@@ -151,7 +151,8 @@ The largest category. Shared knobs plus one block per optimiser
 | `SEARCH_MAX_TRAJ_LEN` / `SEARCH_TRAJ_NORM` | Cap on trajectory length (bounds symbolic cost) and the norm it's measured in. |
 | `SAMPLING_METHOD` | Sampler for the default hedgehog searcher. |
 | `TIER2_ATTRIBUTES` | Background-worker attributes computed during search (empty ⇒ no subprocesses). |
-| `CONSOLIDATE_SHARD_FORMS` | Shard consolidation pass (default on): after a shard's search every identified trajectory is offered the shard's distinct forms; a form enters only if it passes every identification check on that trajectory's own columns, then the same choice decides — the result does not depend on the identification order. Columns go to a temporary file per row (`<shard>.jsonl.consolidate/`, removed after the pass); changed rows get a patch line. |
+| `CONSOLIDATE_SHARD_FORMS` | Shard consolidation pass (default on): after a shard's search every identified trajectory is offered the shard's distinct forms; a form enters only if it passes every identification check on that trajectory's own columns, and the highest δ replaces the row's form only when it beats the row's own δ (a row's δ never drops) — the result does not depend on the identification order. Rows run on the searcher's process pool. Columns go to a temporary file per row (`<shard>.jsonl.consolidate/`, removed after the pass); changed rows get a patch line. |
+| `CONSOLIDATION_MAX_FORMS` | Shard consolidation pass: at most this many forms per constant are offered (default 10) — the shard's forms with the best δ any of its rows reached. 0: all forms. |
 | `ENABLE_MICRO_HILL_CLIMB` | The shared resolution-doubling finalization endgame after every method. |
 | `GA_*` | Genetic-algorithm knobs. |
 | `SA_*` | Small-Angle search knobs. |

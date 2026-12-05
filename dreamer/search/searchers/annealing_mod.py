@@ -220,7 +220,7 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
             output_path=output_path,
         )
         # shard consolidation pass (no-op unless rows recorded columns)
-        consolidate_shard(output_path, identified_consts)
+        consolidate_shard(output_path, identified_consts, pool=eval_pool)
     finally:
         if eval_pool is not None:
             eval_pool.close()

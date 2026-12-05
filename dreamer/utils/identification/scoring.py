@@ -18,6 +18,7 @@ from functools import cached_property, lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 import sympy as sp
+from flint import fmpz
 
 from dreamer.utils.constants.high_precision import high_precision
 
@@ -116,6 +117,12 @@ def pow10(precision: int) -> int:
     return 10 ** int(precision)
 
 
+@lru_cache(maxsize=64)
+def _pow10_fmpz(precision: int) -> fmpz:
+    """:return: 10^P as a FLINT integer (cached like :func:`pow10`)."""
+    return fmpz(10) ** int(precision)
+
+
 @dataclass(frozen=True)
 class FormScore:
     """Score of a form on one column: correct digits of p·v/q·v, whether the precision resolved them, and (only
@@ -144,14 +151,15 @@ def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
     num, den = column.dot(p), column.dot(q)
     if den == 0:
         return None
-    e = abs(num * pow10(precision) - lint * den)
+    # products and gcd of numbers with up to ~10^5 digits in FLINT (asymptotically fast; Python's are 10–30× slower)
+    f_num, f_den = fmpz(num), fmpz(den)
+    e = int(abs(f_num * _pow10_fmpz(precision) - fmpz(lint) * f_den))
     resolved = e >= 2 * abs(den)
     digits = float(precision) if e == 0 else precision + log10_int(abs(den)) - log10_int(e)
     if not resolved:
         digits = min(digits, float(precision))
     if not with_delta:
         return FormScore(digits=digits, delta=None, resolved=resolved, denominator=None, den_abs=abs(den))
-    g = math.gcd(num, den)
-    Q = abs(den // g)
+    Q = int(abs(f_den // f_num.gcd(f_den)))
     delta = (-1 + digits / log10_int(Q)) if Q > 1 else None
     return FormScore(digits=digits, delta=delta, resolved=resolved, denominator=Q, den_abs=abs(den))
