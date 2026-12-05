@@ -175,7 +175,7 @@ class SearcherModV1(SearcherModScheme):
                 shard_idx=shard_idx,
             )
         # shard consolidation pass, after the writer flushed (no-op unless rows recorded columns)
-        consolidate_shard(output_path, identified_consts)
+        consolidate_shard(output_path, identified_consts, pool=pool)
 
         Logger(
             f"Finished deep search on shard {shard_id}",

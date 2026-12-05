@@ -10,6 +10,8 @@ found before it).  Data: ``context/investigations/identify_lll/cmf_test/cache_ch
 """
 import json
 import os
+import pickle
+import shutil
 
 import pytest
 import sympy as sp
@@ -40,11 +42,14 @@ def _columns(direction, depth=1000):
     return {d: IntegerColumn.from_rationals(walk_column(START, direction, d, cmf=_cmf())) for d in depths}
 
 
-class TestRechoose:
+class TestChooseBestDelta:
+    """Choice A (user 2026-12-05: "Do A"): among the offered forms that pass every check on THIS trajectory's columns,
+    the one with the highest δ at the held-out depth."""
+
     @pytest.mark.timeout(600)
-    def test_shard_form_with_the_better_choice_wins(self):
+    def test_shard_form_with_the_better_delta_wins(self):
         cols = _columns(DIR_2)
-        r = pl.rechoose(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
+        r = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
         assert r.reason == pl.Reason.IDENTIFIED
         assert _canon(r.form) == _canon(BETTER)
         assert r.delta > 0.1
@@ -52,8 +57,8 @@ class TestRechoose:
     @pytest.mark.timeout(600)
     def test_order_of_the_offered_forms_does_not_matter(self):
         cols = _columns(DIR_2)
-        a = pl.rechoose(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
-        b = pl.rechoose(cols, [BETTER, COLD], sp.log(2), pl.IdentifySettings(), depth=1000)
+        a = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
+        b = pl.choose_best_delta(cols, [BETTER, COLD], sp.log(2), pl.IdentifySettings(), depth=1000)
         assert _canon(a.form) == _canon(b.form) and a.delta == pytest.approx(b.delta, abs=1e-12)
 
     @pytest.mark.timeout(600)
@@ -62,10 +67,22 @@ class TestRechoose:
         significance rule charges for the coefficient size); it is never chosen, whatever its source."""
         huge = (tuple(x + 10 ** 300 * (i == 0) for i, x in enumerate(COLD[0])), COLD[1])
         cols = _columns(DIR_2)
-        r = pl.rechoose(cols, [huge, COLD], sp.log(2), pl.IdentifySettings(), depth=1000)
+        r = pl.choose_best_delta(cols, [huge, COLD], sp.log(2), pl.IdentifySettings(), depth=1000)
         assert _canon(r.form) == _canon(COLD)
-        r = pl.rechoose(cols, [huge], sp.log(2), pl.IdentifySettings(), depth=1000)
+        r = pl.choose_best_delta(cols, [huge], sp.log(2), pl.IdentifySettings(), depth=1000)
         assert r.reason != pl.Reason.IDENTIFIED and r.form is None
+
+    @pytest.mark.timeout(600)
+    def test_given_dependences_give_the_same_choice(self):
+        """The identification's dependences, stored with the row, replace the LLL recomputation (user 2026-12-05:
+        "you can store the dependences if these are not too big")."""
+        cols = _columns(DIR_2)
+        s = pl.IdentifySettings()
+        depths = sorted({round(f * 1000) for f in s.convergence_fractions} | {999, 1000})
+        deps = pl._dependences(cols[1000], cols[depths[0]], s)
+        a = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), s, depth=1000)
+        b = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), s, depth=1000, dependences=deps)
+        assert _canon(a.form) == _canon(b.form) and a.delta == b.delta
 
 
 class TestConsolidateShard:
@@ -129,3 +146,249 @@ class TestConsolidateShard:
                                      start=s_pos, direction=d_pos, constants=[R.log(2)])
         assert dtos[0].identified
         assert os.listdir(str(tmp_path)) == []
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# R50 (consolidation pass cost), user 2026-12-05: never a lower δ, parallel rows, the 10 best-δ forms, stored
+# dependences, the row's own form not re-scored.
+
+def _build_shard(folder):
+    """The two rows of shard 4140 (#2 alone finds COLD, #4 finds BETTER), recorded as a shard search does."""
+    from ramanujantools import Position
+    from dreamer.configs import config
+    from dreamer.search.searchers import shard_consolidation as sc
+    from dreamer.utils.constants import ready_made_consts as R
+    from dreamer.utils.multi_processing import write_jsonl_line
+    from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(folder))
+        mp.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+        mp.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+        cmf = _cmf()
+        keys = list(cmf.matrices.keys())
+        const = R.log(2)
+        out = os.path.join(str(folder), "shard-test.jsonl")
+        sc.start_consolidation(out)
+        with open(out, "w") as fh:
+            for direction in (DIR_2, DIR_4):
+                d_pos, s_pos = Position(dict(zip(keys, direction))), Position(dict(zip(keys, START)))
+                h = TrajectoryAttributesHandler.from_cmf(cmf, d_pos, s_pos, constant=const.value_sympy, walk_type=1)
+                for dto in build_trajectory_dtos(h, cmf_id="cmf", shard_id="shard-test", cmf_name="4f3",
+                                                 shard_encoding_str="enc", start=s_pos, direction=d_pos,
+                                                 constants=[const]):
+                    write_jsonl_line(dto, fh)
+    return out, const
+
+
+@pytest.fixture(scope="module")
+def built_shard(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("shard4140")
+    out, const = _build_shard(folder)
+    return folder, out, const
+
+
+@pytest.fixture
+def shard_copy(built_shard, tmp_path):
+    """A fresh copy of the built shard (JSONL + row files) per test."""
+    folder, out, const = built_shard
+    dst = tmp_path / "copy"
+    shutil.copytree(folder, dst)
+    return str(dst / os.path.basename(out)), const
+
+
+def _row_files(out):
+    from dreamer.search.searchers import shard_consolidation as sc
+    d = sc.consolidation_dir(out)
+    return {f: os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".pkl")}
+
+
+def _read(path):
+    with open(path, "rb") as fh:
+        return pickle.load(fh)
+
+
+def _patches(out):
+    rows = []
+    for line in open(out):
+        r = json.loads(line)
+        if "consolidated" in str(r.get("identify_note") or ""):
+            rows.append(r)
+    return rows
+
+
+class TestNeverLowerDelta:
+    @pytest.mark.timeout(900)
+    def test_a_form_with_a_lower_delta_never_replaces_the_rows_form(self, shard_copy):
+        """#2's own δ raised above what BETTER reaches there (0.152): the pass must keep #2's form."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        for path in _row_files(out).values():
+            rec = _read(path)
+            if _canon(rec["form"]) == _canon(COLD):
+                rec["delta"] = 0.5
+                with open(path, "wb") as fh:
+                    pickle.dump(rec, fh)
+        assert sc.consolidate_shard(out, [const]) == 0
+        assert _patches(out) == []
+
+    @pytest.mark.timeout(900)
+    def test_patch_delta_is_above_the_rows_own_delta(self, shard_copy):
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        own = {_read(p)["trajectory_id"]: _read(p)["delta"] for p in _row_files(out).values()}
+        assert sc.consolidate_shard(out, [const]) == 1
+        (patch,) = _patches(out)
+        assert patch["delta"] > own[patch["trajectory_id"]]
+
+
+    @pytest.mark.timeout(900)
+    def test_float_noise_is_not_a_gain(self, shard_copy):
+        """Equivalent forms reach the same δ up to float rounding (2e-16 seen on π/√3 shard 36d7): no patch for that."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.identification.scoring import IntegerColumn
+        out, const = shard_copy
+        for path in _row_files(out).values():
+            rec = _read(path)
+            if _canon(rec["form"]) == _canon(COLD):
+                cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
+                r = pl.choose_best_delta(cols, [BETTER], const.value_sympy, rec["settings"], depth=rec["fit_depth"])
+                rec["delta"] = r.delta - 2e-16
+                with open(path, "wb") as fh:
+                    pickle.dump(rec, fh)
+        assert sc.consolidate_shard(out, [const]) == 0
+
+
+class TestStoredDependences:
+    @pytest.mark.timeout(900)
+    def test_row_file_holds_the_identifications_dependences(self, shard_copy):
+        """Stored dependences equal the recomputation on the stored columns (same depth, same settings)."""
+        from dreamer.utils.identification.scoring import IntegerColumn
+        out, _ = shard_copy
+        for path in _row_files(out).values():
+            rec = _read(path)
+            assert "dependences" in rec and rec["dependences"] is not None
+            cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
+            N, s = rec["fit_depth"], rec["settings"]
+            shallow = min(round(f * N) for f in s.convergence_fractions)
+            unit = rec.get("unit_levels")
+            top = None if not unit else pl._top_level(pl.EigenInfo(top_tie=False, unit_levels=tuple(unit)), N)
+            assert [tuple(d) for d in rec["dependences"]] == pl._dependences(cols[N], cols[shallow], s, top_level=top)
+
+
+class TestOfferedForms:
+    def test_best_delta_forms_capped_and_ranked(self, tmp_path, monkeypatch):
+        """Forms ranked by the best δ any row of the shard reached with them, at most CONSOLIDATION_MAX_FORMS; later
+        lines of the JSONL win (patches)."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        out = tmp_path / "s.jsonl"
+        rows = []
+        for i in range(15):          # form i reached δ i/100 on row t{i}
+            rows.append({"trajectory_id": f"t{i}", "constant": "c", "identified": True, "delta": i / 100,
+                         "p_vector": [1, i + 1], "q_vector": [1, i + 2]})
+        rows.append({"trajectory_id": "t99", "constant": "c", "identified": True, "delta": 0.99,
+                     "p_vector": [1, 1], "q_vector": [1, 2]})     # form 0 also reached 0.99 elsewhere
+        rows.append({"trajectory_id": "t14", "constant": "c", "identified": False, "delta": None})  # later line wins
+        rows.append({"trajectory_id": "u", "constant": "d", "identified": True, "delta": 0.1,
+                     "p_vector": [1, 7], "q_vector": [1, 9]})
+        out.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        monkeypatch.setattr(config.search, "CONSOLIDATION_MAX_FORMS", 10)
+        forms = sc.shard_forms(str(out))
+        assert set(forms) == {"c", "d"}
+        assert forms["c"][0] == ((1, 1), (1, 2))                         # best δ 0.99
+        assert forms["c"][1:] == [((1, i + 1), (1, i + 2)) for i in range(13, 4, -1)]   # t14 dropped
+        assert len(forms["c"]) == 10 and forms["d"] == [((1, 7), (1, 9))]
+
+    @pytest.mark.timeout(900)
+    def test_own_form_is_not_offered_again(self, shard_copy, monkeypatch):
+        """The row's own form is already scored (its stored δ): only the other forms are rescored."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        offered = []
+        real = pl.choose_best_delta
+
+        def spy(cols, forms, *a, **k):
+            offered.append([_canon(f) for f in forms])
+            return real(cols, forms, *a, **k)
+        monkeypatch.setattr(pl, "choose_best_delta", spy)
+        sc.consolidate_shard(out, [const])
+        assert sorted(offered) == sorted([[_canon(BETTER)], [_canon(COLD)]])
+
+
+class TestParallel:
+    @pytest.mark.timeout(900)
+    def test_pool_gives_the_same_patches_as_serial(self, built_shard, tmp_path):
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.resilient_pool import ResilientPool
+        folder, out, const = built_shard
+        results = []
+        for name, use_pool in (("serial", False), ("pool", True)):
+            dst = tmp_path / name
+            shutil.copytree(folder, dst)
+            o = str(dst / os.path.basename(out))
+            if use_pool:
+                pool = ResilientPool(2, name="consolidation test pool")
+                try:
+                    n = sc.consolidate_shard(o, [const], pool=pool)
+                finally:
+                    pool.close()
+                    pool.join()
+            else:
+                n = sc.consolidate_shard(o, [const])
+            results.append((n, sorted(json.dumps(p, sort_keys=True) for p in _patches(o))))
+            assert not os.path.exists(sc.consolidation_dir(o))
+        assert results[0] == results[1] and results[0][0] == 1
+
+
+class TestDefaults:
+    def test_all_forms_by_default(self, tmp_path):
+        """User 2026-12-05: "No cap — set the default to 0." (the cap stays as a knob)."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        assert config.search.CONSOLIDATION_MAX_FORMS == 0
+        out = tmp_path / "s.jsonl"
+        out.write_text("\n".join(json.dumps({"trajectory_id": f"t{i}", "constant": "c", "identified": True,
+                                             "delta": i / 100, "p_vector": [1, i + 1], "q_vector": [1, i + 2]})
+                                 for i in range(25)) + "\n")
+        assert len(sc.shard_forms(str(out))["c"]) == 25
+
+    def test_on_by_default_with_an_off_knob(self, tmp_path, monkeypatch):
+        """User 2026-12-05: "By default turn on the consolidation part but add a knob for terning it off"."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        assert config.search.CONSOLIDATE_SHARD_FORMS is True
+        out = str(tmp_path / "s.jsonl")
+        monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", False)
+        sc.start_consolidation(out)
+        assert not os.path.exists(sc.consolidation_dir(out))
+        assert sc.consolidate_shard(out, []) == 0
+
+
+class TestMonitor:
+    @pytest.mark.timeout(900)
+    def test_pass_is_a_monitor_task(self, shard_copy, monkeypatch):
+        """User 2026-12-05: "add the monitor task too" — a "consolidation shard …" node with one step per row,
+        and its counts in the shard_end event."""
+        from runmon import events as ev
+        from runmon.progress import TaskNode
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils import monitoring
+        out, const = shard_copy
+        steps = []
+        real = TaskNode.advance
+
+        def spy(self, n=1):
+            steps.append(n)
+            real(self, n)
+        monkeypatch.setattr(TaskNode, "advance", spy)
+        run_dir = monitoring.start_run("consolidation")
+        try:
+            with monitoring.stage("search"):
+                assert sc.consolidate_shard(out, [const]) == 1
+        finally:
+            monitoring.end_run()
+        ends = [e for e in ev.iter_events(os.path.join(run_dir, "events.jsonl"))
+                if e["kind"] == "shard_end" and e["f"].get("label") == "consolidation"]
+        assert len(ends) == 1 and ends[0]["f"]["status"] == "done"
+        assert ends[0]["f"]["metrics"]["changed"] == 1 and ends[0]["f"]["metrics"]["rows"] == 2
+        assert sum(steps) == 2

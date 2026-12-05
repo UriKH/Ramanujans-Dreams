@@ -12,19 +12,25 @@ How:
 
 * a searcher calls :func:`start_consolidation` at the start of a shard (creates the folder);
 * while searching, :func:`record_columns` writes, per identified (trajectory, constant) row, the integer walk columns
-  the pipeline used (0.9N, 0.95N, N−1, N and the held-out depth), the settings and the eigen levels to a temporary
-  file ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory (user: "Use a
-  temporary file so nothing is stored in memory"); one file per row, so parallel workers never share a file;
-* after the shard's search, :func:`consolidate_shard` reads them one at a time and, when the shard holds more than
-  one distinct form for a constant, offers all of them to every row through
-  :func:`~dreamer.utils.identification.pipeline.rechoose`: a form enters only if it passes every check an LLL
-  candidate passes on that row's own columns (structural, significance — which charges for the coefficient size —,
-  required digits, convergence, held-out), then the same "level" choice decides.  A changed row gets a patch line
-  appended to the shard JSONL (readers merge by (trajectory_id, constant), later lines win); the temporary folder is
-  removed.
+  the pipeline used (0.9N, 0.95N, N−1, N and the held-out depth), the settings, the eigen levels and the column's
+  dependences (when small; they spare the LLL ladder) to a temporary file
+  ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory (user: "Use a temporary file
+  so nothing is stored in memory"); one file per row, so parallel workers never share a file;
+* after the shard's search, :func:`consolidate_shard` takes the shard's forms from its JSONL, ranked by the best δ any
+  row reached with them — all of them by default (user 2026-12-05: "No cap — set the default to 0"; the knob
+  ``search.CONSOLIDATION_MAX_FORMS`` caps them) —, and offers every row the ones other than its own (its own is already scored:
+  the stored δ) through :func:`~dreamer.utils.identification.pipeline.choose_best_delta`: a form enters only if it
+  passes every check an LLL candidate passes on that row's own columns (structural, significance — which charges for
+  the coefficient size —, required digits, convergence, held-out, line rule); the highest δ wins, and the row is
+  changed only when it beats the row's own δ (by more than float rounding) — a row's δ never drops (user 2026-12-05: "delta should never become
+  worse for a trajectory with a good form!").  Rows run on the searcher's process pool when it passes one (user
+  2026-12-05: "Parallelize the consolidation pass").  A changed row gets a patch line appended to the shard JSONL
+  (readers merge by (trajectory_id, constant), later lines win); the temporary folder is removed.  The pass is a
+  run-monitor task ("consolidation shard …", one step per row; rows / forms / changed / failed as metrics).
 
-Cost: a few tens of KB per identified row on disk (two columns of thousands of digits per entry), a millisecond-scale
-rescoring per (form, row), no walk and no LLL call.  Off with ``search.CONSOLIDATE_SHARD_FORMS = False``.
+Cost: ~0.5–2 MB per identified row on disk at depths 1000–4000 (columns of 10^4–10^5 digits); per row and offered
+form a few big-integer products (FLINT) and, for a form passing the cheap checks, one gcd; no walk, no LLL call when
+the dependences were stored.  Off with ``search.CONSOLIDATE_SHARD_FORMS = False``.
 """
 from __future__ import annotations
 
@@ -33,10 +39,17 @@ import os
 import pickle
 import re
 import shutil
+import time
 from typing import Dict, List, Optional, Sequence
 
 from dreamer.configs import config
 from dreamer.utils.logger import Logger
+
+#: Dependences larger than this (decimal digits over all entries) are not stored; the pass recomputes them.
+MAX_STORED_DEPENDENCE_DIGITS = 100_000
+#: A δ gain at or below this is float rounding, not a better form (equivalent forms differ by ~2e-16; π/√3 shard
+#: 36d7, 2026-12-05): no patch.
+MIN_DELTA_GAIN = 1e-9
 
 
 def consolidation_dir(output_path: str) -> str:
@@ -93,10 +106,14 @@ def record_columns(handler, result, *, output_path: str, trajectory_id: str, con
         ic = IntegerColumn.from_rationals(col)
         cols[d] = (list(ic.a), ic.denominator)
     eig = handler._eigen_info()
+    deps = [[int(x) for x in d] for d in (r.dependences or [])]
+    if sum(len(str(abs(x))) for d in deps for x in d) > MAX_STORED_DEPENDENCE_DIGITS:
+        deps = None                                    # too big to store: the pass recomputes them
     rec = {"trajectory_id": trajectory_id, "constant": constant_name, "fit_depth": N,
            "form": [[int(x) for x in r.form[0]], [int(x) for x in r.form[1]]], "delta": r.delta,
            "columns": cols, "settings": settings,
-           "unit_levels": tuple(eig.unit_levels) if eig is not None else None}
+           "unit_levels": tuple(eig.unit_levels) if eig is not None else None,
+           "dependences": deps}
     folder = consolidation_dir(output_path)
     if not os.path.isdir(folder):          # no shard search started the pass (see start_consolidation)
         return None
@@ -119,62 +136,131 @@ def _load(path: str) -> dict:
         return pickle.load(fh)
 
 
-def consolidate_shard(output_path: str, constants: Sequence) -> int:
+def shard_forms(output_path: str) -> Dict[str, List[tuple]]:
     """
-    Offer every identified row of the shard the shard's distinct forms (see the module docstring), append a patch
-    line for every row whose choice changes, and remove the temporary folder.
+    The shard's distinct forms per constant, from its JSONL (rows merged by (trajectory_id, constant), later lines
+    win), ranked by the best δ any row reached with the form (ties: a fixed order), at most
+    ``search.CONSOLIDATION_MAX_FORMS`` per constant (0 or None: all).
+    :param output_path: The shard's JSONL path.
+    :return: constant name → canonical forms (p, q), best first.
+    """
+    rows: Dict[tuple, dict] = {}
+    with open(output_path) as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue                                   # a torn last line of a killed run
+            if isinstance(r, dict):
+                rows[(r.get("trajectory_id"), r.get("constant"))] = r
+    best: Dict[str, Dict[tuple, float]] = {}
+    for (_, const), r in rows.items():
+        if not r.get("identified") or r.get("delta") is None or not r.get("p_vector") or not r.get("q_vector"):
+            continue
+        try:
+            form = _canon((r["p_vector"], r["q_vector"]))
+        except (TypeError, ValueError):                    # a non-integer coefficient: not an LLL form
+            continue
+        per = best.setdefault(const, {})
+        per[form] = max(per.get(form, -float("inf")), float(r["delta"]))
+    limit = getattr(config.search, "CONSOLIDATION_MAX_FORMS", 0) or None
+    return {c: sorted(per, key=lambda f: (-per[f], f))[:limit] for c, per in best.items()}
+
+
+def _consolidate_row(task):
+    """
+    Pool task: offer one row the shard's other forms; a patch line when the best of them beats the row's own δ.
+    :param task: ``(row file, {constant name: (forms, value)})``.
+    :return: The patch dict, None (no change), or :class:`~dreamer.utils.stage_pool.TaskError`.
+    """
+    from dreamer.utils.identification import pipeline as pl
+    from dreamer.utils.identification.scoring import IntegerColumn
+    from dreamer.utils.stage_pool import TaskError
+    from dreamer.utils.storage.trajectory_attributes import _pq_to_jsonsafe
+    path, table = task
+    try:
+        rec = _load(path)
+        entry = table.get(rec["constant"])
+        if entry is None or rec.get("delta") is None:
+            return None
+        forms, value = entry
+        own = _canon(rec["form"])
+        offered = [f for f in forms if f != own]           # the own form is already scored: its stored δ
+        if not offered:
+            return None
+        cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
+        eig = (pl.EigenInfo(top_tie=False, unit_levels=tuple(rec["unit_levels"]))
+               if rec.get("unit_levels") else None)
+        r = pl.choose_best_delta(cols, offered, value, rec["settings"], depth=rec["fit_depth"], eigen=eig,
+                                 dependences=rec.get("dependences"))
+        if (r.reason != pl.Reason.IDENTIFIED or r.delta is None or not r.delta > rec["delta"] + MIN_DELTA_GAIN
+                or _canon(r.form) == own):
+            return None
+        p, q = r.form
+        return {"trajectory_id": rec["trajectory_id"], "constant": rec["constant"], "identified": True,
+                "delta": float(r.delta), "p_vector": [_pq_to_jsonsafe(x) for x in p],
+                "q_vector": [_pq_to_jsonsafe(x) for x in q], "identify_digits": r.digits_fit,
+                "identify_excess": r.excess, "identify_line_deficit": r.line_deficit,
+                "identify_note": "consolidated: a form found on another trajectory of the shard "
+                                 f"(own form δ {rec['delta']:.4f})"}
+    except Exception as e:                                  # one bad row must not stop the shard's pass
+        return TaskError(os.path.basename(path), f"{type(e).__name__}: {e}")
+
+
+def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
+    """
+    Offer every identified row of the shard the shard's best-δ forms (see the module docstring), append a patch
+    line for every row whose δ improves, and remove the temporary folder.
     :param output_path: The shard's JSONL path.
     :param constants: The shard's constants (:class:`Constant`), to resolve the rows' constant names.
+    :param pool: The searcher's process pool (anything with ``imap(fn, tasks)``: the per-shard eval pool or the
+        stage pool); None runs the rows in this process.
     :return: The number of rows changed.
     """
     folder = consolidation_dir(output_path)
     if not os.path.isdir(folder):
         return 0
-    from dreamer.utils.identification import pipeline as pl
-    from dreamer.utils.identification.scoring import IntegerColumn
-    from dreamer.utils.storage.trajectory_attributes import _pq_to_jsonsafe
-    by_name = {getattr(c, "name", str(c)): c for c in constants}
+    from dreamer.utils.stage_pool import TaskError
     changed = 0
     try:
+        t0 = time.time()
         files = sorted(f for f in os.listdir(folder) if f.endswith(".pkl"))
-        # distinct forms per constant (only the forms are kept in memory)
-        forms: Dict[str, List[tuple]] = {}
-        for f in files:
-            rec = _load(os.path.join(folder, f))
-            fl = forms.setdefault(rec["constant"], [])
-            cf = _canon(rec["form"])
-            if cf not in fl:
-                fl.append(cf)
-        patches = []
-        for f in files:
-            rec = _load(os.path.join(folder, f))
-            offered = sorted(forms.get(rec["constant"], []))
-            const = by_name.get(rec["constant"])
-            if len(offered) <= 1 or const is None:
-                continue
-            cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
-            eig = (pl.EigenInfo(top_tie=False, unit_levels=tuple(rec["unit_levels"]))
-                   if rec.get("unit_levels") else None)
-            value = const.value_sympy if hasattr(const, "value_sympy") else const
-            r = pl.rechoose(cols, offered, value, rec["settings"], depth=rec["fit_depth"], eigen=eig)
-            if r.reason != pl.Reason.IDENTIFIED or _canon(r.form) == _canon(rec["form"]):
-                continue
-            p, q = r.form
-            patches.append({
-                "trajectory_id": rec["trajectory_id"], "constant": rec["constant"], "identified": True,
-                "delta": float(r.delta), "p_vector": [_pq_to_jsonsafe(x) for x in p],
-                "q_vector": [_pq_to_jsonsafe(x) for x in q], "identify_digits": r.digits_fit,
-                "identify_excess": r.excess, "identify_line_deficit": r.line_deficit,
-                "identify_note": "consolidated: a form found on another trajectory of the shard "
-                                 f"(own form δ {rec['delta']:.4f})"})
+        forms = shard_forms(output_path) if files and os.path.exists(output_path) else {}
+        table = {}
+        for c in constants:
+            name = getattr(c, "name", str(c))
+            if len(forms.get(name, ())) > 1:               # one form only: every row already holds it
+                table[name] = (forms[name], c.value_sympy if hasattr(c, "value_sympy") else c)
+        if not table:
+            return 0
+        from dreamer.utils import monitoring
+        shard = os.path.basename(output_path)
+        n_forms = sum(len(f) for f, _ in table.values())
+        Logger(f"Shard consolidation {shard}: {len(files)} rows, {n_forms} forms offered", Logger.Levels.info).log()
+        tasks = ((os.path.join(folder, f), table) for f in files)
+        patches, errors = [], 0
+        # a monitor task (user 2026-12-05: "add the monitor task too"): one step per finished row
+        with monitoring.shard(shard[:-len(".jsonl")] if shard.endswith(".jsonl") else shard,
+                              total=len(files), label="consolidation") as node:
+            node.metric(rows=len(files), forms=n_forms, changed=0, failed=0)
+            results = pool.imap(_consolidate_row, tasks) if pool is not None else map(_consolidate_row, tasks)
+            for res in results:
+                if isinstance(res, TaskError):
+                    errors += 1
+                    Logger(f"Shard consolidation {shard}: row {res.key} skipped ({res.message})",
+                           Logger.Levels.warning).log()
+                elif res is not None:
+                    patches.append(res)
+                node.advance(1)
+                node.metric(changed=len(patches), failed=errors)
         if patches:
+            patches.sort(key=lambda r: (r["trajectory_id"], r["constant"]))     # same file for any pool order
             with open(output_path, "a") as fh:
                 for patch in patches:
                     fh.write(json.dumps(patch) + "\n")
         changed = len(patches)
-        Logger(f"Shard consolidation {os.path.basename(output_path)}: {len(files)} rows, "
-               f"{sum(len(v) for v in forms.values())} distinct forms, {changed} rows changed",
-               Logger.Levels.debug).log()
+        Logger(f"Shard consolidation {shard}: {changed} rows changed, {errors} failed, "
+               f"{time.time() - t0:.1f} s", Logger.Levels.info).log()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return changed

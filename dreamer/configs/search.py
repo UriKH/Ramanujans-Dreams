@@ -327,10 +327,18 @@ class SearchConfig(Configurable):
         default=True,
         metadata={"description": "Shard consolidation pass (2026-11-26): after a shard's search every identified "
                   "trajectory is offered the shard's distinct forms; a form enters only if it passes every "
-                  "identification check on that trajectory's own columns, then the same choice decides. The result "
-                  "then does not depend on the order trajectories were identified in (the shard cache shows a "
-                  "trajectory only the forms found before it). Columns go to a temporary file per row "
+                  "identification check on that trajectory's own columns, and the highest δ replaces the row's form "
+                  "only when it beats the row's own δ (a row's δ never drops). The result then does not depend on "
+                  "the order trajectories were identified in (the shard cache shows a trajectory only the forms found "
+                  "before it). Rows run on the searcher's process pool. Columns go to a temporary file per row "
                   "(<shard>.jsonl.consolidate/), removed after the pass; changed rows get a patch line."},
+    )
+    CONSOLIDATION_MAX_FORMS: int = field(
+        default=0,
+        metadata={"description": "Shard consolidation pass: at most this many forms per constant are offered to the "
+                  "rows — the shard's forms with the best δ any of its rows reached. 0 (default): all forms (user "
+                  "2026-12-05: 'No cap'). A pass costs ≈ rows × forms that pass the first checks: L2chi shard 567a, "
+                  "114 forms, ≈ 2 h on 32 Zeus cores; with 10 forms ≈ 20 min, but smaller δ gains."},
     )
 
     ENABLE_MICRO_HILL_CLIMB: bool = field(

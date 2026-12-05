@@ -256,15 +256,17 @@ def form_converges(cols: Dict[int, Sequence], form: Form, bound: sp.Rational) ->
     p, q = form
     bound = sp.Rational(bound)
     bp, bq = int(bound.p), int(bound.q)
+    from flint import fmpz        # cross products of numbers with up to ~10^5 digits: FLINT, not Python ints
     vals = []
     for d in sorted(cols):
         ic = cols[d] if isinstance(cols[d], IntegerColumn) else IntegerColumn.from_rationals(cols[d])
         den = ic.dot(q)
         if den == 0:
             return False
-        vals.append((ic.dot(p), den))
+        vals.append((fmpz(ic.dot(p)), fmpz(den)))
     if all(n * vals[0][1] == vals[0][0] * dd for n, dd in vals[1:]):
         return False
+    bp, bq = fmpz(bp), fmpz(bq)
     return all(abs(n1 * d2 - n2 * d1) * bq < bp * abs(d1 * d2) for (n1, d1), (n2, d2) in zip(vals, vals[1:]))
 
 
@@ -680,7 +682,7 @@ def _certified_top_level(cand: _Candidate, search: "_Search", source: ColumnSour
     |y⁽ʲ⁾_n| = |λ_j|ⁿ e^{o(n)}, so any form's error is a combination of the components and its digits grow at most at the
     top level log10|λ₁/λ_k| per step — the LLL ladder and rungs cannot return a faster form.  Measured part: the
     candidate's level at finite depth — its per-step digits at the held-out depth (a column it was not fitted to; the
-    measure of :func:`_select_level`) must be nearest the top unit level, and the top level must be resolved at N,
+    measure of :func:`_choose_by_level` step 3) must be nearest the top unit level, and the top level must be resolved at N,
     (u_top − u_next)·N ≥ ``digit_margin`` (a genuine form's offset is ≤ 3.8 digits, ``line_rule/``).  Not certified
     without exact eigen data, with a repeated top root, for joint targets, or when the candidate gains no digits.
     ``context/investigations/identify_lll/shard_replay/certified_p4.md``.
@@ -795,16 +797,17 @@ class _Held:
 
 
 def _held_scores(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Member],
-                 settings: IdentifySettings) -> Optional[_Held]:
+                 settings: IdentifySettings, with_delta: bool = True) -> Optional[_Held]:
     """
     The held-out gain and significance of one candidate (every member gains digits at the deeper column and holds
     significantly for one fixed vector), WITHOUT the line rule; None when that fails.
+    :param with_delta: Also compute δ and the reduced denominator (a gcd of huge integers); False leaves them None.
     """
     fixed_bar = math.log10(settings.lattices * len(members) / settings.alpha)
     digits, delta, deficit, log_den = [], None, -math.inf, None
     for mem, form, d_fit in zip(members, cand.forms, cand.member_digits):
         s = score(ic_held, form, mem.expr, int(2 * d_fit * settings.delta_depth_factor) + 100,
-                  with_delta=len(members) == 1)
+                  with_delta=with_delta and len(members) == 1)
         if s is None or not s.digits > d_fit:
             return None
         if sg.excess_from_score(ic_held, form, s.digits, s.den_abs, mem.value) <= fixed_bar:
@@ -934,7 +937,7 @@ def _exact_canonical(search: "_Search", win: _Candidate, columns: Sequence[Integ
 
 def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: IntegerColumn, depth: int,
                      d_depth: int, settings: IdentifySettings,
-                     unit_levels: Sequence[float] = (), explore: bool = True) -> Optional[Tuple[_Candidate, _Held]]:
+                     unit_levels: Sequence[float] = ()) -> Optional[Tuple[_Candidate, _Held]]:
     """
     The "level" choice (scalar target): a form that is a property of the trajectory's recurrence, the same at every
     fit depth once it holds the required digits (user 2026-11-26: "only the linear recurrence the trajectory produces
@@ -963,9 +966,6 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).  Then the
        canonical member modulo the EXACT dependences (:func:`_exact_canonical`): the same form whatever the pool or the
        margin.
-    ``explore=False`` (:func:`rechoose`): the choice among the accepted candidates only — no LLL call, no family
-    lattice, no combinations, no representative step (steps 1, 2, 5 and the level's extra calls are skipped): the
-    offered forms are already chosen representatives.
     :return: The chosen candidate and its held-out scores, or None when no candidate passes.
     """
     members, m_digits = search.members, settings.digit_margin
@@ -988,12 +988,6 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         return (held(c).digits - c.digits) / (d_depth - depth)
 
     columns = list(ics.values()) + [ic_held]
-    if not explore:
-        chosen = _select_level(search, held, passes, rate, unit_levels, depth, d_depth, m_digits)
-        if chosen is None:
-            return None
-        win = _exact_canonical(search, chosen[0], columns)
-        return win, held(win)
     # 1. held-out-guided weights
     guided = set()
     for c in list(search.seen.values()):
@@ -1088,65 +1082,69 @@ def _faster_level_unresolved(per_step: float, unit_levels: Sequence[float], dept
     return k + 1 < len(unit_levels) and (unit_levels[k + 1] - unit_levels[k]) * depth < margin
 
 
-def _select_level(search: "_Search", held: Callable, passes: Callable, rate: Callable, unit_levels: Sequence[float],
-                  depth: int, d_depth: int, m_digits: float) -> Optional[Tuple[_Candidate, _Held]]:
-    """Steps 3–5 of :func:`_choose_by_level` on the accepted candidates only (no LLL)."""
-    pool = [c for c in search.seen.values() if passes(c)]
-    if not pool:
-        return None
-    if unit_levels:
-        def lv(c):
-            per_step = held(c).digits / d_depth
-            return min(range(len(unit_levels)), key=lambda k: abs(unit_levels[k] - per_step))
-        top_k = max(lv(c) for c in pool)
-        level = [c for c in pool if lv(c) == top_k]
-    else:
-        top = max(rate(c) for c in pool)
-        level = [c for c in pool if (top - rate(c)) * (d_depth - depth) <= m_digits]
-    win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
-    return win, held(win)
-
-
-def rechoose(columns: Dict[int, IntegerColumn], forms: Sequence, constant, settings: IdentifySettings, depth: int,
-             eigen: Optional[EigenInfo] = None) -> Identification:
+def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, constant, settings: IdentifySettings,
+                      depth: int, eigen: Optional[EigenInfo] = None,
+                      dependences: Optional[Sequence[Sequence[int]]] = None) -> Identification:
     """
-    Choose among given forms on one trajectory's stored columns, with every check an LLL candidate passes — the
-    shard consolidation pass (user 2026-11-26: "we need to ensure we still pass the checks usual LLL results go
-    through").  A form enters only if, on THESE columns, it passes the structural checks, the rank safeguard and
-    significance at the fit depth (which charges for the coefficient size: a form with hundreds of digits cannot hold
-    on a column of a few thousand), holds the required digits, converges (0.9N, 0.95N, N−1, N) and passes the
-    held-out gain and significance at 1.25N (and the line rule when ``line_margin`` is set).  Then the "level" choice
-    (:func:`_choose_by_level` without search).  No LLL call, no walk: the columns are given.
+    The offered form with the highest δ on one trajectory's stored columns, among those passing every check an LLL
+    candidate passes — the shard consolidation pass (user 2026-11-26: "we need to ensure we still pass the checks usual
+    LLL results go through"; 2026-12-05, choice A: "Do A" — the highest δ, so a row's δ never drops).  A form enters
+    only if, on THESE columns, it passes the structural checks, the rank safeguard and significance at the fit depth
+    (which charges for the coefficient size: a form with hundreds of digits cannot hold on a column of a few thousand),
+    holds the required digits, passes the held-out gain and significance at 1.25N and the line rule, and converges
+    (0.9N, 0.95N, N−1, N).  Then the highest δ at 1.25N (path-independent :func:`reported_score`), ties to the smallest
+    height, then a fixed order.  No walk; no LLL call when ``dependences`` is given.  The cheap checks run first: the
+    gcd behind δ only for forms that passed them.  Scalar targets only.
     :param columns: depth → integer column, for the convergence depths, N−1, N and the held-out depth.
-    :param forms: Candidate forms (p, q) (scalar target).
+    :param forms: Candidate forms (p, q).
     :param constant: Target L.
     :param settings: Pipeline settings (``required_digits``, ``delta_depth_factor``, margins).
     :param depth: The fit depth N.
-    :param eigen: Exact levels (pFq), as in :func:`identify`.
+    :param eigen: Exact levels (pFq): only caps the dependence ladder when ``dependences`` is None.
+    :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
+    :raises ValueError: For a joint (mapping) target.
     :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed).
     """
     members = _members(constant)
+    if len(members) != 1:
+        raise ValueError("choose_best_delta: scalar targets only")
     d_depth = round(settings.delta_depth_factor * depth)
     depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
     ics = {d: columns[d] for d in depths}
-    ic = ics[depth]
-    deps = _dependences(ic, ics[depths[0]], settings, top_level=_top_level(eigen, depth))
+    ic, ic_held = ics[depth], columns[d_depth]
+    deps = ([tuple(int(x) for x in d) for d in dependences] if dependences is not None
+            else _dependences(ic, ics[depths[0]], settings, top_level=_top_level(eigen, depth)))
     search = _Search(ic, members, deps, settings)
     for p, q in forms:
         search.accept((tuple(int(x) for x in q), (tuple(int(x) for x in p),)), 2 * settings.required_digits + 100)
-    ready = {j: c for j, c in search.seen.items() if c.digits >= settings.required_digits}
+    ready = [c for c in search.seen.values() if c.digits >= settings.required_digits]
     if not ready:
         return Identification(Reason.LOW_PRECISION, dependences=deps)
-    search.seen = ready
-    choice = _choose_by_level(search, ics, columns[d_depth], depth, d_depth, settings,
-                              eigen.unit_levels if eigen is not None else (), explore=False)
-    if choice is None:
+    mem = members[0]
+    best = None                                          # (key, candidate, held-out digits)
+    for c in ready:
+        h = _held_scores(ic_held, c, members, settings, with_delta=False)
+        if h is None:
+            continue
+        tol = line_tolerance(settings, c.forms[0])
+        if tol is not None and h.deficit > tol:
+            continue
+        if not form_converges(ics, c.forms[0], settings.limit_diff_bound):
+            continue
+        s = reported_score(ic_held, c.forms[0], mem.expr, h.digits, with_delta=True)
+        if s is None or s.delta is None:
+            continue
+        key = (-s.delta, _height(c), _flat(c))
+        if best is None or key < best[0]:
+            best = (key, c, h.digits)
+    if best is None:
         return Identification(Reason.HELD_OUT_FAILED, dependences=deps)
-    best, h = choice
-    q, ps = best.joint
-    return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint, fit_depth=depth,
+    _, win, held_digits = best
+    win = _exact_canonical(search, win, list(ics.values()) + [ic_held])
+    q, ps = win.joint
+    return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=win.joint, fit_depth=depth,
                           delta_depth=d_depth, dependences=deps,
-                          **_reported_fields(best, ic, columns[d_depth], h.digits, members, settings))
+                          **_reported_fields(win, ic, ic_held, held_digits, members, settings))
 
 
 def _flat(c: _Candidate) -> List[int]:
