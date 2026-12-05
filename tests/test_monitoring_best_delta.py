@@ -21,6 +21,11 @@ from dreamer.utils.multi_processing import worker_pool, write_jsonl_line
 from dreamer.utils.storage.dtos import TrajectoryDTO
 
 
+# Needs RD-RunMon with best values and worker progress (RamanujanMachine/RD-RunMon #8–#10);
+# CI installs runmon from its main, so these run once those PRs are merged.
+pytestmark = pytest.mark.skipif(not hasattr(runmon, "best"), reason="runmon without best values (RD-RunMon #10)")
+
+
 def _row(delta, shard="s1", identified=True, constant="pi"):
     return TrajectoryDTO(trajectory_id="t", cmf_id="pFq(3,2)", shard_id=shard, constant=constant,
                          start_point=(0, 0), direction=(1, 1), identified=identified, delta=delta)
