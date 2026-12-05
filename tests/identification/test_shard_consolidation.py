@@ -338,3 +338,57 @@ class TestParallel:
             results.append((n, sorted(json.dumps(p, sort_keys=True) for p in _patches(o))))
             assert not os.path.exists(sc.consolidation_dir(o))
         assert results[0] == results[1] and results[0][0] == 1
+
+
+class TestDefaults:
+    def test_all_forms_by_default(self, tmp_path):
+        """User 2026-12-05: "No cap — set the default to 0." (the cap stays as a knob)."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        assert config.search.CONSOLIDATION_MAX_FORMS == 0
+        out = tmp_path / "s.jsonl"
+        out.write_text("\n".join(json.dumps({"trajectory_id": f"t{i}", "constant": "c", "identified": True,
+                                             "delta": i / 100, "p_vector": [1, i + 1], "q_vector": [1, i + 2]})
+                                 for i in range(25)) + "\n")
+        assert len(sc.shard_forms(str(out))["c"]) == 25
+
+    def test_on_by_default_with_an_off_knob(self, tmp_path, monkeypatch):
+        """User 2026-12-05: "By default turn on the consolidation part but add a knob for terning it off"."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        assert config.search.CONSOLIDATE_SHARD_FORMS is True
+        out = str(tmp_path / "s.jsonl")
+        monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", False)
+        sc.start_consolidation(out)
+        assert not os.path.exists(sc.consolidation_dir(out))
+        assert sc.consolidate_shard(out, []) == 0
+
+
+class TestMonitor:
+    @pytest.mark.timeout(900)
+    def test_pass_is_a_monitor_task(self, shard_copy, monkeypatch):
+        """User 2026-12-05: "add the monitor task too" — a "consolidation shard …" node with one step per row,
+        and its counts in the shard_end event."""
+        from runmon import events as ev
+        from runmon.progress import TaskNode
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils import monitoring
+        out, const = shard_copy
+        steps = []
+        real = TaskNode.advance
+
+        def spy(self, n=1):
+            steps.append(n)
+            real(self, n)
+        monkeypatch.setattr(TaskNode, "advance", spy)
+        run_dir = monitoring.start_run("consolidation")
+        try:
+            with monitoring.stage("search"):
+                assert sc.consolidate_shard(out, [const]) == 1
+        finally:
+            monitoring.end_run()
+        ends = [e for e in ev.iter_events(os.path.join(run_dir, "events.jsonl"))
+                if e["kind"] == "shard_end" and e["f"].get("label") == "consolidation"]
+        assert len(ends) == 1 and ends[0]["f"]["status"] == "done"
+        assert ends[0]["f"]["metrics"]["changed"] == 1 and ends[0]["f"]["metrics"]["rows"] == 2
+        assert sum(steps) == 2
