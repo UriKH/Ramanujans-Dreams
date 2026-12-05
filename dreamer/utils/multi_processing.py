@@ -133,6 +133,7 @@ def worker_pool(
     :param output_path: File to append to (opened once, in append mode).
     :return: Yields ``push(item)``.
     """
+    from dreamer.utils.monitoring import report_result
     effective_worker_fn = worker_fn if worker_fn is not None else _identity
     batch_size = int(config.system.WRITER_BATCH_SIZE)
     with open(output_path, "a") as fout:
@@ -140,7 +141,9 @@ def worker_pool(
 
         def push(item: Any) -> None:
             nonlocal pending
-            writer_fn(effective_worker_fn(item), fout)
+            record = effective_worker_fn(item)
+            writer_fn(record, fout)
+            report_result(record)              # best δ per CMF / shard for the run monitor
             pending += 1
             if pending >= batch_size:
                 fout.flush()
