@@ -334,10 +334,11 @@ class SearchConfig(Configurable):
                   "(<shard>.jsonl.consolidate/), removed after the pass; changed rows get a patch line."},
     )
     CONSOLIDATION_MAX_FORMS: int = field(
-        default=10,
+        default=0,
         metadata={"description": "Shard consolidation pass: at most this many forms per constant are offered to the "
-                  "rows — the shard's forms with the best δ any of its rows reached (a pass costs rows × forms; "
-                  "user 2026-12-05: 'Limit by a big factor - e.g. 10 best delta forms'). 0: all forms."},
+                  "rows — the shard's forms with the best δ any of its rows reached. 0 (default): all forms (user "
+                  "2026-12-05: 'No cap'). A pass costs ≈ rows × forms that pass the first checks: L2chi shard 567a, "
+                  "114 forms, ≈ 2 h on 32 Zeus cores; with 10 forms ≈ 20 min, but smaller δ gains."},
     )
 
     ENABLE_MICRO_HILL_CLIMB: bool = field(

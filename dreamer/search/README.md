@@ -53,6 +53,16 @@ endgame, `config.search.ENABLE_MICRO_HILL_CLIMB`) that certifies the reported
 best trajectory is a true lattice local maximum. They are reproducible from
 `config.search.GLOBAL_SEED`.
 
+Every searcher (also the hedgehog scan) then runs the **shard consolidation
+pass** (`searchers/shard_consolidation.py`; on by default, off with
+`config.search.CONSOLIDATE_SHARD_FORMS = False`): each identified trajectory is
+offered the forms the shard's other trajectories found (all of them by default;
+`config.search.CONSOLIDATION_MAX_FORMS` caps them to the best-δ ones). A form
+enters only if it passes every identification check on that trajectory's own
+columns, and the best of them replaces the trajectory's form only when its δ is
+higher — a δ never drops. The rows run on the searcher's process pool, and the
+pass shows in the run monitor as a "consolidation shard …" task.
+
 ### Process pools: stage pool vs eval pool
 
 Every process pool in the package is a `ResilientPool` (a dead worker does not

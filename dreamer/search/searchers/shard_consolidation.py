@@ -17,15 +17,16 @@ How:
   ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory (user: "Use a temporary file
   so nothing is stored in memory"); one file per row, so parallel workers never share a file;
 * after the shard's search, :func:`consolidate_shard` takes the shard's forms from its JSONL, ranked by the best δ any
-  row reached with them, at most ``search.CONSOLIDATION_MAX_FORMS`` per constant (user 2026-12-05: "Limit by a big
-  factor - e.g. 10 best delta forms"), and offers every row the ones other than its own (its own is already scored:
+  row reached with them — all of them by default (user 2026-12-05: "No cap — set the default to 0"; the knob
+  ``search.CONSOLIDATION_MAX_FORMS`` caps them) —, and offers every row the ones other than its own (its own is already scored:
   the stored δ) through :func:`~dreamer.utils.identification.pipeline.choose_best_delta`: a form enters only if it
   passes every check an LLL candidate passes on that row's own columns (structural, significance — which charges for
   the coefficient size —, required digits, convergence, held-out, line rule); the highest δ wins, and the row is
   changed only when it beats the row's own δ (by more than float rounding) — a row's δ never drops (user 2026-12-05: "delta should never become
   worse for a trajectory with a good form!").  Rows run on the searcher's process pool when it passes one (user
   2026-12-05: "Parallelize the consolidation pass").  A changed row gets a patch line appended to the shard JSONL
-  (readers merge by (trajectory_id, constant), later lines win); the temporary folder is removed.
+  (readers merge by (trajectory_id, constant), later lines win); the temporary folder is removed.  The pass is a
+  run-monitor task ("consolidation shard …", one step per row; rows / forms / changed / failed as metrics).
 
 Cost: ~0.5–2 MB per identified row on disk at depths 1000–4000 (columns of 10^4–10^5 digits); per row and offered
 form a few big-integer products (FLINT) and, for a form passing the cheap checks, one gcd; no walk, no LLL call when
@@ -232,19 +233,26 @@ def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
                 table[name] = (forms[name], c.value_sympy if hasattr(c, "value_sympy") else c)
         if not table:
             return 0
+        from dreamer.utils import monitoring
         shard = os.path.basename(output_path)
-        Logger(f"Shard consolidation {shard}: {len(files)} rows, "
-               f"{sum(len(f) for f, _ in table.values())} forms offered", Logger.Levels.info).log()
+        n_forms = sum(len(f) for f, _ in table.values())
+        Logger(f"Shard consolidation {shard}: {len(files)} rows, {n_forms} forms offered", Logger.Levels.info).log()
         tasks = ((os.path.join(folder, f), table) for f in files)
-        results = pool.imap(_consolidate_row, tasks) if pool is not None else map(_consolidate_row, tasks)
         patches, errors = [], 0
-        for res in results:
-            if isinstance(res, TaskError):
-                errors += 1
-                Logger(f"Shard consolidation {shard}: row {res.key} skipped ({res.message})",
-                       Logger.Levels.warning).log()
-            elif res is not None:
-                patches.append(res)
+        # a monitor task (user 2026-12-05: "add the monitor task too"): one step per finished row
+        with monitoring.shard(shard[:-len(".jsonl")] if shard.endswith(".jsonl") else shard,
+                              total=len(files), label="consolidation") as node:
+            node.metric(rows=len(files), forms=n_forms, changed=0, failed=0)
+            results = pool.imap(_consolidate_row, tasks) if pool is not None else map(_consolidate_row, tasks)
+            for res in results:
+                if isinstance(res, TaskError):
+                    errors += 1
+                    Logger(f"Shard consolidation {shard}: row {res.key} skipped ({res.message})",
+                           Logger.Levels.warning).log()
+                elif res is not None:
+                    patches.append(res)
+                node.advance(1)
+                node.metric(changed=len(patches), failed=errors)
         if patches:
             patches.sort(key=lambda r: (r["trajectory_id"], r["constant"]))     # same file for any pool order
             with open(output_path, "a") as fh:
