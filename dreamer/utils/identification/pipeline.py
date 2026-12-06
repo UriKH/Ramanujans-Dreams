@@ -70,6 +70,10 @@ class Reason(str, enum.Enum):
     WALK_FAILED = "walk failed"
     FROZEN_WALK = "frozen walk"
     NOT_CONVERGING = "not converging"
+    #: Every Poincaré eigenvalue branch has the same leading term (exact top tie, no lower level): the walk can converge
+    #: only sub-exponentially (e.g. e^{−c√n}, Birkhoff–Trjitzinsky; Euler–Gompertz, γ), so δ_N → −1 (R55, user
+    #: 2026-12-06: "relabel the sign").
+    SUBEXPONENTIAL = "sub-exponential convergence (top eigenvalue tie)"
     NO_FORM = "no form"
     LOW_PRECISION = "low precision identification"
     HELD_OUT_FAILED = "held-out check failed"
@@ -1343,8 +1347,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     # The exact tie test stops only when no root lies below the top modulus: with a lower level a form can cancel the
     # top components and converge at the next rate (user 2026-11-28: the paper's 8F7 ζ(5) trajectory has a DOUBLE
     # top root and lower roots, converges, δ −0.221; test sets: 0/35 tied trajectories without a lower level identify).
+    # Such a walk may still converge, but only sub-exponentially (R55: Gompertz type 1, χ = (λ − (n+1))², solutions
+    # n!·e^{±2√n}, error e^{−4√n}, 54 digits at N = 1000, δ ≈ −0.98 → −1), hence its own reason, not "not converging".
     if eigen is not None and eigen.top_tie and not eigen.unit_levels:
-        return Identification(Reason.NOT_CONVERGING)
+        return Identification(Reason.SUBEXPONENTIAL)
     joint = len(members) > 1
     start = []
     for f in cached_forms:

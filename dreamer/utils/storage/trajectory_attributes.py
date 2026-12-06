@@ -968,7 +968,7 @@ class TrajectoryAttributesHandler:
                 fast = self._exact_poincare_eigenvalues()
                 if fast is not None:
                     return fast
-            size = self.traj_size()
+            size = self._traj.shape[0]                  # step-matrix size (a property of the matrix itself)
             if size > LARGE_EIGEN_MATRIX and not bool(identification_config.EIGEN_DEFAULT_FOR_LARGE):
                 _warn_large_eigen(self._cmf, size, exact_family)
                 return []
