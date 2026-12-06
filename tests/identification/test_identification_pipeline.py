@@ -238,9 +238,10 @@ class TestEigenLevels:
         return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
 
     def test_exact_tie_stops_before_any_lll(self, src_a):
-        """A tie with no root below the top modulus (no lower level): no form converges geometrically — stop."""
+        """A tie with no root below the top modulus (no lower level): no form converges geometrically — stop, reported
+        as sub-exponential convergence (R55: such walks may converge, e.g. like e^{−c√n}, but δ_N → −1)."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=pl.EigenInfo(top_tie=True, unit_levels=()))
-        assert r.reason == pl.Reason.NOT_CONVERGING and r.lattices == 0
+        assert r.reason == pl.Reason.SUBEXPONENTIAL and r.lattices == 0
 
     def test_tie_with_a_lower_level_does_not_stop(self, src_a):
         """A tie on the top modulus with roots below it: a form can cancel the top components and converge at the

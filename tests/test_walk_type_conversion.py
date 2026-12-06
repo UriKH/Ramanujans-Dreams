@@ -167,14 +167,15 @@ def test_meijer_g_ray_type2_equals_converted_type1(case, d2):
 
 def test_meijer_g_paper_seeds_identify():
     """The two seeds (δ ≈ −0.9793 𝒢, −0.9397 γ with main's LIReC at depth 1000) hold fewer than the required 1000
-    digits within the identification's depth ladder (𝒢 ≈ 54, γ ≈ 188 digits at 1000): the pipeline reports them as
-    "low precision identification" — accepted by the user (2026-11-30, paper benchmark: "γ/Gompertz low precision:
-    fine")."""
-    for (_, m, n, p, q, constant, s2, d2), least in zip(_MG_CASES, (50, 180)):
+    digits within the identification's depth ladder (𝒢 ≈ 54, γ ≈ 188 digits at 1000): they converge only
+    sub-exponentially (exact top eigenvalue tie; Birkhoff–Trjitzinsky e^{−c√n}, e.g. 4√1000/ln 10 ≈ 55 digits for 𝒢),
+    and since R55 (Meijer-G on the exact eigen path, user 2026-12-06: "relabel the sign") the pipeline stops them before
+    LLL with that reason (before: "low precision identification", accepted by the user 2026-11-30)."""
+    for (_, m, n, p, q, constant, s2, d2) in _MG_CASES:
         z1, s1, d1 = meijer_g_adjoint(p, q, -1, s2, d2)
         h1 = _handler(rt_MeijerG(m, n, p, q, z1), s1, d1, constant, 1000, 1)
         info = h1.identification_info()
-        assert info["identify_reason"] == "low precision identification" and info["identify_digits"] > least
+        assert info["identify_reason"] == "sub-exponential convergence (top eigenvalue tie)"
 
 
 # ---------------------------------------------------------------------------

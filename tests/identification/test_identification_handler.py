@@ -196,14 +196,17 @@ class TestEigenSwitch:
                                                     Position(dict(zip(keys, (1, 1, 0)))),
                                                     constant=-sp.E * sp.Ei(-1), walk_type=1)
 
-    def test_auto_uses_pfq_only(self, monkeypatch):
+    def test_auto_covers_pfq_and_meijer_g(self, monkeypatch):
+        """'auto' computes the exact polynomial for pFq and, since R55, for Meijer-G (the gated entry point)."""
         calls = self._count(monkeypatch)
         assert config.identification.EIGEN == "auto"
         _handler().identified()
-        assert calls["pfq"] == 1                      # (the pFq path builds on the generic matrix routine)
+        assert calls["pfq"] == 1                      # (the exact path builds on the generic matrix routine)
         calls.update(pfq=0, generic=0)
-        self._gompertz().identified()
-        assert calls == {"pfq": 0, "generic": 0}       # MeijerG has no specialised function: not computed
+        h = self._gompertz()
+        h.identified()
+        assert calls["pfq"] == 1
+        assert h.identification_reason() == "sub-exponential convergence (top eigenvalue tie)"
 
     def test_off(self, monkeypatch):
         calls = self._count(monkeypatch)
@@ -212,12 +215,13 @@ class TestEigenSwitch:
         assert calls == {"pfq": 0, "generic": 0}
 
     def test_force_runs_for_meijer_g(self, monkeypatch):
-        """Gompertz (1,1,0)/(1,1,0) has an exact eigenvalue tie: forced, it is stopped as not converging before LLL."""
+        """Gompertz (1,1,0)/(1,1,0) has an exact eigenvalue tie (χ = (λ − (n+1))²): stopped before LLL as
+        sub-exponential convergence (R55; it converges like e^{−4√n}, δ_N → −1)."""
         calls = self._count(monkeypatch)
         monkeypatch.setattr(config.identification, "EIGEN", "force")
         h = self._gompertz()
-        assert not h.identified() and calls["generic"] == 1
-        assert h.identification_reason() == "not converging"
+        assert not h.identified() and calls["pfq"] + calls["generic"] >= 1
+        assert h.identification_reason() == "sub-exponential convergence (top eigenvalue tie)"
 
     def test_rd_eigenvalues_are_exact_on_a_zero_component_direction(self):
         """Issue 5: on case A (direction with a zero component) RD's coboundary limit gave moduli (1, 0.355, 0.045);
