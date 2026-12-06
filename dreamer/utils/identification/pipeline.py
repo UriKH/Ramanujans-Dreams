@@ -312,7 +312,7 @@ def dependence_weights(ic: IntegerColumn, settings: IdentifySettings, top_level:
     """
     The weights of the column-dependence finder (R43; ``context/investigations/identify_lll/weights/README.md`` §6):
     w_i = m·(k/(k−1))^i from m = ``digit_margin`` until the first weight above log10 max|a| — or, with exact eigen
-    levels (pFq), above ``top_level`` + m when that is lower: a dependence of the walk d ⟂ u_1, …, u_j holds the level
+    levels (pFq, Meijer-G), above ``top_level`` + m when that is lower: a dependence of the walk d ⟂ u_1, …, u_j holds the level
     ℓ_j, so none holds more than the top level (+ its offset, within the margin); R44 (h), user 2026-12-03 "Every 1%
     counts" (z5-brown-zudilin: the column is 80 000 digits, the top level ≈ 50 700).
 
@@ -1100,7 +1100,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     :param constant: Target L.
     :param settings: Pipeline settings (``required_digits``, ``delta_depth_factor``, margins).
     :param depth: The fit depth N.
-    :param eigen: Exact levels (pFq): only caps the dependence ladder when ``dependences`` is None.
+    :param eigen: Exact levels (pFq, Meijer-G): only caps the dependence ladder when ``dependences`` is None.
     :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
     :raises ValueError: For a joint (mapping) target.
     :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed).
@@ -1329,7 +1329,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :param settings: Pipeline settings.
     :param cached_forms: The shard's known forms (P4 start): (p, q) for a scalar target, (q, (p_1, …, p_m)) for a
         joint one; never a shortcut — always followed by window steps.
-    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq): exact tie stop, extra LLL rungs at
+    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, extra LLL rungs at
         0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """

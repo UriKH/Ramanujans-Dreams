@@ -91,7 +91,9 @@ class AttributeMeta:
 # v3 (R2 issue 5): pFq Poincaré eigenvalues from the exact polynomial (identification.eigen; certified roots, no
 # global precision at all); the old coboundary limit was wrong on directions with a zero component (case A: moduli
 # 0.355/0.045 instead of 8/27, 1/64).
-_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB,), version=3)
+# v4 (R55, 2026-12-06): Meijer-G Poincaré eigenvalues from the exact polynomial too (the default symbolic method gave
+# zeros where every branch decays); other CMFs with step matrices > 6 get none unless EIGEN_DEFAULT_FOR_LARGE.
+_SPECTRAL = AttributeMeta(config=(WALK_TYPE_KNOB, "identification.EIGEN_DEFAULT_FOR_LARGE"), version=4)
 _RECURRENCE = AttributeMeta(config=(WALK_TYPE_KNOB,))
 
 #: Declared dependencies of every built-in attribute (checked against the code).
@@ -159,7 +161,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # WINDOW_MARGIN / MAX_WINDOW_STEPS removed) — the dependence levels, hence the form search's weights, change.
         # Same version (same branch, 2026-12-03, R44 (d)): the reported p, q are the canonical member modulo the exact
         # column dependences — stored forms change (δ does not).
-        version=8,
+        # v9 (2026-12-06, R55): identification.EIGEN = 'auto' covers Meijer-G (exact tie stop, LLL rungs per digit
+        # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
+        version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
     "traj_size": AttributeMeta(),

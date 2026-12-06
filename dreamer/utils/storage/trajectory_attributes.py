@@ -20,6 +20,31 @@ from dreamer.configs import config
 search_config = config.search
 identification_config = config.identification
 
+#: Step matrices larger than this get no default (symbolic) eigenvalues for CMFs without the exact path, unless
+#: ``identification.EIGEN_DEFAULT_FOR_LARGE`` is on (user 2026-12-06, R55: "dimension bigger than 6" = matrix size).
+LARGE_EIGEN_MATRIX = 6
+_LARGE_EIGEN_WARNED: set = set()
+
+
+def _warn_large_eigen(cmf, size: int, exact_family: bool) -> None:
+    """
+    Warning event (once per process per CMF family and matrix size) that eigenvalues are skipped for a large step
+    matrix without a fast exact method, so the case can be checked (R55).
+    :param cmf: The trajectory's CMF (or None).
+    :param size: Step-matrix size.
+    :param exact_family: True when the CMF is pFq / Meijer-G but the exact path gave no polynomial.
+    """
+    family = type(cmf).__name__ if cmf is not None else "matrix-only handler"
+    key = (family, size)
+    if key in _LARGE_EIGEN_WARNED:
+        return
+    _LARGE_EIGEN_WARNED.add(key)
+    why = ("the exact path gave no polynomial" if exact_family
+           else "no fast exact method for this CMF family")
+    Logger(f"Eigenvalues skipped for a {family} trajectory with {size}x{size} step matrices ({why}; the default "
+           f"symbolic method can take hours at this size). Set identification.EIGEN_DEFAULT_FOR_LARGE = True to "
+           f"compute them with ramanujantools' default method.", Logger.Levels.warning).log()
+
 if TYPE_CHECKING:
     from dreamer.utils.storage.dtos import TrajectoryDTO
 
@@ -924,26 +949,29 @@ class TrajectoryAttributesHandler:
 
     def sorted_eigenvalues(self) -> list:
         """
-        Poincaré eigenvalues of the companion matrix, sorted by |λ| descending.
-        Uses Matrix.sorted_eigenvals() which computes eigenvalues of the
-        Poincaré characteristic polynomial (the asymptotic limit of the
-        charpoly as n→∞).
+        Poincaré eigenvalues of the walked step (M for walk type 2, M^{-T} for walk type 1), sorted by |λ| descending.
+        These are the leading coefficients μ of the eigenvalue branches λ(n) ~ μ·n^s of the top growth class (the
+        asymptotic limit of the charpoly as n → ∞), zero roots removed.
 
-        For a constant-coefficient recurrence, these are the actual
-        characteristic roots. For polynomial coefficients, these are
-        the leading-term roots that govern asymptotic growth.
-
-        Fast path: when this handler originates from a ``pFq`` CMF (built via
-        :meth:`from_cmf`), the eigenvalues are obtained through a diagonal
-        coboundary transform (see :meth:`_pfq_coboundary_eigenvalues`), which
-        is ~3x faster than the generic symbolic ``sorted_eigenvals`` at higher
-        dimensions.  For every other CMF — or when the coboundary path fails —
-        the generic implementation is used.
+        pFq and Meijer-G (:func:`dreamer.utils.identification.eigen.has_exact_path`): the exact Poincaré polynomial
+        (:meth:`_exact_poincare_eigenvalues`; Newton–Puiseux, certified FLINT roots) — milliseconds, and the same
+        numbers as ramanujantools' default ``Matrix.sorted_eigenvals`` wherever that one is not degenerate (it returns
+        zeros when every branch decays; R55).  Other CMFs: the default (symbolic) method, except for step matrices
+        larger than :data:`LARGE_EIGEN_MATRIX`, where it can take minutes to hours per trajectory — those get a warning
+        event and no eigenvalues unless ``identification.EIGEN_DEFAULT_FOR_LARGE`` is on.
+        :return: List of sympy numbers (empty when skipped).
         """
         def compute() -> list:
-            fast = self._pfq_coboundary_eigenvalues()
-            if fast is not None:
-                return fast
+            from dreamer.utils.identification import eigen
+            exact_family = self._cmf is not None and eigen.has_exact_path(self._cmf)
+            if exact_family:
+                fast = self._exact_poincare_eigenvalues()
+                if fast is not None:
+                    return fast
+            size = self.traj_size()
+            if size > LARGE_EIGEN_MATRIX and not bool(identification_config.EIGEN_DEFAULT_FOR_LARGE):
+                _warn_large_eigen(self._cmf, size, exact_family)
+                return []
             return self.trajectory_matrix_typed.sorted_eigenvals()
         return self.__get("sorted_eigenvalues", compute)
 
@@ -951,12 +979,12 @@ class TrajectoryAttributesHandler:
         """Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached.
 
         Roots are the Poincaré eigenvalues of ``M`` (walk type 2) or of ``M^{-T}`` (walk type 1, reciprocal roots).
-        Uses the specialised pFq path (degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` the
-        generic exact path for any rational step matrix.
+        pFq and Meijer-G use it by default (:func:`~dreamer.utils.identification.eigen.has_exact_path`;
+        degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` also any other rational step matrix.
 
-        :param force: Use the generic path for a non-pFq CMF.
-        :return: ``fmpq_poly``, or None when not applicable (non-pFq without ``force``, or only the slow Newton path
-            would apply to a large matrix).
+        :param force: Use the exact path for a CMF of another family too.
+        :return: ``fmpq_poly``, or None when not applicable (another family without ``force``, or only the slow Newton
+            path would apply to a large matrix).
         """
         key = "poincare_polynomial_forced" if force else "poincare_polynomial"
 
@@ -964,7 +992,7 @@ class TrajectoryAttributesHandler:
             from dreamer.utils.identification import eigen
             try:
                 if self._cmf is not None and self._start_point is not None and self._trajectory is not None \
-                        and type(self._cmf).__name__ == "pFq":
+                        and eigen.has_exact_path(self._cmf):
                     return eigen.poincare_polynomial(self._cmf, self._start_point, self._trajectory,
                                                      self.walk_type(), trajectory_matrix=self._traj)
                 if force:
@@ -991,8 +1019,8 @@ class TrajectoryAttributesHandler:
         from dreamer.utils.identification import eigen, pipeline as pl
         return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
 
-    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
-        r"""Poincaré eigenvalues of a ``pFq`` trajectory from the exact Poincaré polynomial (certified FLINT roots).
+    def _exact_poincare_eigenvalues(self) -> Optional[list]:
+        r"""Poincaré eigenvalues of a pFq / Meijer-G trajectory from the exact Poincaré polynomial (certified FLINT roots).
 
         Replaces the earlier coboundary limit with ``sympy.limit`` + ``mpmath.polyroots``, which was wrong on
         directions with a zero component (case A: relative moduli 0.355 / 0.045 instead of 8/27 / 1/64) and failed on

@@ -59,11 +59,19 @@ class IdentificationConfig(Configurable):
     )
     EIGEN: str = field(
         default="auto",
-        metadata={"description": "Exact Poincaré eigenvalue data (identification.eigen): 'auto' (default) — only for "
-                  "CMFs with a specialised fast function (pFq); 'off' — never; 'force' — for any CMF (generic exact "
-                  "path, may be slow for large matrices). Used for an exact eigenvalue-tie stop (no tolerance), LLL "
-                  "rungs at each digit level (one per level, R43), and an early stop of the window search at "
-                  "the top level."},
+        metadata={"description": "Exact Poincaré eigenvalue data (identification.eigen): 'auto' (default) — for the "
+                  "CMF families with the exact fast path (pFq and Meijer-G; R55); 'off' — never; 'force' — for any CMF "
+                  "(generic exact path, may be slow for large matrices). Used for an exact eigenvalue-tie stop (no "
+                  "tolerance), LLL rungs at each digit level (one per level, R43), and an early stop of the window "
+                  "search at the top level."},
+    )
+    EIGEN_DEFAULT_FOR_LARGE: bool = field(
+        default=False,
+        metadata={"description": "Eigenvalue attributes (sorted_eigenvalues and those built on it) for CMFs without "
+                  "the exact path (neither pFq nor Meijer-G) whose step matrices are larger than 6: False (default) "
+                  "— skipped, with one warning event per CMF family and size, because ramanujantools' default "
+                  "symbolic method can take hours per trajectory there; True — computed with that default method "
+                  "(R55, user 2026-12-06)."},
     )
     RANKING: str = field(
         default="level",
