@@ -158,5 +158,20 @@ def test_a_probe_that_cannot_run_keeps_the_wall_start(monkeypatch, logs):
         assert tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)
 
 
+def test_probe_over_its_time_limit_is_unknown_not_an_error(monkeypatch):
+    """A direction whose matrix build outlasts the probe limit gives ``None`` (shards unchanged), not an exception."""
+    from dreamer.utils.time_limit import TimeLimitExceeded
+
+    def slow(*a, **k):
+        raise TimeLimitExceeded("probe limit")
+
+    monkeypatch.setattr(TrajectoryAttributesHandler, "from_cmf", classmethod(lambda cls, *a, **k: slow()))
+    monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", "touching_shards")
+    cmf_data = _cmf_data()
+    syms = list(cmf_data.cmf.matrices)
+    extractor = ShardExtractor([zeta(3)], cmf_data)
+    assert extractor._walkable(_abs_start(syms), _pos(syms, SEED)) is None
+
+
 def test_default_of_the_knob_is_on():
     assert config.extraction.TOUCHING_SHARDS_MOVE_START is True

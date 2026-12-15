@@ -483,6 +483,9 @@ class ShardExtractor(ExtractionScheme):
             ).log()
         return [enc for enc, _ in kept]
 
+    #: Longest a walkability probe may take (the matrix build of a long direction can run for minutes).
+    WALK_PROBE_SECONDS = 60
+
     def _walkable(self, start: Position, traj: Position) -> Optional[bool]:
         """Whether the trajectory ``start + n·traj`` can be walked from its first step on (no pole at the start).
 
@@ -491,12 +494,16 @@ class ShardExtractor(ExtractionScheme):
         what they had.
         """
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        from dreamer.utils.time_limit import time_limit
         from dreamer.utils.walk_type import resolve_walk_type
         try:
-            handler = TrajectoryAttributesHandler.from_cmf(
-                self.cmf_data.cmf, traj, start, walk_type=resolve_walk_type(self.cmf_data.use_inv_t))
-            return handler._walked_matrix(4) is not None
-        except Exception:  # noqa: BLE001 — a probe that cannot run must not break extraction
+            with time_limit(self.WALK_PROBE_SECONDS):     # a symbolic matrix build can take many minutes (R58)
+                handler = TrajectoryAttributesHandler.from_cmf(
+                    self.cmf_data.cmf, traj, start, walk_type=resolve_walk_type(self.cmf_data.use_inv_t))
+                return handler._walked_matrix(4) is not None
+        except BaseException as e:  # noqa: BLE001 — a probe that cannot run (time limit, ...) must not break extraction
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
             return None
 
     def _walkable_touching_seed(self, hps, enc, point_dict, seed: Position, contained, symbols
