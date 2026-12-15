@@ -1,6 +1,15 @@
 """
-Exact Poincaré eigenvalue data of ``pFq`` trajectories: the Poincaré polynomial, an exact top-tie test and the digit
-levels the eigenvalues predict (ledger R2, items 2 and 14).
+Exact Poincaré eigenvalue data of ``pFq`` and ``MeijerG`` trajectories: the Poincaré polynomial, an exact top-tie test
+and the digit levels the eigenvalues predict (ledger R2, items 2 and 14; Meijer-G: R55).
+
+Why the method is sound for any CMF whose step matrices have rational entries in n (so for pFq and Meijer-G alike, not
+by coincidence): the eigenvalues of M(n) are the roots of χ(x, n) = det(xI − M(n)) ∈ Q(n)[x], algebraic functions of n.
+By the Newton–Puiseux theorem every branch is λ(n) = μ·n^s·(1 + o(1)) with s ∈ Q, and the Newton polygon of χ gives
+every s and μ exactly.  The three steps below compute edges of that polygon: the balanced and tropical limits are
+similarity transforms (χ unchanged) followed by a limit (roots depend continuously on the coefficients), and the
+Newton polygon is the general case.  Families are enabled where the fast steps are measured to apply
+(:func:`has_exact_path`); ramanujantools' default ``Matrix.sorted_eigenvals`` computes the same top edge but rescales only
+by n^{k·i} with k ≥ 0, so it returns zeros where every branch decays (s < 0) — here the true μ is returned.
 
 M(n) is the step matrix along a trajectory (ramanujantools ``trajectory_matrix``).  Walk type 2 walks
 W = M(0)···M(N−1), governed by the eigenvalues λ of M; walk type 1 walks W^{−T}, governed by 1/λ.  The *Poincaré
@@ -50,8 +59,8 @@ def poincare_polynomial(cmf, start: Union[Mapping, Sequence], direction: Union[M
                         max_newton_dim: int = DEFAULT_MAX_NEWTON_DIM) -> Optional[fmpq_poly]:
     """
     Exact Poincaré polynomial of a ``pFq`` trajectory's walked step (roots λ for walk type 2, 1/λ for walk type 1).
-    :param cmf: ramanujantools CMF; only ``pFq`` is supported (eigenvalues are used only where a fast exact method
-        exists).
+    :param cmf: ramanujantools CMF; ``pFq`` and ``MeijerG`` are supported (:func:`has_exact_path`); other CMFs get
+        None (use :func:`poincare_polynomial_from_matrix` explicitly).
     :param start: Start point: an RT Position / mapping axis → value, or values in ``cmf.matrices`` axis order.
     :param direction: Trajectory direction, in the same forms as ``start``.
     :param walk_type: 1 (RD walks W^{−T}) or 2 (W).
@@ -59,12 +68,12 @@ def poincare_polynomial(cmf, start: Union[Mapping, Sequence], direction: Union[M
         build, which costs more than everything here).
     :param max_newton_dim: Largest dimension for which the slow Newton-polygon fallback is run.
     :raises ValueError: When ``walk_type`` is not 1 or 2.
-    :return: P ∈ Q[x] with P(0) ≠ 0; None when not applicable: a non-pFq CMF, entries that are not rational functions
+    :return: P ∈ Q[x] with P(0) ≠ 0; None when not applicable: another CMF family, entries that are not rational functions
         of n with rational coefficients, or only the Newton fallback applies and the dimension exceeds
         ``max_newton_dim`` (the caller should log this and skip).
     """
     _check_walk_type(walk_type)
-    if not _is_pfq(cmf):
+    if not has_exact_path(cmf):
         return None
     if trajectory_matrix is None:
         trajectory_matrix = cmf.trajectory_matrix(_position(cmf, direction), _position(cmf, start))
@@ -559,12 +568,20 @@ def _check_walk_type(walk_type: int) -> None:
         raise ValueError(f"walk_type must be 1 or 2, got {walk_type!r}")
 
 
-def _is_pfq(cmf) -> bool:
+def has_exact_path(cmf) -> bool:
+    """
+    Whether RD computes this CMF's Poincaré eigenvalues with the exact path by default (``identification.EIGEN = 'auto'``
+    and ``TrajectoryAttributesHandler.sorted_eigenvalues``): pFq and Meijer-G (R55, 2026-12-06).  The method itself is
+    valid for any rational step matrix (module docstring); other families are left to the caller.
+    :param cmf: ramanujantools CMF.
+    :return: True for pFq and MeijerG.
+    """
     try:
-        from ramanujantools.cmf import pFq
+        from ramanujantools.cmf import MeijerG, pFq
     except ImportError:                                 # pragma: no cover - ramanujantools is a dependency
         return False
-    return isinstance(cmf, pFq)
+    return isinstance(cmf, (pFq, MeijerG))
+
 
 
 def _position(cmf, values):
@@ -578,6 +595,6 @@ def _position(cmf, values):
     return Position({a: sp.Rational(v) for a, v in zip(axes, values)})
 
 
-__all__ = ["poincare_polynomial", "poincare_polynomial_from_matrix", "top_tie", "digit_levels",
+__all__ = ["poincare_polynomial", "poincare_polynomial_from_matrix", "has_exact_path", "top_tie", "digit_levels",
            "balanced_limit_matrix", "tropical_limit_poly", "newton_poincare_poly", "matrix_ratfuncs",
            "DEFAULT_MAX_NEWTON_DIM"]

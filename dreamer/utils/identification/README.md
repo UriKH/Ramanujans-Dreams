@@ -13,7 +13,7 @@ its checks and what each rule rests on are described in `pipeline.py` (module do
 | `lattice.py` | LLL relation lattices (single and joint constants, column-only dependences) |
 | `scoring.py` | integer scoring of a form on a column (digits, reduced denominator, δ) |
 | `significance.py` | the significance rule (excess over chance relations) |
-| `eigen.py` | exact Poincaré polynomial, tie test and digit levels (pFq) |
+| `eigen.py` | exact Poincaré polynomial, tie test and digit levels (pFq and Meijer-G; any rational step matrix with `force`) |
 | `lirec.py` | the LIReC candidate generator |
 | `constants.py` | per-worker cache of the target constants at high precision |
 
@@ -38,7 +38,7 @@ Walk type 2 (the forward product) is converted to walk type 1 on the adjoint CMF
 
 ### Fast eigen data for a CMF kind
 
-`TrajectoryAttributesHandler._eigen_info` returns `EigenInfo` for pFq (`identification.EIGEN = "auto"`), using the exact
+`TrajectoryAttributesHandler._eigen_info` returns `EigenInfo` for pFq and Meijer-G (`identification.EIGEN = "auto"`; Meijer-G since R55), using the exact
 Poincaré polynomial of `eigen.poincare_polynomial`. To add another kind, return its exact characteristic polynomial of
 the trajectory's limit there; `eigen.top_tie` and `eigen.digit_levels` turn it into `EigenInfo`.
 `identification.EIGEN = "force"` runs the generic `eigen.poincare_polynomial_from_matrix` (Newton polygon, up to a

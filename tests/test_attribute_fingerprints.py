@@ -347,7 +347,8 @@ class TestReusePolicy:
 
 
 def test_exact_eigenvalues_outdate_main_v2_rows():
-    """Rows written by main's numeric pFq eigenvalues (v2, PR #23) differ from the exact-polynomial ones of R2, so
-    the spectral attributes carry a newer version and those rows are recomputed."""
+    """Rows written by main's numeric pFq eigenvalues (v2, PR #23) differ from the exact-polynomial ones of R2 (v3), and
+    Meijer-G rows of the symbolic default differ from its exact ones (v4, R55), so the spectral attributes carry a newer
+    version and those rows are recomputed."""
     from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META
-    assert ATTRIBUTE_META["eigenvalues"].version == 3
+    assert ATTRIBUTE_META["eigenvalues"].version == 4

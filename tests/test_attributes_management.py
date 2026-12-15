@@ -831,7 +831,7 @@ class TestCoboundaryEigenvalues:
             cmf, traj, start, constant=None, walk_type=walk_type,
         )
         fast = h_fast.sorted_eigenvalues()
-        assert h_fast._pfq_coboundary_eigenvalues() is not None  # fast path engaged
+        assert h_fast._exact_poincare_eigenvalues() is not None  # fast path engaged
 
         # Force the generic path by dropping the stored CMF.
         h_gen = TrajectoryAttributesHandler.from_cmf(
@@ -866,7 +866,7 @@ class TestCoboundaryEigenvalues:
 
         def eigs():
             h = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=None, walk_type=walk_type)
-            vals = h._pfq_coboundary_eigenvalues()
+            vals = h._exact_poincare_eigenvalues()
             assert vals is not None  # fast path engaged
             return [sp.N(e, 30) for e in vals]
 
@@ -887,7 +887,7 @@ class TestCoboundaryEigenvalues:
         (and still produces eigenvalues via the generic route)."""
         minimal_handler._cmf = object()  # not a pFq
         minimal_handler.clear_cache()
-        assert minimal_handler._pfq_coboundary_eigenvalues() is None
+        assert minimal_handler._exact_poincare_eigenvalues() is None
         assert minimal_handler.sorted_eigenvalues() is not None
 
     def test_matrix_only_handler_falls_back(self):
@@ -900,7 +900,7 @@ class TestCoboundaryEigenvalues:
         traj = Position({x[0]: 1, x[1]: 1, y[0]: 1})
         tmat = cmf.trajectory_matrix(traj, start)
         h = TrajectoryAttributesHandler(tmat)
-        assert h._pfq_coboundary_eigenvalues() is None
+        assert h._exact_poincare_eigenvalues() is None
 
 
 class TestConvergenceRate:

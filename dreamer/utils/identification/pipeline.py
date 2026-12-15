@@ -70,6 +70,10 @@ class Reason(str, enum.Enum):
     WALK_FAILED = "walk failed"
     FROZEN_WALK = "frozen walk"
     NOT_CONVERGING = "not converging"
+    #: Every Poincaré eigenvalue branch has the same leading term (exact top tie, no lower level): the walk can converge
+    #: only sub-exponentially (e.g. e^{−c√n}, Birkhoff–Trjitzinsky; Euler–Gompertz, γ), so δ_N → −1 (R55, user
+    #: 2026-12-06: "relabel the sign").
+    SUBEXPONENTIAL = "sub-exponential convergence (top eigenvalue tie)"
     NO_FORM = "no form"
     LOW_PRECISION = "low precision identification"
     HELD_OUT_FAILED = "held-out check failed"
@@ -312,7 +316,7 @@ def dependence_weights(ic: IntegerColumn, settings: IdentifySettings, top_level:
     """
     The weights of the column-dependence finder (R43; ``context/investigations/identify_lll/weights/README.md`` §6):
     w_i = m·(k/(k−1))^i from m = ``digit_margin`` until the first weight above log10 max|a| — or, with exact eigen
-    levels (pFq), above ``top_level`` + m when that is lower: a dependence of the walk d ⟂ u_1, …, u_j holds the level
+    levels (pFq, Meijer-G), above ``top_level`` + m when that is lower: a dependence of the walk d ⟂ u_1, …, u_j holds the level
     ℓ_j, so none holds more than the top level (+ its offset, within the margin); R44 (h), user 2026-12-03 "Every 1%
     counts" (z5-brown-zudilin: the column is 80 000 digits, the top level ≈ 50 700).
 
@@ -452,6 +456,8 @@ class _Search:
         self.step_bound = ic.k + 1
         #: Every accepted candidate (the final choice is made after ranking, see :func:`identify`).
         self.seen: Dict[JointForm, _Candidate] = {}
+        #: Every weight :meth:`lll` ran (R55): the eigen rungs skip these — same column, same weight, same lattice.
+        self.weights_run: set = set()
 
     def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
@@ -517,6 +523,7 @@ class _Search:
         :return: Accepted candidates.
         """
         self.lattices += 1
+        self.weights_run.add(weight)
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
     def lll_modular(self, weight: int, modulus: int) -> List[_Candidate]:
@@ -540,7 +547,7 @@ class _Search:
         return c.excess if self.settings.ranking == "excess" else c.digits
 
     def ladder(self, weights: Sequence[int], above: Optional[float] = None,
-               stop_at: Optional[float] = None) -> Optional[_Candidate]:
+               stop_at: Optional[float] = None, skip_run: bool = False) -> Optional[_Candidate]:
         """
         LLL at every weight, with no early stop: a weaker form (lower convergence level, smaller coefficients) can win
         the lower weights while the strong form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527
@@ -549,9 +556,13 @@ class _Search:
         :param weights: The weights to try.
         :param above: Skip weights at or below this many digits (a cached form already holds them).
         :param stop_at: Stop once a form holds this many digits (the top eigen level: no form converges faster).
+        :param skip_run: Skip weights this search already ran (:attr:`weights_run`): the same weight on the same column
+            gives the same lattice and the same candidates, so the repeat cannot change the result (R55).
         :return: The best-ranked accepted candidate seen so far, or None.
         """
         for w in sorted(set(weights)):
+            if skip_run and w in self.weights_run:
+                continue
             if stop_at is not None and any(c.digits >= stop_at for c in self.seen.values()):
                 break
             if above is None or w > above:
@@ -1100,7 +1111,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     :param constant: Target L.
     :param settings: Pipeline settings (``required_digits``, ``delta_depth_factor``, margins).
     :param depth: The fit depth N.
-    :param eigen: Exact levels (pFq): only caps the dependence ladder when ``dependences`` is None.
+    :param eigen: Exact levels (pFq, Meijer-G): only caps the dependence ladder when ``dependences`` is None.
     :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
     :raises ValueError: For a joint (mapping) target.
     :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed).
@@ -1329,7 +1340,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :param settings: Pipeline settings.
     :param cached_forms: The shard's known forms (P4 start): (p, q) for a scalar target, (q, (p_1, …, p_m)) for a
         joint one; never a shortcut — always followed by window steps.
-    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq): exact tie stop, extra LLL rungs at
+    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, extra LLL rungs at
         0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
@@ -1343,8 +1354,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     # The exact tie test stops only when no root lies below the top modulus: with a lower level a form can cancel the
     # top components and converge at the next rate (user 2026-11-28: the paper's 8F7 ζ(5) trajectory has a DOUBLE
     # top root and lower roots, converges, δ −0.221; test sets: 0/35 tied trajectories without a lower level identify).
+    # Such a walk may still converge, but only sub-exponentially (R55: Gompertz type 1, χ = (λ − (n+1))², solutions
+    # n!·e^{±2√n}, error e^{−4√n}, 54 digits at N = 1000, δ ≈ −0.98 → −1), hence its own reason, not "not converging".
     if eigen is not None and eigen.top_tie and not eigen.unit_levels:
-        return Identification(Reason.NOT_CONVERGING)
+        return Identification(Reason.SUBEXPONENTIAL)
     joint = len(members) > 1
     start = []
     for f in cached_forms:
@@ -1393,7 +1406,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                 # weight between two levels is the only one that shows the faster level's form, and forms tuned to N
                 # can hold more digits than the top level (4F3(½) shard 4140 continued from 325: tuned forms with 2013
                 # digits against the top level's 1990 stopped the ladder before the rungs)
-                best = search.ladder(rungs) or best
+                best = search.ladder(rungs, skip_run=True) or best
         best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
