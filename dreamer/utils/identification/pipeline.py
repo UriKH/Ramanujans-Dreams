@@ -456,6 +456,8 @@ class _Search:
         self.step_bound = ic.k + 1
         #: Every accepted candidate (the final choice is made after ranking, see :func:`identify`).
         self.seen: Dict[JointForm, _Candidate] = {}
+        #: Every weight :meth:`lll` ran (R55): the eigen rungs skip these — same column, same weight, same lattice.
+        self.weights_run: set = set()
 
     def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
@@ -521,6 +523,7 @@ class _Search:
         :return: Accepted candidates.
         """
         self.lattices += 1
+        self.weights_run.add(weight)
         return [c for c in (self.accept(f, 2 * weight + 100) for f in self._generate(weight)) if c is not None]
 
     def lll_modular(self, weight: int, modulus: int) -> List[_Candidate]:
@@ -544,7 +547,7 @@ class _Search:
         return c.excess if self.settings.ranking == "excess" else c.digits
 
     def ladder(self, weights: Sequence[int], above: Optional[float] = None,
-               stop_at: Optional[float] = None) -> Optional[_Candidate]:
+               stop_at: Optional[float] = None, skip_run: bool = False) -> Optional[_Candidate]:
         """
         LLL at every weight, with no early stop: a weaker form (lower convergence level, smaller coefficients) can win
         the lower weights while the strong form appears only higher (4F3(½) shard 2070: 389 digits at weight 300, 4527
@@ -553,9 +556,13 @@ class _Search:
         :param weights: The weights to try.
         :param above: Skip weights at or below this many digits (a cached form already holds them).
         :param stop_at: Stop once a form holds this many digits (the top eigen level: no form converges faster).
+        :param skip_run: Skip weights this search already ran (:attr:`weights_run`): the same weight on the same column
+            gives the same lattice and the same candidates, so the repeat cannot change the result (R55).
         :return: The best-ranked accepted candidate seen so far, or None.
         """
         for w in sorted(set(weights)):
+            if skip_run and w in self.weights_run:
+                continue
             if stop_at is not None and any(c.digits >= stop_at for c in self.seen.values()):
                 break
             if above is None or w > above:
@@ -1399,7 +1406,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                 # weight between two levels is the only one that shows the faster level's form, and forms tuned to N
                 # can hold more digits than the top level (4F3(½) shard 4140 continued from 325: tuned forms with 2013
                 # digits against the top level's 1990 stopped the ladder before the rungs)
-                best = search.ladder(rungs) or best
+                best = search.ladder(rungs, skip_run=True) or best
         best = search.window(best, stop_at=top) if best else None
         lattices += search.lattices
 
