@@ -92,6 +92,21 @@ class ExtractionConfig(Configurable):
             )
         },
     )
+    TOUCHING_SHARDS_MOVE_START: bool = field(
+        default=True,
+        metadata={
+            "description": (
+                "Only with ON_HYPERPLANE_TRAJECTORY='touching_shards' (R59).  A start point that lies on a pole "
+                "wall of the walked CMF cannot be walked in the direction of the shard on the far side of that "
+                "wall: every such walk fails at step 0 (\"fmpq division by zero\").  True (default): such a "
+                "touching shard is NOT dropped — it is built around a direction d = seed + p near the seed "
+                "(p an interior lattice vector of the shard's cone) and the start moved k = 1, 2, 3 steps along "
+                "it (start + k*d, strictly inside the shard), and an event 'touching_start_moved' states what "
+                "was moved.  Shards that can be walked from the wall start are unchanged.  False: every "
+                "touching shard keeps the wall start (the earlier behaviour, with its failing walks)."
+            )
+        },
+    )
     LOAD_SHARD_CACHE: bool = field(
         default=False,
         metadata={

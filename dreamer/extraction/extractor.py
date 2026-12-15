@@ -336,8 +336,12 @@ class ShardExtractor(ExtractionScheme):
                             and config.extraction.ON_HYPERPLANE_TRAJECTORY == 'touching_shards':
                         traj_pos = Position({sym: sp.sympify(step) for sym, step in zip(symbols, traj)})
                         for touching in self._touching_shard_encodings(hps, enc, contained, p, traj):
-                            shard_encodings[touching] = Position(point_dict)
-                            shard_trajectories[touching] = traj_pos
+                            start_pos, shard_traj = Position(point_dict), traj_pos
+                            if config.extraction.TOUCHING_SHARDS_MOVE_START:
+                                start_pos, shard_traj = self._walkable_touching_seed(
+                                    hps, touching, point_dict, traj_pos, contained, symbols)
+                            shard_encodings[touching] = start_pos
+                            shard_trajectories[touching] = shard_traj
                         continue
                     if on_boundary:
                         hint = (
@@ -478,6 +482,102 @@ class ShardExtractor(ExtractionScheme):
                 level=Logger.Levels.warning,
             ).log()
         return [enc for enc, _ in kept]
+
+    def _walkable(self, start: Position, traj: Position) -> Optional[bool]:
+        """Whether the trajectory ``start + n·traj`` can be walked from its first step on (no pole at the start).
+
+        Builds the same handler the analysis and search stages use and walks a few steps with the CMF's walk type.
+        ``None`` when the probe itself could not run (matrix build over its time limit, ...): callers then keep
+        what they had.
+        """
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        from dreamer.utils.walk_type import resolve_walk_type
+        try:
+            handler = TrajectoryAttributesHandler.from_cmf(
+                self.cmf_data.cmf, traj, start, walk_type=resolve_walk_type(self.cmf_data.use_inv_t))
+            return handler._walked_matrix(4) is not None
+        except Exception:  # noqa: BLE001 — a probe that cannot run must not break extraction
+            return None
+
+    def _walkable_touching_seed(self, hps, enc, point_dict, seed: Position, contained, symbols
+                                ) -> Tuple[Position, Position]:
+        """Start and seed direction of one touching shard, so that it can actually be walked (R59).
+
+        A start on a pole wall of the walked CMF cannot be walked in the direction of the shard on the far side of
+        that wall (every such walk fails at step 0).  A shard that the seed itself can be walked into from the wall
+        start is unchanged.  Otherwise the shard is not dropped: it is built around ``d = seed + p`` — ``p`` an
+        interior lattice vector of the shard's cone, so ``d`` is the seed plus the smallest push into the shard — and
+        the start moved ``k = 1, 2, 3`` steps along it, to the first ``start + k·d`` that lies strictly inside the
+        shard and walks.  If no cone vector exists (a thin shard) the shard's own minimal lattice point serves as the
+        start.  If nothing walks, the wall start is kept, as before, with a warning.
+
+        :param enc: The touching shard's sign encoding.
+        :param point_dict: The wall start (absolute coordinates) by symbol.
+        :param seed: The user's trajectory.
+        :param contained: The hyperplanes containing the whole trajectory (for the log).
+        :return: ``(start, direction)`` to build the shard with.
+        """
+        import numpy as np
+        from .v2.base import BaseExtractor as _V2Base
+        from .v2.milp import find_integer_point
+
+        wall_start = Position(point_dict)
+        shift_vals = list(self.cmf_data.shift.values())
+        shifted = [hp.apply_shift(self.cmf_data.shift) for hp in hps]
+        A, c = _V2Base.hyperplanes_to_matrix(shifted)
+        base = [point_dict[sym] for sym in symbols]
+        seed_vals = [sp.sympify(seed[sym]) for sym in symbols]
+        push = find_integer_point(A, np.zeros(A.shape[0], dtype=np.int64), enc)
+        d_vals = None if push is None else [sv + int(pv) for sv, pv in zip(seed_vals, push)]
+        # The seed itself lies inside the wall, so it walks from the wall start on every side; what fails is the
+        # shard's own side: probe a seed-near direction inside the shard.
+        if d_vals is None:
+            # a thin shard without any cone vector: probe its own lattice point instead
+            probe_failed = False
+        else:
+            probe_failed = self._walkable(wall_start, Position({sym: dv for sym, dv in zip(symbols, d_vals)})) is False
+        if d_vals is not None and not probe_failed:
+            return wall_start, seed
+        if d_vals is not None:
+            for k in (1, 2, 3):
+                pt = {sym: b + k * dv for sym, b, dv in zip(symbols, base, d_vals)}
+                got, on_boundary = Shard.encoding_at(hps, pt)
+                if on_boundary or tuple(got) != tuple(enc):
+                    continue
+                start, direction = Position(pt), Position({sym: dv for sym, dv in zip(symbols, d_vals)})
+                if self._walkable(start, direction) is False:
+                    continue
+                self._log_moved(enc, wall_start, start, direction, k, contained)
+                return start, direction
+        inside = find_integer_point(A, c, enc)
+        if inside is not None:
+            pt = {sym: sp.Integer(int(v)) + sh for sym, v, sh in zip(symbols, inside, shift_vals)}
+            start = Position(pt)
+            if self._walkable(start, seed) is not False:
+                if d_vals is None and self._walkable(wall_start, seed) is not False:
+                    return wall_start, seed          # no push vector and the seed walks from the wall: unchanged
+                self._log_moved(enc, wall_start, start, seed, 0, contained)
+                return start, seed
+        Logger(
+            f'Touching shard {tuple(enc)} cannot be walked from the wall start {point_dict}: no start point inside '
+            f'it walks; it is kept with the wall start (its walks fail).',
+            level=Logger.Levels.warning,
+        ).log()
+        return wall_start, seed
+
+    @staticmethod
+    def _log_moved(enc, wall_start: Position, start: Position, direction: Position, k: int, contained) -> None:
+        """The event for a touching shard moved off a pole-wall start."""
+        what = (f'start moved {k} step(s) along d' if k else "start set to the shard's own lattice point")
+        Logger.event(
+            'touching_start_moved',
+            f'Touching shard {tuple(enc)}: the wall start {dict(wall_start)} is a pole in the direction of this '
+            f'shard (walks fail at step 0, hyperplane(s) {list(contained)}); {what}: start {dict(start)}, '
+            f'direction {dict(direction)}.',
+            Logger.Levels.info,
+            enc=list(enc), start=str(start), direction=str(direction), k=k, wall_start=str(wall_start),
+            hyperplanes=[str(h) for h in contained],
+        )
 
     def _load_cached_encodings(
         self, hps: List[Hyperplane], symbols: List[sp.Symbol]

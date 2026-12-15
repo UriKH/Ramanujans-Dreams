@@ -135,28 +135,27 @@ def test_knob_off_restores_the_wall_start_for_every_shard(monkeypatch):
         assert tuple(s.selected_trajectory[x] for x in syms) == SEED
 
 
-def test_a_start_off_the_pole_walls_is_untouched(monkeypatch, logs):
-    """Both sides of a wall that is NOT a pole of the walked CMF keep the seed and the start (regression)."""
-    # same wall x1 = 0 but the CMF is walked as type 2 (forward walk), where x1 = 0 is not a pole for this start
-    monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", "touching_shards")
-    cmf_data = pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, selected_start_points=[START], only_selected=True,
-                   selected_trajectories=[SEED], use_inv_t=False).to_cmf()
-    shards = ShardExtractor([zeta(3)], cmf_data).extract()
+def test_a_start_that_walks_on_every_side_is_untouched(monkeypatch, logs):
+    """When no touching shard has a walkability problem the shards keep the wall start and the seed (regression)."""
+    monkeypatch.setattr(ShardExtractor, "_walkable", lambda self, start, traj: True)
+    cmf_data, shards = _shards(monkeypatch)
     syms = list(cmf_data.cmf.matrices)
     base = _abs_start(syms)
-    probe_ok = all(
-        _walk_ok(cmf_data.cmf, base, _pos(syms, (2, a, 1, 1, 3)), 2) for a in (-1, 0, 1))
-    if not probe_ok:
-        pytest.skip("this start is a pole for the forward walk too; premise of the regression test not met")
+    assert len(shards) == 2
     for s in shards:
         assert tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)
         assert tuple(s.selected_trajectory[x] for x in syms) == SEED
     assert not [r for r in logs if r[0] == "touching_start_moved"]
 
 
-def _walk_ok(cmf, start, traj, walk_type, depth=5):
-    h = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=sp.zeta(3), walk_type=walk_type)
-    return h._walked_matrix(depth) is not None
+def test_a_probe_that_cannot_run_keeps_the_wall_start(monkeypatch, logs):
+    """``None`` (matrix build over its limit, ...) must not change anything either."""
+    monkeypatch.setattr(ShardExtractor, "_walkable", lambda self, start, traj: None)
+    cmf_data, shards = _shards(monkeypatch)
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    for s in shards:
+        assert tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)
 
 
 def test_default_of_the_knob_is_on():

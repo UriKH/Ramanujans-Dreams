@@ -86,6 +86,9 @@ class TestDefaultSkip:
 class TestTouchingShards:
     def test_both_sides_searched_and_logged(self, monkeypatch, mode, logs):
         mode("touching_shards")
+        # x0 = 0 is a real pole of this CMF, so with the default the unwalkable side starts from a moved start
+        # (tests/test_touching_pole_start.py, R59); this test pins the start/seed assignment of the earlier behaviour.
+        monkeypatch.setattr(config.extraction, "TOUCHING_SHARDS_MOVE_START", False)
         shards = _extract(monkeypatch, PLANES, START, TRAJ)
         assert sorted(s.encoding for s in shards) == [(-1, 1), (1, 1)]
         for s in shards:
