@@ -14,8 +14,10 @@ from ramanujantools import LinearRecurrence, Matrix, Limit, linear_recurrence
 from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
 from dreamer.utils.logger import Logger
+from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.configs import config
+from dreamer.configs.system import sys_config
 
 search_config = config.search
 identification_config = config.identification
@@ -129,6 +131,27 @@ def _serialize_encoding(shard) -> str:
     if not encoding:
         return "whole_space"
     return ",".join(str(int(s)) for s in encoding)
+
+
+class TrajectoryMatrixTimeout(Exception):
+    """The symbolic trajectory matrix was not built within ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (R58).
+
+    An ordinary ``Exception``: every caller (analysis task, search evaluation, post-process, graphing) already
+    treats an exception from :meth:`TrajectoryAttributesHandler.from_cmf` as "this trajectory failed" and goes on
+    with the next one.  Known cause: ramanujantools' symbolic ``_trajectory_matrix_inner`` blows up on some long
+    rays (Meijer-G G^{4,2}_{4,4}, L1 = 64: > 30 min).
+    """
+
+
+def _shard_label(searchable) -> str:
+    """Best-effort shard id of *searchable* for log lines (never raises)."""
+    shard_id = getattr(searchable, "shard_id", None)
+    if shard_id:
+        return str(shard_id)
+    try:
+        return derive_cmf_and_shard_ids(searchable)[1]
+    except Exception:  # noqa: BLE001 — a label only
+        return "unknown shard"
 
 
 def derive_cmf_and_shard_ids(shard) -> tuple[str, str, str]:
@@ -580,9 +603,24 @@ class TrajectoryAttributesHandler:
 
         ``walk_depth`` defaults to ``search.DEPTH_FROM_TRAJECTORY_LEN(||traj||, cmf.dim())``
         — the same per-trajectory depth ``Searchable.calc_delta`` uses.
+
+        The matrix build runs under ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (default 600 s, R58): a
+        trajectory whose symbolic build runs longer is abandoned with a ``trajectory_matrix_timeout`` warning
+        event and :class:`TrajectoryMatrixTimeout`, which every caller handles as a failed trajectory.
         See ``__init__`` for ``constant``, ``walk_type``, ``searchable``.
         """
-        tmat = cmf.trajectory_matrix(trajectory, start_point)
+        limit = sys_config.TRAJECTORY_MATRIX_TIMEOUT_SECONDS
+        try:
+            with time_limit(limit):
+                tmat = cmf.trajectory_matrix(trajectory, start_point)
+        except TimeLimitExceeded:
+            msg = (f"trajectory matrix not built within {limit:g} s — trajectory skipped: "
+                   f"shard {_shard_label(searchable)}, start={start_point}, direction={trajectory}")
+            Logger.event(
+                "trajectory_matrix_timeout", msg, Logger.Levels.warning,
+                shard=_shard_label(searchable), start=str(start_point), direction=str(trajectory), limit_s=limit,
+            )
+            raise TrajectoryMatrixTimeout(msg) from None
         # sp.cancel() intentionally NOT called here: the walk (numerical mpmath) and
         # LIReC identification (numerical p/q) work correctly on the unsimplified form.
         # Simplification is done lazily inside linear_recurrence() — only when symbolic

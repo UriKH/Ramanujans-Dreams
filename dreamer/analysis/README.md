@@ -59,7 +59,17 @@ the same stage-wide process pool
 (sized by `config.system.TOTAL_CORES`, capped by `STAGE_POOL_WORKERS`), with
 dynamic load balancing (`STAGE_POOL_CHUNKSIZE`, default 1). Workers never touch
 the JSONL files: they return rows to the main process, which is the single
-writer (buffered appends).
+writer (buffered appends). Results are taken **as they finish**
+(`StagePool.imap_unordered`): one slow trajectory never holds back the workers
+behind it. A shard's results are written and folded once all its trajectories are
+in, in task order, so every shard file has the same row order whatever the
+arrival order and worker count.
+
+A trajectory whose symbolic matrix is not built within
+`system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS` (default 600 s) is skipped with a
+`trajectory_matrix_timeout` warning event (shard, start, direction, limit) and the
+stage carries on — a known blow-up of the symbolic build on long rays (Meijer-G
+G^{4,2}_{4,4}, L1 = 64: > 30 min) otherwise holds the whole stage.
 
 Because analysis and search share the same per-trajectory store and attribute
 machinery, the analyzer is built on top of the search stage's `SerialSearcher`
