@@ -77,6 +77,58 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 #     return filtered
 
 
+def has_no_real_zeros(f: sp.Expr, symbols: List[sp.Symbol]) -> bool:
+    """True when the polynomial *f* provably has no zero in R^n, so it is neither a shard wall nor a pole.
+
+    Decided exactly (rational arithmetic) for quadratics: f = x^T A x + b^T x + c has no real zero iff, for f or -f,
+    A is positive semidefinite, A x = -b/2 is solvable (otherwise f is unbounded along a null direction of A) and the
+    minimum f(x*) is > 0. Every other case (constants, linear factors, real zeros, degree > 2) returns False, so the
+    caller keeps its previous behaviour: the test is only ever used to skip a factor, never to add one.
+
+    Example: Eskandari's Catalan CMF E(k, m) has 20k^2 + 72k + 65 (discriminant -16) in its determinant.
+    """
+    f = sp.expand(f)
+    xs = [x for x in symbols if f.has(x)]
+    if not xs:
+        return False
+    poly = sp.Poly(f, *xs)
+    if poly.total_degree() != 2:
+        return False
+    hess = sp.hessian(f, xs)                       # = 2A
+    grad0 = sp.Matrix([sp.diff(f, x).subs({y: 0 for y in xs}) for x in xs])   # = b
+    for sign in (1, -1):
+        h = sign * hess
+        if not h.is_positive_semidefinite:
+            continue
+        try:
+            sol, params = h.gauss_jordan_solve(-sign * grad0)      # stationary point: 2A x = -b
+        except ValueError:                                         # inconsistent: unbounded, so f has a zero
+            return False
+        point = {x: v for x, v in zip(xs, sol.subs({t: 0 for t in params}))}
+        return bool(sign * f.subs(point) > 0)
+    return False
+
+
+def _real_zero_factors(expr: sp.Expr, symbols: List[sp.Symbol]) -> List[sp.Expr]:
+    """The factors of *expr* (irreducible over Q) that can vanish at a real point.
+
+    Factors that provably never vanish on R^n (``has_no_real_zeros``) are dropped: over C they split into linear
+    factors with non-real coefficients, which are not hyperplanes of the real lattice (R51). The remaining factors are
+    returned unchanged, so their walls are extracted exactly as before.
+    """
+    numer = sp.fraction(sp.cancel(sp.together(expr)))[0]
+    if not numer.free_symbols:
+        return []
+    factors = [f for f, _ in sp.factor_list(numer)[1] if f.free_symbols]
+    kept = [f for f in factors if not has_no_real_zeros(f, symbols)]
+    if len(kept) < len(factors):
+        Logger(
+            f'Extraction: skipped {len(factors) - len(kept)} factor(s) with no real zeros (no wall, no pole): '
+            f'{[str(f) for f in factors if f not in kept]}', Logger.Levels.debug
+        ).log()
+    return kept
+
+
 def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
     """Compute and return the canonically-ordered hyperplanes of *cmf_data*.
 
@@ -101,21 +153,22 @@ def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
             det = meijer_g_determinant(cmf.m, cmf.n, cmf.p, cmf.q, cmf.z, s)
         else:
             det = cmf.matrices[s].det()
-        zeros = sp.solve(det)
-        zeros = [Hyperplane(lhs - rhs, symbols) for sol in zeros for lhs, rhs in sol.items()]
-        hps.update(zeros)
+        for factor in _real_zero_factors(det, symbols):
+            zeros = sp.solve(factor, dict=True)
+            hps.update(Hyperplane(lhs - rhs, symbols) for sol in zeros for lhs, rhs in sol.items())
 
         poles: Set[Hyperplane] = set()
         for v in cmf.matrices[s].iter_values():
             if (den := v.as_numer_denom()[1]) == 1:
                 continue
-            solutions = {
-                (sym, sol)
-                for sym in den.free_symbols
-                for sol in sp.solve(sp.simplify(den), sym)
-            }
-            for lhs, rhs in solutions:
-                poles.add(Hyperplane(lhs - rhs, symbols))
+            for factor in _real_zero_factors(sp.simplify(den), symbols):
+                solutions = {
+                    (sym, sol)
+                    for sym in factor.free_symbols
+                    for sol in sp.solve(factor, sym)
+                }
+                for lhs, rhs in solutions:
+                    poles.add(Hyperplane(lhs - rhs, symbols))
         hps.update(poles)
 
     filtered = [hp for hp in hps if hp.apply_shift(shift).is_in_integer_shift()]
