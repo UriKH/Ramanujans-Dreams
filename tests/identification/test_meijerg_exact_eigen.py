@@ -104,6 +104,7 @@ def large_n_leading(cmf, start, direction, walk_type, n1=10 ** 30, n2=10 ** 40, 
 
 
 class TestApplicability:
+    @pytest.mark.timeout(600)   # the G^{4,2}_{4,4} type-1 trajectory matrix is a symbolic build (~90 s), not the eigenvalues (< 1 s)
     def test_meijer_g_has_an_exact_polynomial(self):
         """Meijer-G now gets the exact Poincaré polynomial (was None: pFq only)."""
         for wt in (1, 2):
@@ -116,6 +117,7 @@ class TestApplicability:
         generic = CMF(matrices=dict(f.matrices), validate=False)
         assert eigen.poincare_polynomial(generic, (1, 1, 2), (1, 1, 2), 1) is None
 
+    @pytest.mark.timeout(600)   # the G^{4,2}_{4,4} type-1 trajectory matrix is a symbolic build (~90 s), not the eigenvalues (< 1 s)
     def test_identification_uses_meijer_g_eigen_data(self):
         """identification.EIGEN = 'auto' now covers Meijer-G (user: "Attribute + identification")."""
         h = handler(G4244, G4244_START, G4244_DIR, 1)
