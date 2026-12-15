@@ -169,7 +169,7 @@ class SearcherModV1(SearcherModScheme):
                 cmf_id=cmf_id,
                 shard_id=shard_id,
                 shard_encoding_str=shard_encoding_str,
-                sink=lambda item: write_jsonl_line(item[2], out),
+                sink=lambda item: (write_jsonl_line(item[2], out), monitoring.report_result(item[2])),
                 seen_trajectories=seen_trajectories,
                 pool=pool,
                 shard_idx=shard_idx,
