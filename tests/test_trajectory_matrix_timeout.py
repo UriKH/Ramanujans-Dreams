@@ -193,7 +193,7 @@ class TestTimeoutIsSkippedByTheStages:
                 return object()
 
         def task(key, traj):
-            return Tier1Task(key, 0, traj, "s", (), "cid", "sid", "enc", ())
+            return Tier1Task(key, 0, traj, "s", ("const",), "cid", "sid", "enc", ())
 
         shard = _Shard()
         with StagePool([shard], workers=1) as pool:

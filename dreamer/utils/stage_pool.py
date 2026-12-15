@@ -301,6 +301,24 @@ class StagePool:
         chunksize = max(1, int(getattr(sys_config, "STAGE_POOL_CHUNKSIZE", 1) or 1))
         return self._pool.imap(_run_envelope, (self._envelope(fn, t) for t in tasks), chunksize=chunksize)
 
+    def imap_unordered(self, fn: Callable, tasks: Iterable) -> Iterator:
+        """Apply *fn* to every task; yield results **as they finish** (R58).
+
+        Unlike :meth:`imap`, a slow task does not hold back the results of the tasks behind it, and the
+        pool's in-flight window keeps refilling while it runs — with an ordered stream one slow head task
+        stops submissions after ``window x workers`` tasks and leaves the other workers idle.  A result
+        does not say which task it belongs to: use its ``key`` (``Tier1Result.key`` / ``TaskError.key``).
+        Serial pools (``workers <= 1``) yield in task order.
+
+        :param fn: Module-level task function (must not raise; return :class:`TaskError` on failure).
+        :param tasks: Iterable of picklable task payloads; as for :meth:`imap`.
+        """
+        if self._pool is None:
+            return map(functools.partial(_call_and_report, fn), tasks)
+        chunksize = max(1, int(getattr(sys_config, "STAGE_POOL_CHUNKSIZE", 1) or 1))
+        return self._pool.imap_unordered(
+            _run_envelope, (self._envelope(fn, t) for t in tasks), chunksize=chunksize)
+
     def __exit__(self, exc_type, exc, tb) -> bool:
         try:
             if self._pool is not None:
