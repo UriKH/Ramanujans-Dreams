@@ -1,0 +1,163 @@
+"""R59: touching shards of a start that sits on a pole wall are searched from a walkable start.
+
+With ``ON_HYPERPLANE_TRAJECTORY='touching_shards'`` every touching shard used to get the user's wall start as its
+start point.  When the wall is a pole of the walked CMF, every direction that steps to the shard's side of the wall
+fails at step 0 ("fmpq division by zero"): the shard was searched with all of its walks failing.  The shard is now
+moved to a start strictly inside it (``start + k·d`` of a seed-near direction ``d`` inside the shard's cone) and
+keeps being searched; shards that ARE walkable from the wall start are unchanged.
+
+Case: 3F2(−1/3) walked as type 1 (W^-T), start (3/2, 0, 1/2, 1/3, 1/4) on x1 = 0, seed direction (2, 0, 1, 1, 3) with
+a zero x1 step (inside x1 = 0): the x1 ≤ 0 side walks, the x1 > 0 side fails at once (measured 2026-12-15).
+"""
+import pytest
+import sympy as sp
+from ramanujantools import Position
+
+from dreamer.configs import config
+from dreamer.extraction import extractor as extractor_mod
+from dreamer.extraction.extractor import ShardExtractor
+from dreamer.loading import pFq
+from dreamer.utils.constants.ready_made_consts import zeta
+from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+
+R = sp.Rational
+SHIFT = [R(1, 2), 0, R(1, 2), R(1, 3), R(1, 4)]
+START, SEED = (1, 0, 0, 0, 0), (2, 0, 1, 1, 3)            # relative to the shift
+
+
+@pytest.fixture
+def logs(monkeypatch):
+    records = []
+
+    class _Logger:
+        Levels = extractor_mod.Logger.Levels
+
+        def __init__(self, msg, level=None):
+            records.append(("log", msg))
+
+        def log(self):
+            return None
+
+        @classmethod
+        def event(cls, kind, msg, level=None, **fields):
+            records.append((kind, msg, fields))
+
+    monkeypatch.setattr(extractor_mod, "Logger", _Logger)
+    return records
+
+
+def _cmf_data(start=START, traj=SEED):
+    return pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, selected_start_points=[start], only_selected=True,
+               selected_trajectories=[traj], use_inv_t=True).to_cmf()
+
+
+def _shards(monkeypatch, move=True, **kw):
+    monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", "touching_shards")
+    monkeypatch.setattr(config.extraction, "TOUCHING_SHARDS_MOVE_START", move)
+    cmf_data = _cmf_data(**kw)
+    return cmf_data, ShardExtractor([zeta(3)], cmf_data).extract()
+
+
+def _walkable(cmf, start, traj, depth=5):
+    h = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=sp.zeta(3), walk_type=1)
+    return h._walked_matrix(depth) is not None
+
+
+def _pos(syms, values):
+    return Position({s: sp.sympify(v) for s, v in zip(syms, values)})
+
+
+def _abs_start(syms):
+    return _pos(syms, [sp.Rational(c) + s for c, s in zip(START, SHIFT)])
+
+
+def test_premise_one_side_of_the_wall_cannot_be_walked(monkeypatch):
+    """The failure this request is about, kept as a guard on the premise of the other tests."""
+    cmf_data = _cmf_data()
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    assert _walkable(cmf_data.cmf, base, _pos(syms, (2, -1, 1, 1, 3)))
+    assert _walkable(cmf_data.cmf, base, _pos(syms, SEED))
+    assert not _walkable(cmf_data.cmf, base, _pos(syms, (2, 1, 1, 1, 3)))
+
+
+def test_every_touching_shard_is_searched_from_a_walkable_start(monkeypatch):
+    cmf_data, shards = _shards(monkeypatch)
+    syms = list(cmf_data.cmf.matrices)
+    assert len(shards) == 2                                        # both sides of x1 = 0 stay: nothing is dropped
+    for s in shards:
+        assert _walkable(cmf_data.cmf, s.get_interior_point(), s.selected_trajectory), s.encoding
+        assert s.is_valid_trajectory(s.selected_trajectory)
+
+
+def test_the_unwalkable_side_moves_one_step_along_a_seed_near_direction(monkeypatch):
+    cmf_data, shards = _shards(monkeypatch)
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    moved = [s for s in shards if tuple(s.get_interior_point()[x] for x in syms) != tuple(base[x] for x in syms)]
+    assert len(moved) == 1
+    s = moved[0]
+    d = tuple(s.selected_trajectory[x] for x in syms)
+    assert d[1] > 0                                                # the x1 > 0 side
+    start = tuple(s.get_interior_point()[x] for x in syms)
+    k = sp.Rational(start[1], d[1])                                # x1 was 0 on the wall
+    assert k == int(k) and 1 <= k <= 3                              # start = wall start + k·d, a few steps at most
+    assert start == tuple(base[x] + k * dv for x, dv in zip(syms, d))
+    # direction stays near the seed: the seed plus a small interior vector
+    assert sum(abs(a - b) for a, b in zip(d, SEED)) <= 12
+
+
+def test_the_walkable_side_is_unchanged(monkeypatch):
+    cmf_data, shards = _shards(monkeypatch)
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    kept = [s for s in shards if tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)]
+    assert len(kept) == 1
+    assert tuple(kept[0].selected_trajectory[x] for x in syms) == SEED
+
+
+def test_the_move_is_logged_as_an_event(monkeypatch, logs):
+    _shards(monkeypatch)
+    ev = [r for r in logs if r[0] == "touching_start_moved"]
+    assert len(ev) == 1
+    _, msg, fields = ev[0]
+    assert "start" in fields and "direction" in fields and "k" in fields
+    assert "pole" in msg
+
+
+def test_knob_off_restores_the_wall_start_for_every_shard(monkeypatch):
+    cmf_data, shards = _shards(monkeypatch, move=False)
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    assert len(shards) == 2
+    for s in shards:
+        assert tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)
+        assert tuple(s.selected_trajectory[x] for x in syms) == SEED
+
+
+def test_a_start_off_the_pole_walls_is_untouched(monkeypatch, logs):
+    """Both sides of a wall that is NOT a pole of the walked CMF keep the seed and the start (regression)."""
+    # same wall x1 = 0 but the CMF is walked as type 2 (forward walk), where x1 = 0 is not a pole for this start
+    monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", "touching_shards")
+    cmf_data = pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, selected_start_points=[START], only_selected=True,
+                   selected_trajectories=[SEED], use_inv_t=False).to_cmf()
+    shards = ShardExtractor([zeta(3)], cmf_data).extract()
+    syms = list(cmf_data.cmf.matrices)
+    base = _abs_start(syms)
+    probe_ok = all(
+        _walk_ok(cmf_data.cmf, base, _pos(syms, (2, a, 1, 1, 3)), 2) for a in (-1, 0, 1))
+    if not probe_ok:
+        pytest.skip("this start is a pole for the forward walk too; premise of the regression test not met")
+    for s in shards:
+        assert tuple(s.get_interior_point()[x] for x in syms) == tuple(base[x] for x in syms)
+        assert tuple(s.selected_trajectory[x] for x in syms) == SEED
+    assert not [r for r in logs if r[0] == "touching_start_moved"]
+
+
+def _walk_ok(cmf, start, traj, walk_type, depth=5):
+    h = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=sp.zeta(3), walk_type=walk_type)
+    return h._walked_matrix(depth) is not None
+
+
+def test_default_of_the_knob_is_on():
+    assert config.extraction.TOUCHING_SHARDS_MOVE_START is True
