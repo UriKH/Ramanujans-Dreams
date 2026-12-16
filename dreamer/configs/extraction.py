@@ -92,18 +92,30 @@ class ExtractionConfig(Configurable):
             )
         },
     )
-    TOUCHING_SHARDS_MOVE_START: bool = field(
+    TOUCHING_SHARDS_NEW_START: bool = field(
         default=True,
         metadata={
             "description": (
-                "Only with ON_HYPERPLANE_TRAJECTORY='touching_shards' (R59).  A start point that lies on a pole "
-                "wall of the walked CMF cannot be walked in the direction of the shard on the far side of that "
-                "wall: every such walk fails at step 0 (\"fmpq division by zero\").  True (default): such a "
-                "touching shard is NOT dropped — it is built around a direction d = seed + p near the seed "
-                "(p an interior lattice vector of the shard's cone) and the start moved k = 1, 2, 3 steps along "
-                "it (start + k*d, strictly inside the shard), and an event 'touching_start_moved' states what "
-                "was moved.  Shards that can be walked from the wall start are unchanged.  False: every "
-                "touching shard keeps the wall start (the earlier behaviour, with its failing walks)."
+                "Only with ON_HYPERPLANE_TRAJECTORY='touching_shards' (R59).  Whether a touching shard can be walked "
+                "from the given start is decided by the exact first-step check (dreamer.utils.walk_start: rank of "
+                "the walk's first factor, M for type 2 / M^-T for type 1, as the limit along the ray; rank >= 2 = "
+                "informative, rank <= 1 = frozen).  True (default): a touching shard into which the given start is "
+                "frozen, or informative but a pole RD cannot walk yet (R61), is NOT dropped — it gets its own start "
+                "inside it (start + k*d, k = 1, 2, 3, d = seed + p near the seed, p an interior lattice vector of "
+                "the shard's cone; else its own lattice point) with a 'touching_shard_new_start' warning event.  The "
+                "given start is kept for every shard it can be walked into.  False: every touching shard keeps the "
+                "given start (the earlier behaviour, with its frozen or failing walks)."
+            )
+        },
+    )
+    CHECK_USER_START: bool = field(
+        default=True,
+        metadata={
+            "description": (
+                "R59.  Check every given start point + trajectory with the exact first-step check and warn when "
+                "the walk is frozen ('user_start_frozen', rank <= 1) or informative but not walkable by RD yet "
+                "('user_start_unwalkable', R61).  A given start is never moved.  Costs one trajectory-matrix build "
+                "per given trajectory (capped at 60 s; a check that cannot finish reports nothing)."
             )
         },
     )

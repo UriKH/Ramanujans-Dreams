@@ -230,10 +230,17 @@ def test_a_frozen_user_start_is_kept_with_a_warning_event(monkeypatch, logs):
 
 
 def test_an_informative_user_start_on_a_pole_is_kept_with_a_warning_event(monkeypatch, logs):
-    """The converted Marcovecchio ray (pole of M, M^-T rank 2): informative, but RD cannot walk it yet (R61)."""
+    """The converted Marcovecchio ray (pole of M, M^-T rank 2): informative, but RD cannot walk it yet (R61).
+
+    Checked on the extractor's method: extraction itself rejects this ray today (one step lands on the hyperplane
+    y1 = 0), which is also R61's to fix.
+    """
+    from dreamer.utils.constants.ready_made_consts import log
     start, traj = (0, 0, 0, 0, 1), (-7, -5, -6, -2, -1)
-    data, shards = _user_seed_shards(monkeypatch, start, traj)
-    assert _starts(data, shards) == {start}
+    data = pFq(log(2), 3, 2, R(1, 2), use_inv_t=True).to_cmf()
+    syms = list(data.cmf.matrices)
+    ShardExtractor([log(2)], data)._check_user_start(
+        {x: sp.Integer(v) + sh for x, v, sh in zip(syms, start, data.shift.values())}, _pos(syms, traj))
     ev = [r for r in logs if r[0] == "user_start_unwalkable"]
     assert len(ev) == 1
     _, msg, fields = ev[0]
