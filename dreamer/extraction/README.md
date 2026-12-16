@@ -96,6 +96,34 @@ engine is chosen per stage by `config.analysis.SAMPLING_METHOD` /
 All randomness is reproducible from `config.search.GLOBAL_SEED` and runs in the
 main process only (workers do deterministic work).
 
+### Start points: which ones a walk can use (behaviour note, R59)
+
+A walk reads p/q from the product of its step factors, from the start (`n = 0`) on: **type 2** multiplies `M(n)`,
+**type 1** (RD's default) multiplies `M(n)^-T`. Whether a start can be used is decided by the **rank of the walk's
+first factor, taken as its exact limit along the ray** (`dreamer/utils/walk_start.py`, `start_factor_rank`):
+
+| first factor at the start | meaning | example (measured 2026-12-16) |
+|---|---|---|
+| rank ≥ 2 | **informative** — keep the start | type 2 from a start with `det M(0) = 0`: Marcovecchio's log 2 ray in 3F2(½) gives δ 0.3875 there and 0.058 one step further |
+| rank ≤ 1 | **frozen** — every depth gives the same rational point | type 1 from a start with `det M(0) = 0`; a start on a pole wall walked towards the wall's far side |
+
+Consequences:
+
+* **"On a pole" and "`det M(0) = 0`" are not the criterion; the rank is.** The same wall start can be informative in
+  one shard and frozen in the next. A pole of `M` can be informative for type 1 (its `M^-T` is finite: the
+  type-1 image of a singular type-2 start), and `det M(0) = 0` is informative for type 2.
+* **Never step along the ray just in case** — a singular start can carry the best δ of the ray.
+* **A given start point is never moved.** When a given start + trajectory is frozen RD warns
+  (`user_start_frozen`); when it is informative but RD's walk cannot run it yet it warns (`user_start_unwalkable`,
+  see below). Switch with `extraction.CHECK_USER_START`.
+* **Touching shards** (`ON_HYPERPLANE_TRAJECTORY = 'touching_shards'`): a shard into which the given start is not
+  usable gets its own start inside it (`start + k·d` near the seed, or its own lattice point) with a
+  `touching_shard_new_start` warning event; the given start stays the start of every shard it can be walked into
+  (`extraction.TOUCHING_SHARDS_NEW_START`).
+* **Known gap (R61):** RD's numeric walk multiplies `M` and inverts at the end, so it fails ("fmpq division by
+  zero") on a pole of `M` even where the type-1 factor is informative, and the type-2 → type-1 conversion skips such
+  seeds. Until R61, these starts are reported, not walked.
+
 ---
 
 ## Directory contents
@@ -116,6 +144,7 @@ main process only (workers do deterministic work).
 
 `config.extraction.*` — `STRATEGY`, the `EXACT_*` / `HEURISTIC_*` budgets and
 tuning knobs, `LOAD_SHARD_CACHE`, `IGNORE_DUPLICATE_SEARCHABLES`,
+`ON_HYPERPLANE_TRAJECTORY`, `TOUCHING_SHARDS_NEW_START`, `CHECK_USER_START` (start points, above),
 `TRAJECTORY_CONSTRAINTS` (the direction filter described above). (The sampler
 engine is set on the analysis/search configs, not here — see above.) See the
 [configuration index](../configs/README.md#extraction) for the full, annotated list.
