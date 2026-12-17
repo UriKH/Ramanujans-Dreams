@@ -148,27 +148,69 @@ def test_results_are_unchanged_by_clearing(empty_caches):
     assert again.companion == first.companion
 
 
-def test_caches_shared_between_trajectories_are_not_touched():
-    """``CMF._calculate_diagonal_matrix`` entries are reused by other trajectories
-    (measured 50 % hits over 100 walk tasks), so the release must leave them."""
-    from ramanujantools.cmf import CMF
+# ---------------------------------------------------------------------------
+# CMF._calculate_diagonal_matrix (R60, 2026-12-16)
+#
+# Its key holds the whole trajectory line (start + n·direction), so with RD's
+# numeric starts an entry is hit only when the SAME trajectory matrix is rebuilt
+# (4F3 worker tasks: 0 hits over 8 distinct trajectories, 100 % on repeats).  On
+# 8F7 long directions a task adds ~12 entries of ~2 MB; the lru bound (128) is by
+# count, so a search worker kept ~250 MB+ (Zeus job 5032108: ~1 GB per worker).
+# ---------------------------------------------------------------------------
 
+def _diag_cmf():
     cmf = pFq(2, 1, -1)
     syms = list(cmf.matrices.keys())
-    ones = Position({s: 1 for s in syms})        # a simple diagonal (all steps <= 1)
-    cmf.trajectory_matrix(ones, ones)
-    before = CMF._calculate_diagonal_matrix.cache_info().currsize
-    assert before > 0, "test is vacuous: no diagonal matrix was cached"
-    clear_trajectory_caches(keep=0)
+    return cmf, (lambda v: Position(dict(zip(syms, map(sp.Integer, v)))))
+
+
+@pytest.fixture
+def empty_diag_cache():
+    from ramanujantools.cmf import CMF
+    CMF._calculate_diagonal_matrix.cache_clear()
+    yield CMF._calculate_diagonal_matrix
+    CMF._calculate_diagonal_matrix.cache_clear()
+
+
+def test_diagonal_cache_is_not_shared_between_trajectories(empty_diag_cache):
+    """Documents why the cache is per-trajectory: a different trajectory (or start)
+    never hits the entries of another one; only an exact rebuild does."""
+    cmf, P = _diag_cmf()
+    start = P([1, 2, 3])
+    cmf.trajectory_matrix(P([3, 2, 5]), start)
+    hits = empty_diag_cache.cache_info().hits
+    cmf.trajectory_matrix(P([2, 3, 5]), start)
+    cmf.trajectory_matrix(P([3, 2, 5]), P([2, 2, 3]))
+    assert empty_diag_cache.cache_info().hits == hits
+    cmf.trajectory_matrix(P([3, 2, 5]), start)
+    assert empty_diag_cache.cache_info().hits > hits
+
+
+def test_diagonal_cache_is_bounded_after_a_task(empty_diag_cache):
+    """A finished worker task must not leave more than TRAJECTORY_CACHE_KEEP
+    diagonal matrices behind (light task: the bound does not wait for 1 s)."""
+    cmf, P = _diag_cmf()
+    start = P([1, 2, 3])
+    for d in ([3, 2, 5], [2, 3, 5], [4, 1, 6]):
+        cmf.trajectory_matrix(P(d), start)
+    assert empty_diag_cache.cache_info().currsize > TRAJECTORY_CACHE_KEEP, "test is vacuous"
     release_task_memory(0.01)
-    assert CMF._calculate_diagonal_matrix.cache_info().currsize == before
+    assert empty_diag_cache.cache_info().currsize <= TRAJECTORY_CACHE_KEEP
 
 
-def test_policy_list_excludes_shared_caches():
-    """Pins the rule: nothing shared between trajectories may enter the list."""
+def test_trajectory_matrix_unchanged_after_clearing_diagonal_cache(empty_diag_cache):
+    cmf, P = _diag_cmf()
+    first = cmf.trajectory_matrix(P([3, 2, 5]), P([1, 2, 3]))
+    clear_trajectory_caches(keep=0)
+    assert empty_diag_cache.cache_info().currsize == 0
+    assert cmf.trajectory_matrix(P([3, 2, 5]), P([1, 2, 3])) == first
+
+
+def test_policy_list():
+    """Pins the rule: per-trajectory caches are listed; ``_walk_inner`` is left to the heavy-task rule."""
     listed = {(c, m) for _mod, c, methods in task_memory._PER_TRAJECTORY_CACHES for m in methods}
     assert ("Matrix", "_companionization") in listed
-    assert ("CMF", "_calculate_diagonal_matrix") not in listed
+    assert ("CMF", "_calculate_diagonal_matrix") in listed
     assert ("Matrix", "_walk_inner") not in listed        # heavy-task rule handles it
 
 
