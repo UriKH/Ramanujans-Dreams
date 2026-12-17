@@ -587,6 +587,12 @@ class TrajectoryAttributesHandler:
         # sympy conversions actually requested.
         self._checkpoints: dict = {}
         self._rt_checkpoints: dict = {}
+        # Exact prefix through bad first steps (R61): ``(K, F)`` with F the exact product of the walk's first K
+        # factors (M^-T for type 1, M for type 2, each its limit along the ray).  Set only when a numeric walk fails
+        # and F is informative (rank ≥ 2); then the checkpoints hold the numeric walk from step K and every reader
+        # multiplies F in front of the oriented walk.  See ``dreamer/utils/walk_start.py``.
+        self._prefix = None
+        self._prefix_tried = False
 
     @classmethod
     def from_cmf(
@@ -688,11 +694,58 @@ class TrajectoryAttributesHandler:
     def _numeric_walk_possible(self) -> bool:
         return self._traj._is_numeric_walk({n: 1}, {n: 0})
 
-    def _extend_checkpoints(self, targets: list) -> None:
-        """Make W(d) available for every depth in *targets* (sorted, >= 0)."""
-        from ramanujantools import Position
-        from ramanujantools.flint_core import NumericMatrix
+    def _try_prefix(self) -> bool:
+        """After a failed numeric walk: build the exact prefix through the bad first steps (R61), once.
 
+        :return: ``True`` when an informative prefix (rank ≥ 2) was set and the walk can be retried; ``False`` when
+            there is none (no bad step, frozen, too long, symbolic walk, or the walk already has one).
+        """
+        if self._prefix_tried or not self._numeric_walk_possible():
+            return False
+        self._prefix_tried = True
+        from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
+        from dreamer.utils.walk_start import WALK_PREFIX_SECONDS, walk_prefix
+        try:
+            with time_limit(WALK_PREFIX_SECONDS):
+                got = walk_prefix(self._traj, self.walk_type())
+        except TimeLimitExceeded:
+            Logger(f'exact walk prefix not built within {WALK_PREFIX_SECONDS} s; the walk fails as before '
+                   f'{self._trajectory_repr()}', Logger.Levels.warning).log()
+            return False
+        except Exception:  # noqa: BLE001 — no exact prefix: the walk fails as before
+            return False
+        if got is None or got[1].rank() < 2:
+            return False
+        self._prefix = got
+        self._checkpoints.clear()
+        self._rt_checkpoints.clear()
+        self._projection_column = None
+        for key in [k for k in self._utility_cache if k.startswith(("walked_", "effective_walk_"))]:
+            del self._utility_cache[key]
+        return True
+
+    def _retry_with_prefix(self, fn):
+        """``fn()``; on a pole / singular step (``ZeroDivisionError``) retry once with the exact prefix (R61)."""
+        try:
+            return fn()
+        except ZeroDivisionError:
+            if not self._try_prefix():
+                raise
+            return fn()
+
+    def _prefixed(self, mat):
+        """``F · mat`` when the walk has an exact prefix (R61), else ``mat`` (FLINT matrices)."""
+        if self._prefix is None:
+            return mat
+        from ramanujantools.flint_core import NumericMatrix
+        return NumericMatrix(self._prefix[1]) * mat
+
+    def _extend_checkpoints(self, targets: list) -> None:
+        """Make W(d) available for every depth in *targets* (sorted, >= 0).
+
+        With an exact prefix ``(K, F)`` (R61) the checkpoints hold the numeric walk from step K,
+        ``W'(d) = M(K)···M(d-1)``; readers put ``F`` in front of the oriented walk (:meth:`_prefixed`).
+        """
         if not self._numeric_walk_possible():
             # Symbolic leftovers (not expected for CMF trajectories): one plain
             # walk from 0, no continuation.
@@ -701,16 +754,26 @@ class TrajectoryAttributesHandler:
                 for d, w in zip(missing, self._traj.walk({n: 1}, missing, {n: 0})):
                     self._rt_checkpoints[d] = w
             return
+        self._retry_with_prefix(lambda: self._extend_numeric(targets))
+
+    def _extend_numeric(self, targets: list) -> None:
+        """Numeric part of :meth:`_extend_checkpoints` (walk from step 0, or from step K after a prefix)."""
+        from ramanujantools import Position
+        from ramanujantools.flint_core import NumericMatrix
+
+        first = 0 if self._prefix is None else self._prefix[0]
         missing = [d for d in targets if d not in self._checkpoints]
         if not missing:
             return
-        if 0 in missing:
-            self._checkpoints[0] = NumericMatrix.eye(self._traj.rows)
-            missing.remove(0)
+        if any(d < first for d in missing):
+            raise ValueError(f"depth below the exact prefix length {first} {self._trajectory_repr()}")
+        if first in missing:
+            self._checkpoints[first] = NumericMatrix.eye(self._traj.rows)
+            missing.remove(first)
             if not missing:
                 return
         lo, hi = missing[0], missing[-1]
-        base = max((c for c in self._checkpoints if c <= lo), default=0)
+        base = max((c for c in self._checkpoints if c <= lo), default=first)
         free = {d for d in self._tier1_walk_depths() if base < d <= hi}
         depths = sorted((set(missing) | free) - set(self._checkpoints))
         segment = NumericMatrix.walk(
@@ -731,7 +794,10 @@ class TrajectoryAttributesHandler:
         out = {}
         for d in wanted:
             if d not in self._rt_checkpoints:
-                self._rt_checkpoints[d] = self._checkpoints[d].to_rt()
+                w = self._checkpoints[d]
+                if self.walk_type() == 2:
+                    w = self._prefixed(w)        # type 1 puts F in front after inverting (_inverse_transpose)
+                self._rt_checkpoints[d] = w.to_rt()
             out[d] = self._rt_checkpoints[d]
         return out
 
@@ -835,7 +901,11 @@ class TrajectoryAttributesHandler:
         """
         if self._numeric_walk_possible() and depth in self._checkpoints:
             from ramanujantools.flint_core import NumericMatrix
-            return NumericMatrix(self._checkpoints[depth].inv().transpose()).to_rt()
+
+            def compute():
+                self._extend_checkpoints([depth])
+                return self._prefixed(NumericMatrix(self._checkpoints[depth].inv().transpose())).to_rt()
+            return self._retry_with_prefix(compute)
         return walked.inv().T
 
     def _type1_raw_column(self, depth: int):
@@ -853,6 +923,10 @@ class TrajectoryAttributesHandler:
             when no column is normalisable.
         :raises ZeroDivisionError: the walk hits a pole or ``W`` is singular.
         """
+        return self._retry_with_prefix(lambda: self._type1_raw_column_once(depth))
+
+    def _type1_raw_column_once(self, depth: int):
+        """One attempt of :meth:`_type1_raw_column` (no prefix retry)."""
         from flint import fmpq_mat
 
         self._extend_checkpoints([depth])
@@ -860,13 +934,13 @@ class TrajectoryAttributesHandler:
         d = W.nrows()
         col_index = self._projection_column
         if col_index is None:
-            S = W.inv().transpose()
+            S = self._prefixed(W.inv().transpose())
             col_index = self._projection_column_rule([[S[i, j] for i in range(d)] for j in range(d)])
             if col_index is None:
                 return None, None
             self._projection_column = col_index
             return [S[i, col_index] for i in range(d)], col_index
-        x = W.transpose().solve(fmpq_mat(d, 1, [int(i == col_index) for i in range(d)]))
+        x = self._prefixed(W.transpose().solve(fmpq_mat(d, 1, [int(i == col_index) for i in range(d)])))
         return [x[i, 0] for i in range(d)], col_index
 
     def _initial_values(self) -> Optional[Matrix]:
@@ -2405,10 +2479,7 @@ class TrajectoryAttributesHandler:
 
         depth = int(depth)
         if self._numeric_walk_possible():
-            self._extend_checkpoints([depth])
-            W = self._checkpoints[depth]
-            d = W.nrows()
-            W = fmpq_mat(d, d, [W[i, j] for i in range(d) for j in range(d)])
+            return self._retry_with_prefix(lambda: self._oriented_column_numeric(depth, column))
         else:
             Wsym = self._raw_walks([depth])[depth]
             d = Wsym.rows
@@ -2418,6 +2489,21 @@ class TrajectoryAttributesHandler:
             return [W[i, column] for i in range(d)]
         e = fmpq_mat(d, 1, [fmpq(int(i == column)) for i in range(d)])
         x = W.transpose().solve(e)
+        return [x[i, 0] for i in range(d)]
+
+    def _oriented_column_numeric(self, depth: int, column: int) -> list:
+        """:meth:`_oriented_column` for a numeric walk, with the exact prefix ``F`` in front (R61)."""
+        from flint import fmpq, fmpq_mat
+
+        self._extend_checkpoints([depth])
+        W = self._checkpoints[depth]
+        d = W.nrows()
+        W = fmpq_mat(d, d, [W[i, j] for i in range(d) for j in range(d)])
+        if self.walk_type() == 2:
+            S = self._prefixed(W)
+            return [S[i, column] for i in range(d)]
+        e = fmpq_mat(d, 1, [fmpq(int(i == column)) for i in range(d)])
+        x = self._prefixed(W.transpose().solve(e))
         return [x[i, 0] for i in range(d)]
 
     def _joint_vector(self, forms, depth: int) -> List[int]:

@@ -118,3 +118,37 @@ def test_type_2_request_end_to_end_gives_the_record(monkeypatch):
                                              constant=sp.log(2), searchable=shard)
     assert h.walk_type() == 1
     assert h.delta(1000) == pytest.approx(RECORD, abs=0.01)
+
+
+def test_a_frozen_walk_still_fails():
+    """A rank-1 prefix (the far side of a pole wall) has nothing to read: the walk fails as before."""
+    cmf = rt_pFq(3, 2, R(-1, 3))
+    wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, wall), walk_type=1)
+    assert h._walked_matrix(10) is None
+    assert h._prefix is None
+
+
+def test_a_prefix_over_its_time_limit_leaves_the_walk_failing(monkeypatch):
+    """The exact prefix is capped (``WALK_PREFIX_SECONDS``): over the limit the walk fails as before, no crash."""
+    from dreamer.utils import walk_start
+    from dreamer.utils.time_limit import TimeLimitExceeded
+
+    def slow(*a, **k):
+        raise TimeLimitExceeded(walk_start.WALK_PREFIX_SECONDS)
+
+    monkeypatch.setattr(walk_start, "walk_prefix", slow)
+    cmf = rt_pFq(3, 2, R(1, 2))
+    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, T1_TRAJ), _pos(cmf, T1_START), walk_type=1)
+    assert h._walked_matrix(10) is None
+
+
+def test_type_2_walk_through_a_pole_uses_the_prefix():
+    """Type 2 needs the prefix only at a pole of M: the far side of the wall, walked as type 2, is a pole at n = 0."""
+    cmf = rt_pFq(3, 2, R(-1, 3))
+    wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+    tm = _tm(cmf, wall, (2, 1, 1, 1, 3))
+    got = walk_prefix(tm, walk_type=2)
+    assert got is not None and got[0] == 1
+    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, wall), walk_type=2)
+    assert (h._walked_matrix(10) is not None) == (got[1].rank() >= 2)

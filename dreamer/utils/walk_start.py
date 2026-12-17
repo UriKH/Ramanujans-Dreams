@@ -16,8 +16,9 @@ Its **rank** decides what the walk can read:
   one rational point at every depth.  Examples: type 1 from a start with ``det M(0) = 0``; the far side of a pole wall.
 
 So "the start lies on a pole" or "``det M(0) = 0``" are not the criterion; the rank of the first factor is.  RD's
-numeric walk still multiplies ``M`` first and inverts at the end, so it fails on a pole of ``M`` even where the
-type-1 factor is informative — fixing that is R61; until then :class:`StartCheck` reports both facts.
+numeric walk multiplies ``M`` and inverts at the end, which breaks on such steps; there the trajectory handler
+walks through them with the exact prefix of :func:`walk_prefix` (R61) and the numeric walk from the step after
+the last bad one.
 
 Measurements: ``context/investigations/record_search/pole_start/README.md`` ("Design check", 2026-12-16).
 """
@@ -41,7 +42,7 @@ class StartCheck:
     """What the first step of a walk can do from its start.
 
     :ivar rank: Rank of the exact first factor (see :func:`start_factor_rank`); ``≥ 2`` informative, ``≤ 1`` frozen.
-    :ivar rd_walks: Whether RD's walk currently runs from this start (it fails on a pole of ``M``, R61).
+    :ivar rd_walks: Whether RD's walk (with its exact prefix, R61) runs from this start.
     """
     rank: int
     rd_walks: bool
@@ -95,8 +96,12 @@ def _inv(a: _RF) -> _RF:
     return _reduce(a[1], a[0])
 
 
-def _entries(traj_matrix) -> Tuple[List[List[_RF]], int]:
-    """The matrix as reduced rational functions of its step variable (the single free symbol)."""
+def _entries(traj_matrix, raw_denominators: Optional[list] = None) -> Tuple[List[List[_RF]], int]:
+    """The matrix as reduced rational functions of its step variable (the single free symbol).
+
+    :param raw_denominators: When given, receives every entry's denominator **before** reduction: a numeric walk
+        evaluates the unreduced form, so a removable ``0/0`` is a failing step for it too.
+    """
     m = sp.Matrix(traj_matrix)
     free = m.free_symbols
     if len(free) > 1:
@@ -107,7 +112,10 @@ def _entries(traj_matrix) -> Tuple[List[List[_RF]], int]:
         row = []
         for j in range(m.cols):
             num, den = sp.fraction(sp.together(m[i, j]))
-            row.append(_reduce(_poly(sp.expand(num), n), _poly(sp.expand(den), n)))
+            den_p = _poly(sp.expand(den), n)
+            if raw_denominators is not None:
+                raw_denominators.append(den_p)
+            row.append(_reduce(_poly(sp.expand(num), n), den_p))
         rows.append(row)
     return rows, m.rows
 
@@ -130,6 +138,137 @@ def _inverse_transpose(a: List[List[_RF]], size: int) -> Optional[List[List[_RF]
     return [[inv[j][i] for j in range(size)] for i in range(size)]
 
 
+def _det(a: List[List[_RF]], size: int) -> _RF:
+    """``det A`` over the rational functions (Gaussian elimination)."""
+    a = [row[:] for row in a]
+    det: _RF = (_ONE, _ONE)
+    for col in range(size):
+        pivot = next((r for r in range(col, size) if a[r][col][0] != 0), None)
+        if pivot is None:
+            return _ZERO, _ONE
+        if pivot != col:
+            a[col], a[pivot] = a[pivot], a[col]
+            det = _neg(det)
+        det = _mul(det, a[col][col])
+        inv = _inv(a[col][col])
+        for r in range(col + 1, size):
+            if a[r][col][0] != 0:
+                f = _neg(_mul(a[r][col], inv))
+                a[r] = [_add(e, _mul(f, p)) for e, p in zip(a[r], a[col])]
+    return det
+
+
+def _nonneg_integer_roots(p: fmpq_poly) -> set:
+    """Integer roots ``n ≥ 0`` of ``p`` (exact, from its linear factors)."""
+    if p == 0 or p.degree() <= 0:
+        return set()
+    out = set()
+    for fac, _ in p.factor()[1]:
+        if fac.degree() == 1:
+            c0, c1 = fac.coeffs()
+            r = -c0 / c1
+            if r.denom() == 1 and r >= 0:
+                out.add(int(r.numer()))
+    return out
+
+
+def _shifted(m: List[List[_RF]], n0: int) -> List[List[_RF]]:
+    """``m(ε + n0)``: the rational functions re-centred at step ``n0``."""
+    if not n0:
+        return m
+    x = fmpq_poly([n0, 1])
+    return [[(num(x), den(x)) for num, den in row] for row in m]
+
+
+def _leading(m: List[List[_RF]], size: int) -> fmpq_mat:
+    """The lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar); all zeros if ``m ≡ 0``."""
+    orders = {(i, j): _order(e[0]) - _order(e[1]) for i, row in enumerate(m) for j, e in enumerate(row) if e[0] != 0}
+    flat = [fmpq(0)] * (size * size)
+    if orders:
+        low = min(orders.values())
+        for (i, j), o in orders.items():
+            if o == low:
+                num, den = m[i][j]
+                flat[i * size + j] = num.coeffs()[_order(num)] / den.coeffs()[_order(den)]
+    return fmpq_mat(size, size, flat)
+
+
+#: Longest exact prefix :func:`walk_prefix` builds (bad steps further out are not a start problem).
+MAX_PREFIX_STEPS = 64
+
+#: Longest the trajectory handler spends building an exact prefix after a failed walk (then the walk fails as before).
+WALK_PREFIX_SECONDS = 60
+
+
+def bad_steps(traj_matrix, walk_type: int) -> Tuple[List[int], bool]:
+    """Steps ``n ≥ 0`` at which RD's numeric walk breaks.
+
+    A pole of an entry (its unreduced denominator vanishes) breaks both walk types; type 1 also breaks where
+    ``det M(n) = 0`` (the product is inverted).
+
+    :return: ``(sorted bad steps, det M ≡ 0)``.
+    """
+    raw: list = []
+    entries, size = _entries(traj_matrix, raw)
+    bad = set()
+    for den in raw:
+        bad |= _nonneg_integer_roots(den)
+    if walk_type == 1:
+        det = _det(entries, size)
+        if det[0] == 0:
+            return sorted(bad), True
+        bad |= _nonneg_integer_roots(det[0])
+    return sorted(bad), False
+
+
+def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) -> Optional[Tuple[int, fmpq_mat]]:
+    """Exact product of a walk's first ``K`` factors, through its bad steps (R61).
+
+    ``K`` = 1 + the last bad step (:func:`bad_steps`).  Each factor — ``M(n)^-T`` for type 1, ``M(n)`` for type 2 —
+    is its exact limit at step ``n`` along the ray, up to a scalar (only ratios are read), so a pole of ``M`` whose
+    ``M^-T`` is finite costs nothing.  The walk is then ``F · (numeric walk from step K)``.  Its rank tells
+    whether anything is left to read: ≥ 2 informative, ≤ 1 frozen.
+
+    :param traj_matrix: The trajectory matrix ``M(n)``.
+    :param walk_type: ``1`` or ``2``.
+    :param max_steps: Largest ``K`` built.
+    :return: ``(K, F)``, or ``None`` when no step is bad.
+    :raises ValueError: When ``det M ≡ 0`` for type 1, the prefix would be longer than ``max_steps``, or the matrix
+        has unsubstituted parameters.
+    """
+    steps, singular = bad_steps(traj_matrix, walk_type)
+    if singular:
+        raise ValueError("det M(n) ≡ 0: a type-1 walk has nothing to invert")
+    if not steps:
+        return None
+    k = steps[-1] + 1
+    if k > max_steps:
+        raise ValueError(f"bad step n = {steps[-1]} is beyond the exact prefix limit {max_steps}")
+    entries, size = _entries(traj_matrix)
+    if walk_type == 1:
+        entries = _inverse_transpose(entries, size)
+    f = fmpq_mat(size, size, [fmpq(int(i == j)) for i in range(size) for j in range(size)])
+    for step in range(k):
+        f = f * _leading(_shifted(entries, step), size)
+    return k, f
+
+
+def start_rank(traj_matrix, walk_type: int) -> int:
+    """Rank of what a walk can read from its start: the exact prefix's rank, or the full size without bad steps.
+
+    :return: ``≥ 2`` informative, ``≤ 1`` frozen (``0`` when ``det M ≡ 0`` for type 1).
+    """
+    try:
+        got = walk_prefix(traj_matrix, walk_type)
+    except ValueError as e:
+        if "≡ 0" in str(e):
+            return 0
+        raise
+    if got is None:
+        return sp.Matrix(traj_matrix).rows
+    return got[1].rank()
+
+
 def _order(p: fmpq_poly) -> int:
     """Multiplicity of ``ε = 0`` as a root of ``p`` (``p ≠ 0``)."""
     coeffs = p.coeffs()
@@ -138,19 +277,7 @@ def _order(p: fmpq_poly) -> int:
 
 def _leading_rank(m: List[List[_RF]], size: int) -> int:
     """Rank of the lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar)."""
-    orders = {(i, j): _order(e[0]) - _order(e[1]) for i, row in enumerate(m) for j, e in enumerate(row) if e[0] != 0}
-    if not orders:
-        return 0
-    low = min(orders.values())
-    flat = []
-    for i in range(size):
-        for j in range(size):
-            num, den = m[i][j]
-            if orders.get((i, j)) == low:
-                flat.append(num.coeffs()[_order(num)] / den.coeffs()[_order(den)])
-            else:
-                flat.append(fmpq(0))
-    return fmpq_mat(size, size, flat).rank()
+    return _leading(m, size).rank()
 
 
 def start_factor_rank(traj_matrix, walk_type: int) -> int:

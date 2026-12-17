@@ -324,10 +324,14 @@ class ShardExtractor(ExtractionScheme):
                     if on_boundary:
                         continue
                 else:
-                    # One step along the trajectory (direction is shift-invariant).  The
-                    # stepped point must be a strict interior point of a shard.
+                    # Step along the trajectory (direction is shift-invariant) past the last hyperplane it
+                    # crosses (usually one step; more when the ray crosses a wall at a later step, R61 —
+                    # e.g. Marcovecchio's converted log 2 ray meets y1 = 0 at step 1).  A line crosses each
+                    # hyperplane at most once, so from there on the ray stays in one shard.  The user's start
+                    # is kept as the shard's start either way.
+                    k = self._steps_past_crossings(hps, point_dict, traj, symbols)
                     stepped_dict = {
-                        sym: coord + step
+                        sym: coord + k * step
                         for sym, coord, step in zip(symbols, abs_point, traj)
                     }
                     enc, on_boundary = Shard.encoding_at(hps, stepped_dict)
@@ -411,6 +415,28 @@ class ShardExtractor(ExtractionScheme):
         return shards
 
     @staticmethod
+    def _steps_past_crossings(hps, point_dict, traj, symbols) -> int:
+        """Smallest step ``k ≥ 1`` beyond every hyperplane the ray ``start + n·traj`` meets at some ``n > 0``.
+
+        Each hyperplane value is linear along the ray, ``f(n) = f(0) + n·(f(1) − f(0))``; a hyperplane that is not
+        parallel to the ray is met once, at ``n* = −f(0) / (f(1) − f(0))``.  Returns ``max(1, ⌊max n*⌋ + 1)`` over
+        the ``n* > 0`` — the first lattice step strictly past all of them.  Hyperplanes met at the start (``n* = 0``)
+        or containing the whole ray are left to the caller's boundary logic.
+        """
+        start = {sym: point_dict[sym] for sym in symbols}
+        one = {sym: point_dict[sym] + step for sym, step in zip(symbols, traj)}
+        last = sp.Integer(0)
+        for hp in hps:
+            f0 = sp.sympify(hp.expr.subs({s: start[s] for s in hp.symbols}))
+            f1 = sp.sympify(hp.expr.subs({s: one[s] for s in hp.symbols}))
+            slope = f1 - f0
+            if slope != 0:
+                cross = -f0 / slope
+                if cross > last:
+                    last = cross
+        return max(1, int(sp.floor(last)) + 1)
+
+    @staticmethod
     def _hyperplanes_containing(hps, point_dict, traj, on_boundary) -> List[sp.Expr]:
         """Hyperplanes (among *on_boundary*) that contain the whole trajectory.
 
@@ -437,11 +463,11 @@ class ShardExtractor(ExtractionScheme):
         """Encodings of the shards whose boundary contains a hyperplane-bound trajectory.
 
         One shard per sign choice on the containing hyperplanes (the other signs are fixed
-        by one step along the trajectory); a side whose shard has no lattice point (e.g. a
+        by stepping along the trajectory past its crossings); a side whose shard has no lattice point (e.g. a
         slab of width < 1 between two parallel hyperplanes) is dropped.  Every decision is
         logged, since searching several shards for one trajectory is not the default.
 
-        :param stepped_enc: Encoding one step along the trajectory (0 on *contained*).
+        :param stepped_enc: Encoding past the last crossing along the trajectory (0 on *contained*).
         :param contained: Hyperplane expressions containing the whole trajectory.
         :param start: The user's start point (relative to the shift), for the log.
         :param traj: The trajectory, for the log.
@@ -500,13 +526,13 @@ class ShardExtractor(ExtractionScheme):
         """
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
         from dreamer.utils.time_limit import time_limit
-        from dreamer.utils.walk_start import StartCheck, start_factor_rank
+        from dreamer.utils.walk_start import StartCheck, start_rank
         from dreamer.utils.walk_type import resolve_walk_type
         walk_type = resolve_walk_type(self.cmf_data.use_inv_t)
         try:
             with time_limit(self.WALK_PROBE_SECONDS):
                 handler = TrajectoryAttributesHandler.from_cmf(self.cmf_data.cmf, traj, start, walk_type=walk_type)
-                rank = start_factor_rank(handler._traj, walk_type)
+                rank = start_rank(handler._traj, walk_type)
                 return StartCheck(rank=rank, rd_walks=handler._walked_matrix(4) is not None)
         except BaseException as e:  # noqa: BLE001 — a check that cannot run (time limit, ...) must not break extraction
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
@@ -517,8 +543,9 @@ class ShardExtractor(ExtractionScheme):
         """Warn when the user's own start + seed ray cannot be walked; the user's start is never moved (R59).
 
         ``user_start_frozen``: the walk's first factor has rank ≤ 1 — every depth gives the same rational point.
-        ``user_start_unwalkable``: the start is informative (rank ≥ 2) but RD's walk fails on it today (a pole of
-        ``M`` whose ``M^-T`` is finite, type 1 — R61).  Nothing is reported when the check cannot run.
+        ``user_start_unwalkable``: the start is informative (rank ≥ 2) but RD's walk still fails on it, even with
+        the exact prefix through its bad steps (R61; e.g. a bad step beyond the prefix limit).  Nothing is reported
+        when the check cannot run.
         """
         if not config.extraction.CHECK_USER_START:
             return
@@ -538,8 +565,8 @@ class ShardExtractor(ExtractionScheme):
             Logger.event(
                 'user_start_unwalkable',
                 f'The given start {dict(start)} with trajectory {dict(traj)} is informative (first factor of rank '
-                f'{got.rank}), but RD cannot walk it yet: it is a pole of M whose M^-T is finite (R61). The start is '
-                f'not moved; its walks fail until R61 is in.',
+                f'{got.rank}), but RD\'s walk fails on it even through the exact prefix of its bad steps (R61). '
+                f'The start is not moved; its walks fail.',
                 Logger.Levels.warning, **fields)
 
     def _walkable_touching_seed(self, hps, enc, point_dict, seed: Position, contained, symbols
@@ -550,7 +577,7 @@ class ShardExtractor(ExtractionScheme):
         the exact first-step check (:meth:`_start_check`) of ``d = seed + p`` — ``p`` an interior lattice vector of
         the shard's cone, so ``d`` is the seed plus the smallest push into the shard (the seed itself lies inside
         the wall and is not a direction of the shard).  Informative and walkable → the shard keeps the user's start
-        and seed.  Frozen (rank ≤ 1), or informative but a pole RD cannot walk yet (R61) → the shard is **not
+        and seed.  Frozen (rank ≤ 1), or informative but RD's walk still fails (R61) → the shard is **not
         dropped**: it gets its own start ``start + k·d`` (``k = 1, 2, 3``, the first strictly inside the shard that
         passes the check), or else its own minimal lattice point, with a ``touching_shard_new_start`` warning event.
         The user's start itself is not moved: it stays the start of every shard it can be walked into.  A check that
@@ -615,7 +642,7 @@ class ShardExtractor(ExtractionScheme):
         """The warning event for a touching shard that gets its own start (R59)."""
         reason = 'frozen' if probe.frozen else 'pole'
         why = (f'the walk into it from there is frozen (first factor of rank {probe.rank})' if probe.frozen else
-               f'the walk into it from there is informative (rank {probe.rank}) but a pole RD cannot walk yet (R61)')
+               f'the walk into it from there is informative (rank {probe.rank}) but RD\'s walk fails on it (R61)')
         what = (f'its own start {k} step(s) along d' if k else "its own minimal lattice point as the start")
         Logger.event(
             'touching_shard_new_start',
