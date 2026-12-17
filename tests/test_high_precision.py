@@ -472,8 +472,10 @@ from mpmath.libmp import gammazeta as _gammazeta                           # noq
 from dreamer.utils.logger import Logger                                   # noqa: E402
 
 
-#: arb cannot evaluate Ai'(x) (not converted), so this goes through evalf — and its ζ(5) through mpmath.
-FALLBACK_EXPR = sp.airyaiprime(1) + sp.zeta(5)
+#: arb does not convert cot, so this goes through evalf — and its ζ(5) through mpmath.  cot is cheap in mpmath at
+#: the ~10 900-digit default threshold; Ai'(1) (used before) cost ~40 s there (mpmath's Γ(1/3) Bernoulli numbers),
+#: over CI's 60 s per-test limit.
+FALLBACK_EXPR = sp.cot(1) + sp.zeta(5)
 
 
 class _FakeLogger:
@@ -530,11 +532,11 @@ class TestFallbackMemory:
         assert fallback_logs == []
 
     def test_warns_once_per_expression(self, fallback_logs):
-        expr = sp.airyaiprime(1)
+        expr = sp.cot(1)                                 # not converted by arb → evalf fallback
         digits = hp_mod.fallback_release_digits()
         high_precision(expr, digits)
         high_precision(expr, digits + 1)
-        high_precision(sp.airyaiprime(2), digits)
+        high_precision(sp.cot(2), digits)
         assert len(fallback_logs) == 2
 
     def test_release_mpmath_caches_keeps_values_correct(self):
@@ -573,13 +575,20 @@ ARB_OUTSIDE_DOMAIN = [sp.asin(2), sp.acosh(_h), sp.bessely(0, -1), sp.LambertW(-
                       sp.atanh(2), sp.Ci(-1), sp.LambertW(sp.Rational(-1, 4), -1)]
 
 
+#: Nodes whose sympy/mpmath *reference* is too slow at ``DIGITS`` for CI's 60 s limit (arb itself is fast):
+#: mpmath's Y_n / K_n for integer n are limits over Γ at raised precision — cold at 3 030 digits ~55 s (Y_1(2)) and
+#: ~25 s (K_0(2)) on a laptop, about twice that on GitHub runners; at 1 030 digits ~1 s.
+ARB_NODE_DIGITS = {"bessely": 1000, "besselk": 1000}
+
+
 @pytest.mark.parametrize("name", sorted(ARB_NODES))
 def test_more_nodes_evaluated_by_arb(name):
     expr = ARB_NODES[name]
-    ours = arb_value(expr, DIGITS)                 # arb only — raises Unsupported if the node is not converted
-    reference = expr.evalf(DIGITS + 30)
-    assert agreeing_digits(ours, reference) >= DIGITS
-    assert ours._prec == expr.evalf(DIGITS)._prec
+    digits = ARB_NODE_DIGITS.get(name, DIGITS)
+    ours = arb_value(expr, digits)                 # arb only — raises Unsupported if the node is not converted
+    reference = expr.evalf(digits + 30)
+    assert agreeing_digits(ours, reference) >= digits
+    assert ours._prec == expr.evalf(digits)._prec
 
 
 @pytest.mark.parametrize("name", ["besselj", "erf", "lambertw", "elliptic_k", "Chi", "mixed"])
