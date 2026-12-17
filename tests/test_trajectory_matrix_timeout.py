@@ -196,7 +196,7 @@ class TestTimeoutIsSkippedByTheStages:
             return Tier1Task(key, 0, traj, "s", ("const",), "cid", "sid", "enc", ())
 
         shard = _Shard()
-        with StagePool([shard], workers=1) as pool:
+        with StagePool([shard], workers=1):
             out = [run_tier1_task(t, handler_cls=_Handler, build_dtos=lambda *a, **k: [])
                    for t in (task("k1", "slow"), task("k2", "fast"))]
         assert isinstance(out[0], TaskError) and out[0].key == "k1" and "exceeded" in out[0].message
