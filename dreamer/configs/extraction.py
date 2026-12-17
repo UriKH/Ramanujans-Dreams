@@ -88,7 +88,7 @@ class ExtractionConfig(Configurable):
                 "lattice points, each with the user's start point and trajectory as its seed; "
                 "analysis then keeps the ones that contain the constant.  A start point that "
                 "is on a hyperplane while the trajectory leaves it is unambiguous and is "
-                "always handled by one step along the trajectory."
+                "always handled by stepping along the trajectory past the last hyperplane it crosses (R61)."
             )
         },
     )
@@ -100,7 +100,7 @@ class ExtractionConfig(Configurable):
                 "from the given start is decided by the exact first-step check (dreamer.utils.walk_start: rank of "
                 "the walk's first factor, M for type 2 / M^-T for type 1, as the limit along the ray; rank >= 2 = "
                 "informative, rank <= 1 = frozen).  True (default): a touching shard into which the given start is "
-                "frozen, or informative but a pole RD cannot walk yet (R61), is NOT dropped — it gets its own start "
+                "frozen, or informative but not walkable by RD (R61), is NOT dropped — it gets its own start "
                 "inside it (start + k*d, k = 1, 2, 3, d = seed + p near the seed, p an interior lattice vector of "
                 "the shard's cone; else its own lattice point) with a 'touching_shard_new_start' warning event.  The "
                 "given start is kept for every shard it can be walked into.  False: every touching shard keeps the "
@@ -114,7 +114,7 @@ class ExtractionConfig(Configurable):
             "description": (
                 "R59.  Check every given start point + trajectory with the exact first-step check and warn when "
                 "the walk is frozen ('user_start_frozen', rank <= 1) or informative but not walkable by RD yet "
-                "('user_start_unwalkable', R61).  A given start is never moved.  Costs one trajectory-matrix build "
+                "('user_start_unwalkable', R61: RD's walk fails even through the exact prefix).  A given start is never moved.  Costs one trajectory-matrix build "
                 "per given trajectory (capped at 60 s; a check that cannot finish reports nothing)."
             )
         },

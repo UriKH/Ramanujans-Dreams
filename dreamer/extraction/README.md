@@ -114,15 +114,18 @@ Consequences:
   type-1 image of a singular type-2 start), and `det M(0) = 0` is informative for type 2.
 * **Never step along the ray just in case** — a singular start can carry the best δ of the ray.
 * **A given start point is never moved.** When a given start + trajectory is frozen RD warns
-  (`user_start_frozen`); when it is informative but RD's walk cannot run it yet it warns (`user_start_unwalkable`,
-  see below). Switch with `extraction.CHECK_USER_START`.
+  (`user_start_frozen`); when it is informative but RD's walk still cannot run it it warns (`user_start_unwalkable`). Switch with `extraction.CHECK_USER_START`.
 * **Touching shards** (`ON_HYPERPLANE_TRAJECTORY = 'touching_shards'`): a shard into which the given start is not
-  usable gets its own start inside it (`start + k·d` near the seed, or its own lattice point) with a
+  usable (frozen, or not walkable by RD) gets its own start inside it (`start + k·d` near the seed, or its own lattice point) with a
   `touching_shard_new_start` warning event; the given start stays the start of every shard it can be walked into
   (`extraction.TOUCHING_SHARDS_NEW_START`).
-* **Known gap (R61):** RD's numeric walk multiplies `M` and inverts at the end, so it fails ("fmpq division by
-  zero") on a pole of `M` even where the type-1 factor is informative, and the type-2 → type-1 conversion skips such
-  seeds. Until R61, these starts are reported, not walked.
+* **Walking through a pole (R61):** RD's numeric walk multiplies `M` and inverts at the end, which breaks on a
+  pole of `M` (and, for type 1, on `det M = 0`). There the trajectory handler builds the exact product of the
+  walk's first factors through the bad steps (`walk_prefix`: each `M^-T` — `M` for type 2 — as its limit along
+  the ray) and continues numerically from the next step; the type-2 → type-1 conversion keeps such seeds.
+  Marcovecchio's log 2 ray, requested as type 2 and converted, is walked this way and gives δ 0.388
+  (`tests/test_pole_walk.py`). A ray that crosses a wall at a later step is assigned to the shard past its last
+  crossing (a line crosses each wall once).
 
 ---
 
