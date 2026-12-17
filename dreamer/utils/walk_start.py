@@ -41,11 +41,11 @@ _ZERO, _ONE = fmpq_poly([]), fmpq_poly([1])
 class StartCheck:
     """What the first step of a walk can do from its start.
 
-    :ivar rank: Rank of the exact first factor (see :func:`start_factor_rank`); ``≥ 2`` informative, ``≤ 1`` frozen.
-    :ivar rd_walks: Whether RD's walk (with its exact prefix, R61) runs from this start.
+    :ivar rank: Rank of what the walk can read from the start (:func:`start_rank`); ``≥ 2`` informative, ``≤ 1`` frozen.
+        The exact rank alone decides (R64): RD walks every informative start through its exact prefix (R61), so no
+        walk of a fixed number of steps is part of the check.
     """
     rank: int
-    rd_walks: bool
 
     @property
     def frozen(self) -> bool:
@@ -54,8 +54,8 @@ class StartCheck:
 
     @property
     def usable(self) -> bool:
-        """``True`` when the start is informative and RD can walk it today."""
-        return self.rank >= 2 and self.rd_walks
+        """``True`` when the start is informative (rank ≥ 2)."""
+        return self.rank >= 2
 
 
 def _poly(expr, n) -> fmpq_poly:
