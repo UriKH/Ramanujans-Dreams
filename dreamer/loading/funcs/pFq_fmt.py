@@ -16,7 +16,8 @@ class pFq(Formatter):
                  selected_start_points: Optional[List[Tuple[Union[int, sp.Rational], ...]]] = None,
                  only_selected: bool = False,
                  use_inv_t: Optional[bool] = None,
-                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
+                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None,
+                 selected_shard_rays: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
                  ):
         """
         Represents a pFq and its CMF + allows conversion to and from JSON.
@@ -35,6 +36,9 @@ class pFq(Formatter):
             ``selected_start_points``.  A non-None trajectory lets a border start point
             resolve to the correct shard via one step; a None entry uses the start point
             as-is (must be a strict interior point).
+        :var selected_shard_rays: Optional list of directions paired 1:1 with ``selected_start_points`` (R62),
+            needed only when a start AND its trajectory lie inside a hyperplane (the shard is then undetermined):
+            a direction from the start into the intended shard.  ``None`` entries = not given.
         """
         self.p = p
         self.q = q
@@ -45,7 +49,7 @@ class pFq(Formatter):
 
         super().__init__(const, self.shifts, selected_start_points, only_selected, use_inv_t,
                          [[self.__class__.__name__, self.p, self.q, self.z]],
-                         selected_trajectories=selected_trajectories)
+                         selected_trajectories=selected_trajectories, selected_shard_rays=selected_shard_rays)
 
         if self.p <= 0 or self.q <= 0:
             raise ValueError("p and q should be positive integers")
@@ -72,6 +76,7 @@ class pFq(Formatter):
         data['shifts'] = cls._shift_from_json(data['shifts'])
         data['selected_start_points'] = cls._selected_start_points_from_json(data['selected_start_points'])
         data['selected_trajectories'] = cls._selected_trajectories_from_json(data.get('selected_trajectories'))
+        data['selected_shard_rays'] = cls._selected_trajectories_from_json(data.get('selected_shard_rays'))
         return cls(**data)
 
     def _to_json_obj(self) -> dict:
@@ -98,7 +103,8 @@ class pFq(Formatter):
         cmf = rt_pFq(self.p, self.q, self.z)
         shifts = Position({k: v for k, v in zip(cmf.matrices.keys(), self.shifts)})
         return CMFData(cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,
-                       selected_trajectories=self.selected_trajectories)
+                       selected_trajectories=self.selected_trajectories,
+                       selected_shard_rays=self.selected_shard_rays)
 
     def __repr__(self):
         return json.dumps(self._to_json_obj())

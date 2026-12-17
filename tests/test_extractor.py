@@ -81,7 +81,7 @@ def test_selected_trajectory_resolves_boundary_start_point(monkeypatch):
     assert shards[0].selected_trajectory[symbols[1]] == 0
 
 
-def test_selected_trajectory_landing_on_hyperplane_raises(monkeypatch):
+def test_selected_trajectory_inside_hyperplane_asks_for_a_shard_ray(monkeypatch):
     cmf_data = _shift_cmf(
         selected_points=[(0, 2)], only_selected=True, selected_trajectories=[(0, 1)]
     )
@@ -93,8 +93,9 @@ def test_selected_trajectory_landing_on_hyperplane_raises(monkeypatch):
     }
     monkeypatch.setattr(extractor, "_extract_cmf_hps", lambda: hyperplanes)
 
-    # Step parallel to the s0 = 0 border keeps the stepped point on the hyperplane.
-    with pytest.raises(ValueError, match="lies on hyperplane"):
+    # Step parallel to the s0 = 0 border keeps the stepped point on the hyperplane: the shard is undetermined,
+    # so RD asks for a shard ray (R62) instead of guessing.
+    with pytest.raises(ValueError, match="selected_shard_rays"):
         extractor.extract(call_number=1)
 
 

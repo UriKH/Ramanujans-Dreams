@@ -609,7 +609,8 @@ def _report_skipped(runs: List["_ShardRun"]) -> None:
     keeps it) listing per shard its id, CMF, encoding, reason and start point —
     absolute, and relative to the CMF's shift as the formatters'
     ``selected_start_points`` take it (``only_selected=True`` then extracts only
-    that shard; pass its ``selected_trajectories`` too when the shard had one).
+    that shard; pass its ``selected_trajectories`` too when the shard had one, and a
+    ``selected_shard_rays`` entry when that start and trajectory lie inside a hyperplane, R62).
     Nothing is logged when no shard was skipped.
 
     :param runs: The stage's shard states.

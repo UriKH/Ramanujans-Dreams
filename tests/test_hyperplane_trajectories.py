@@ -1,17 +1,16 @@
-"""Selected trajectories that lie entirely inside a CMF hyperplane.
+"""Selected start points on CMF hyperplanes, and seeds whose whole ray lies inside a hyperplane (R62).
 
-``extraction.ON_HYPERPLANE_TRAJECTORY``:
-
-* ``'skip'`` (default) — such a (start, trajectory) pair is rejected, as before, with a
-  hint naming the option;
-* ``'touching_shards'`` — every shard on whose boundary the trajectory lies, and which
-  contains lattice points, is built with the user's start and trajectory as its seed.
-
-A start point *on* a hyperplane whose trajectory leaves it is unambiguous: its shard is the one the
-ray lies in past the last hyperplane it crosses (usually one step; R61).
+* A start point *on* a hyperplane whose trajectory leaves it is unambiguous: its shard is the one the ray lies in past
+  the last hyperplane it crosses (usually one step; R61).  The given start is kept.
+* When the trajectory also lies inside the hyperplane(s) (start AND ray on a hyperplane), stepping never leaves them,
+  so the shard cannot be determined.  RD never drops such a seed: it asks for a second ray pointing into the intended
+  shard — the per-seed argument ``selected_shard_rays`` — and stops before any search when it is missing.  The seed ray
+  is walked, from the given start, in the shard the second ray picks.  (User 2026-12-17; this replaces the former
+  ``ON_HYPERPLANE_TRAJECTORY`` = 'skip' / 'touching_shards' settings and their 4-hyperplane limit.)
 """
 import pytest
 import sympy as sp
+from ramanujantools import Position
 
 from dreamer.configs import config
 from dreamer.extraction import extractor as extractor_mod
@@ -34,6 +33,10 @@ class _FakeLogger:
     def log(self):
         return None
 
+    @classmethod
+    def event(cls, kind, msg, level=None, **fields):
+        cls.records.append((kind, msg))
+
 
 @pytest.fixture
 def logs(monkeypatch):
@@ -42,106 +45,100 @@ def logs(monkeypatch):
     return _FakeLogger.records
 
 
-@pytest.fixture
-def mode(monkeypatch):
-    def set_mode(value):
-        monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", value)
-    return set_mode
-
-
-def _extract(monkeypatch, hyperplanes, start, traj):
-    """Extract the selected shard(s) of a 3-variable CMF with a fixed hyperplane list."""
+def _extract(monkeypatch, hyperplanes, start, traj, shard_ray=None):
+    """Extract the selected shard of a 3-variable CMF with a fixed hyperplane list."""
     cmf_data = pFq(zeta(3), 2, 1, -1, selected_start_points=[start], only_selected=True,
-                   selected_trajectories=[traj]).to_cmf()
+                   selected_trajectories=[traj],
+                   selected_shard_rays=None if shard_ray is None else [shard_ray]).to_cmf()
     hps = [Hyperplane(e, SYMS) for e in hyperplanes]
     monkeypatch.setattr(ShardExtractor, "_extract_cmf_hps", lambda self: hps)
+    monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)      # fake planes: no real walk check
     return ShardExtractor([zeta(3)], cmf_data).extract()
 
 
+def _start(shard):
+    return tuple(shard.get_interior_point()[x] for x in SYMS)
+
+
 # Start (0, 2, 3) lies on x0 = 0 and on x1 + y0 - 5 = 0.  Trajectory (0, 1, 1) stays inside
-# x0 = 0 (ambiguous) but leaves x1 + y0 = 5 (resolved by one step: the shard is above it).
+# x0 = 0 (ambiguous) but leaves x1 + y0 = 5 (resolved by stepping: the shard is above it).
 PLANES = [X0, X1 + Y0 - 5]
 START, TRAJ = (0, 2, 3), (0, 1, 1)
 
 
-class TestDefaultSkip:
-    def test_rejected_with_hint(self, monkeypatch, mode):
-        mode("skip")
-        with pytest.raises(ValueError, match="ON_HYPERPLANE_TRAJECTORY"):
-            _extract(monkeypatch, PLANES, START, TRAJ)
-
-    def test_start_on_plane_but_leaving_it_is_unambiguous(self, monkeypatch, mode):
-        mode("skip")
+class TestStartOnAPlane:
+    def test_start_on_plane_but_leaving_it_is_unambiguous(self, monkeypatch):
         shards = _extract(monkeypatch, PLANES, START, (1, 1, 1))     # leaves x0 = 0
-        assert len(shards) == 1
-        assert shards[0].encoding == (1, 1)
+        assert [s.encoding for s in shards] == [(1, 1)]
+        assert _start(shards[0]) == START
 
-    def test_a_plane_crossed_at_a_later_step_resolves_past_it(self, monkeypatch, mode):
+    def test_a_plane_crossed_at_a_later_step_resolves_past_it(self, monkeypatch):
         """R61: (0,2,3) + n·(1,0,0) meets x0 - 1 = 0 at n = 1 and stays on x0 > 1 after it (a line crosses a plane
-        once), so the shard is the one past the crossing; the given start is kept.  This used to be an error, which
-        rejected Marcovecchio's converted log 2 ray (it meets y1 = 0 at step 1)."""
-        mode("touching_shards")
+        once), so the shard is the one past the crossing; the given start is kept."""
         shards = _extract(monkeypatch, [X0 - 1], (0, 2, 3), (1, 0, 0))
         assert [s.encoding for s in shards] == [(1,)]
-        assert tuple(shards[0].get_interior_point()[x] for x in SYMS) == (0, 2, 3)
+        assert _start(shards[0]) == (0, 2, 3)
 
 
-class TestTouchingShards:
-    def test_both_sides_searched_and_logged(self, monkeypatch, mode, logs):
-        mode("touching_shards")
-        # x0 = 0 is a real pole of this CMF, so with the default the unwalkable side starts from a moved start
-        # (tests/test_touching_pole_start.py, R59); this test pins the start/seed assignment of the earlier behaviour.
-        monkeypatch.setattr(config.extraction, "TOUCHING_SHARDS_NEW_START", False)
-        shards = _extract(monkeypatch, PLANES, START, TRAJ)
-        assert sorted(s.encoding for s in shards) == [(-1, 1), (1, 1)]
-        for s in shards:
-            assert tuple(s.get_interior_point()[x] for x in SYMS) == START
-            assert tuple(s.selected_trajectory[x] for x in SYMS) == TRAJ
-        msg = next(m for m, _ in logs if "touching shard" in m)
-        assert "2 touching shard(s)" in msg and "belongs to no single shard" in msg
-        assert "x0" in msg
+class TestAmbiguousSeed:
+    def test_without_a_shard_ray_rd_stops_and_asks_for_one(self, monkeypatch):
+        with pytest.raises(ValueError) as err:
+            _extract(monkeypatch, PLANES, START, TRAJ)
+        msg = str(err.value)
+        assert "selected_shard_rays" in msg and "x0" in msg and str(START) in msg and str(TRAJ) in msg
 
-    def test_side_without_lattice_points_dropped(self, monkeypatch, mode, logs):
-        """0 < x0 < 1/2 (between x0 = 0 and 2·x0 - 1 = 0) has no lattice point."""
-        mode("touching_shards")
-        shards = _extract(monkeypatch, [X0, 2 * X0 - 1], START, TRAJ)
-        assert [s.encoding for s in shards] == [(-1, -1)]
-        msg = next(m for m, _ in logs if "touching shard" in m)
-        assert "dropped side(s) without lattice points" in msg
+    @pytest.mark.parametrize("ray, encoding", [((1, 0, 0), (1, 1)), ((-1, 0, 0), (-1, 1))])
+    def test_the_shard_ray_picks_the_shard(self, monkeypatch, ray, encoding):
+        shards = _extract(monkeypatch, PLANES, START, TRAJ, shard_ray=ray)
+        assert [s.encoding for s in shards] == [encoding]
+        s = shards[0]
+        assert _start(s) == START                                                  # the given start is kept
+        assert tuple(s.selected_trajectory[x] for x in SYMS) == TRAJ               # the seed ray is kept
+        assert s.is_valid_trajectory(s.selected_trajectory)                        # a face direction of the shard
 
-    def test_trajectories_on_the_hyperplane_are_legal(self, monkeypatch, mode):
-        """The seed and any other direction parallel to the plane are valid recession directions."""
-        mode("touching_shards")
-        for s in _extract(monkeypatch, PLANES, START, TRAJ):
-            assert s.is_valid_trajectory(s.selected_trajectory)
-            from ramanujantools import Position
-            assert s.is_valid_trajectory(Position({X0: 0, X1: 3, Y0: 2}))  # x0 stays 0
+    def test_a_shard_ray_inside_the_plane_is_rejected(self, monkeypatch):
+        with pytest.raises(ValueError, match="selected_shard_rays"):
+            _extract(monkeypatch, PLANES, START, TRAJ, shard_ray=(0, 1, 0))       # also inside x0 = 0
+
+    def test_no_limit_on_the_number_of_hyperplanes(self, monkeypatch):
+        """Six planes containing the ray (the former limit was 4): the shard ray still picks exactly one shard."""
+        planes = [X0, X0 - Y0 + 3, X0 + Y0 - 3, 2 * X0 + Y0 - 3, 3 * X0 - Y0 + 3, X0 + 2 * Y0 - 6]
+        shards = _extract(monkeypatch, planes, (0, 2, 3), (0, 1, 0), shard_ray=(1, 0, 0))
+        assert len(shards) == 1
+        assert _start(shards[0]) == (0, 2, 3)
+
+    def test_shard_ray_is_ignored_when_not_needed(self, monkeypatch):
+        shards = _extract(monkeypatch, PLANES, START, (1, 1, 1), shard_ray=(-1, 0, 0))
+        assert [s.encoding for s in shards] == [(1, 1)]
 
 
 @pytest.mark.timeout(600)
 class TestMeijerGCaseB:
     """Sheevy's construction lies inside Σa − Σb = 4 of MG55 (z = 1)."""
 
-    def _shards(self, mode_value, monkeypatch):
+    def _shards(self, monkeypatch, shard_ray=None):
         from dreamer.loading import MeijerG
         from dreamer.utils.constants.ready_made_consts import joint
-        monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", mode_value)
         target = joint(zeta(3), zeta(4))
         cmf_data = MeijerG(target, 5, 2, 5, 5, 1,
                            selected_start_points=[(0, 0, 1, 1, 2, 0, 0, 0, 0, 0)],
                            selected_trajectories=[(-16, -17, 11, 12, 10, -2, -1, 0, 1, 2)],
+                           selected_shard_rays=None if shard_ray is None else [shard_ray],
                            only_selected=True, use_inv_t=True).to_cmf()
         return ShardExtractor([target], cmf_data).extract()
 
-    def test_skip_rejects(self, monkeypatch):
+    def test_without_a_shard_ray_rd_asks_for_one(self, monkeypatch):
         with pytest.raises(ValueError, match="a0 \\+ a1 \\+ a2 \\+ a3 \\+ a4 - b0 - b1 - b2 - b3 - b4 - 4"):
-            self._shards("skip", monkeypatch)
+            self._shards(monkeypatch)
 
-    def test_touching_shards_keeps_the_lattice_side(self, monkeypatch, logs):
-        shards = self._shards("touching_shards", monkeypatch)
-        # 4 < Σa − Σb < 5 holds no lattice point: only the Σa − Σb < 4 side remains.
+    def test_shard_ray_on_the_lattice_side(self, monkeypatch):
+        """Σa − Σb < 4 (the side holding lattice points): a ray that lowers a0 picks it."""
+        shards = self._shards(monkeypatch, shard_ray=(-1, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         assert len(shards) == 1
-        shard = shards[0]
-        assert shard.is_valid_trajectory(shard.selected_trajectory)
-        msg = next(m for m, _ in logs if "touching shard" in m)
-        assert "dropped side(s) without lattice points" in msg
+        assert shards[0].is_valid_trajectory(shards[0].selected_trajectory)
+
+
+def test_the_old_settings_are_gone():
+    """The second ray replaces 'skip' / 'touching_shards' and the touching-shard start handling (R62)."""
+    assert not hasattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY")
+    assert not hasattr(config.extraction, "TOUCHING_SHARDS_NEW_START")

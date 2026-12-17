@@ -115,10 +115,14 @@ Consequences:
 * **Never step along the ray just in case** — a singular start can carry the best δ of the ray.
 * **A given start point is never moved.** When a given start + trajectory is frozen RD warns
   (`user_start_frozen`); when it is informative but RD's walk still cannot run it it warns (`user_start_unwalkable`). Switch with `extraction.CHECK_USER_START`.
-* **Touching shards** (`ON_HYPERPLANE_TRAJECTORY = 'touching_shards'`): a shard into which the given start is not
-  usable (frozen, or not walkable by RD) gets its own start inside it (`start + k·d` near the seed, or its own lattice point) with a
-  `touching_shard_new_start` warning event; the given start stays the start of every shard it can be walked into
-  (`extraction.TOUCHING_SHARDS_NEW_START`).
+* **Which shard a seed belongs to (R62).** A given start on a hyperplane does not say which shard is meant; RD
+  steps along the given trajectory (past the last hyperplane it crosses) and takes the shard it lies in. When the
+  trajectory **also** lies inside the hyperplane(s), stepping never leaves them and the shard cannot be determined.
+  RD then **asks for a second ray** pointing from the start into the intended shard — the per-seed argument
+  `selected_shard_rays=[...]` next to `selected_trajectories` (one entry per start point, `None` where not
+  needed) — and stops before any search when it is missing. The seed is never dropped: it is walked, from the given
+  start, in the shard the second ray picks (any number of hyperplanes). If that side cannot be walked into from the
+  given start, RD warns (`shard_side_frozen`) and does not move the start.
 * **Walking through a pole (R61):** RD's numeric walk multiplies `M` and inverts at the end, which breaks on a
   pole of `M` (and, for type 1, on `det M = 0`). There the trajectory handler builds the exact product of the
   walk's first factors through the bad steps (`walk_prefix`: each `M^-T` — `M` for type 2 — as its limit along
@@ -147,7 +151,7 @@ Consequences:
 
 `config.extraction.*` — `STRATEGY`, the `EXACT_*` / `HEURISTIC_*` budgets and
 tuning knobs, `LOAD_SHARD_CACHE`, `IGNORE_DUPLICATE_SEARCHABLES`,
-`ON_HYPERPLANE_TRAJECTORY`, `TOUCHING_SHARDS_NEW_START`, `CHECK_USER_START` (start points, above),
+`CHECK_USER_START` (start points, above),
 `TRAJECTORY_CONSTRAINTS` (the direction filter described above). (The sampler
 engine is set on the analysis/search configs, not here — see above.) See the
 [configuration index](../configs/README.md#extraction) for the full, annotated list.

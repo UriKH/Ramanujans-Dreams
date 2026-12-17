@@ -306,12 +306,13 @@ class ShardExtractor(ExtractionScheme):
                     f'selected_trajectories length ({len(trajectories)}) must match '
                     f'selected_start_points length ({len(selected)})'
                 )
+            shard_rays = getattr(self.cmf_data, 'selected_shard_rays', None) or [None] * len(selected)
 
             shift_vals = list(self.cmf_data.shift.values())
 
             # validate shards using the sampled points
-            for p, traj in SmartTQDM(
-                    list(zip(selected, trajectories)),
+            for p, traj, shard_ray in SmartTQDM(
+                    list(zip(selected, trajectories, shard_rays)),
                     desc='Computing shard encodings', **sys_config.TQDM_CONFIG):
                 # Absolute (unshifted) coordinates of the user's start point.
                 abs_point = tuple(coord + shift for coord, shift in zip(p, shift_vals))
@@ -336,28 +337,18 @@ class ShardExtractor(ExtractionScheme):
                     }
                     enc, on_boundary = Shard.encoding_at(hps, stepped_dict)
                     contained = self._hyperplanes_containing(hps, point_dict, traj, on_boundary)
-                    if on_boundary and len(contained) == len(on_boundary) \
-                            and config.extraction.ON_HYPERPLANE_TRAJECTORY == 'touching_shards':
-                        traj_pos = Position({sym: sp.sympify(step) for sym, step in zip(symbols, traj)})
-                        self._check_user_start(point_dict, traj_pos)
-                        for touching in self._touching_shard_encodings(hps, enc, contained, p, traj):
-                            start_pos, shard_traj = Position(point_dict), traj_pos
-                            if config.extraction.TOUCHING_SHARDS_NEW_START:
-                                start_pos, shard_traj = self._walkable_touching_seed(
-                                    hps, touching, point_dict, traj_pos, contained, symbols)
-                            shard_encodings[touching] = start_pos
-                            shard_trajectories[touching] = shard_traj
-                        continue
-                    if on_boundary:
-                        hint = (
-                            ' The whole trajectory lies inside these hyperplane(s); set '
-                            "extraction.ON_HYPERPLANE_TRAJECTORY = 'touching_shards' to search "
-                            'the shards it touches.' if contained else ''
-                        )
+                    if on_boundary and len(contained) == len(on_boundary):
+                        # Start AND trajectory inside these hyperplane(s): stepping never leaves them, so the
+                        # shard is undetermined.  The seed is never dropped: the user's shard ray picks the side
+                        # of each of them (R62); without one RD stops here, before any search, and asks for it.
+                        enc = self._shard_ray_encoding(hps, enc, contained, p, traj, shard_ray, symbols)
+                        self._check_shard_side(point_dict, Position(
+                            {sym: sp.sympify(step) for sym, step in zip(symbols, shard_ray)}))
+                    elif on_boundary:
                         raise ValueError(
                             f'start point {p} + trajectory {traj} lies on hyperplane(s) '
-                            f'{on_boundary}; one step does not reach a legal interior point '
-                            'of a shard — choose a different trajectory or start point.' + hint
+                            f'{on_boundary} after stepping past its crossings — choose a different trajectory or '
+                            'start point.'
                         )
 
                 # Keep the user's start point verbatim as the shard's interior/start point.
@@ -459,57 +450,64 @@ class ShardExtractor(ExtractionScheme):
                 out.append(hp.expr)
         return out
 
-    def _touching_shard_encodings(self, hps, stepped_enc, contained, start, traj) -> List[Tuple[int, ...]]:
-        """Encodings of the shards whose boundary contains a hyperplane-bound trajectory.
+    def _shard_ray_encoding(self, hps, stepped_enc, contained, start, traj, shard_ray, symbols) -> Tuple[int, ...]:
+        """Encoding of the shard a seed refers to when its start AND trajectory lie inside hyperplanes (R62).
 
-        One shard per sign choice on the containing hyperplanes (the other signs are fixed
-        by stepping along the trajectory past its crossings); a side whose shard has no lattice point (e.g. a
-        slab of width < 1 between two parallel hyperplanes) is dropped.  Every decision is
-        logged, since searching several shards for one trajectory is not the default.
+        Stepping along the trajectory fixes the side of every other hyperplane; on the *contained* ones it never
+        leaves them, so the user's shard ray (a direction from the start into the intended shard,
+        ``selected_shard_rays``) gives the side: the sign of each contained hyperplane's linear part along the ray.
 
-        :param stepped_enc: Encoding past the last crossing along the trajectory (0 on *contained*).
+        :param stepped_enc: Encoding past the trajectory's crossings (0 on *contained*).
         :param contained: Hyperplane expressions containing the whole trajectory.
-        :param start: The user's start point (relative to the shift), for the log.
-        :param traj: The trajectory, for the log.
-        :return: Encodings of the kept touching shards.
+        :param start: The user's start point (relative to the shift), for messages.
+        :param traj: The trajectory, for messages.
+        :param shard_ray: The user's shard ray for this seed, or ``None``.
+        :return: The shard's encoding.
+        :raises ValueError: No shard ray given (RD asks for one); the shard ray also lies inside a contained
+            hyperplane; or the shard it picks holds no lattice point.
         """
-        import itertools
         from .v2.base import BaseExtractor as _V2Base
         from .v2.milp import find_integer_point
 
-        max_planes = 4
-        if len(contained) > max_planes:
+        planes = ', '.join(str(e) for e in contained)
+        if shard_ray is None:
             raise ValueError(
-                f'start point {start} + trajectory {traj} lies inside {len(contained)} hyperplanes '
-                f'(> {max_planes}); too many touching shards ({2 ** len(contained)}) to search.'
+                f'start point {start} + trajectory {traj} lies inside hyperplane(s) [{planes}]: stepping along the '
+                f'trajectory never leaves them, so its shard cannot be determined. Give a second ray that points '
+                f'from the start into the intended shard: selected_shard_rays=[...] (one entry per selected start '
+                f'point, None where not needed). The seed itself is kept and walked in that shard.'
+            )
+        ray = {sym: sp.sympify(v) for sym, v in zip(symbols, shard_ray)}
+        enc = list(stepped_enc)
+        inside = []
+        for i, hp in enumerate(hps):
+            if hp.expr not in contained:
+                continue
+            linear = hp.expr - hp.expr.subs({s: 0 for s in hp.expr.free_symbols})
+            along = sp.sympify(linear.subs(ray))
+            if along == 0:
+                inside.append(str(hp.expr))
+            else:
+                enc[i] = 1 if along > 0 else -1
+        if inside:
+            raise ValueError(
+                f'start point {start} + trajectory {traj}: the shard ray {tuple(shard_ray)} in selected_shard_rays '
+                f'also lies inside hyperplane(s) [{", ".join(inside)}], so it does not pick a shard either; give a '
+                f'ray that leaves every one of [{planes}].'
             )
         shifted = [hp.apply_shift(self.cmf_data.shift) for hp in hps]
         A, c = _V2Base.hyperplanes_to_matrix(shifted)
-        zero_idx = [i for i, e in enumerate(stepped_enc) if e == 0]
-        kept, dropped = [], []
-        for signs in itertools.product((1, -1), repeat=len(zero_idx)):
-            enc = list(stepped_enc)
-            for i, sgn in zip(zero_idx, signs):
-                enc[i] = sgn
-            side = ', '.join(f"{'>' if sgn > 0 else '<'} 0 on [{hps[i].expr}]" for i, sgn in zip(zero_idx, signs))
-            if find_integer_point(A, c, enc) is None:
-                dropped.append(side)
-            else:
-                kept.append((tuple(enc), side))
+        if find_integer_point(A, c, enc) is None:
+            raise ValueError(
+                f'start point {start} + trajectory {traj}: the shard picked by the shard ray {tuple(shard_ray)} '
+                f'(sides {[s for s in enc]}) holds no lattice point; give a ray into another side of [{planes}].'
+            )
         Logger(
-            f'Start point {start} + trajectory {traj} lies inside hyperplane(s) {contained} '
-            f'(ON_HYPERPLANE_TRAJECTORY=touching_shards): it belongs to no single shard, so the '
-            f'{len(kept)} touching shard(s) with lattice points are searched, each seeded with this '
-            f'trajectory: {[s for _, s in kept]}'
-            + (f'; dropped side(s) without lattice points: {dropped}' if dropped else ''),
+            f'Start point {start} + trajectory {traj} lies inside hyperplane(s) [{planes}]; the shard ray '
+            f'{tuple(shard_ray)} picks shard {tuple(enc)} (R62).',
             level=Logger.Levels.info,
         ).log()
-        if not kept:
-            Logger(
-                f'No touching shard of trajectory {traj} from {start} contains lattice points; skipped.',
-                level=Logger.Levels.warning,
-            ).log()
-        return [enc for enc, _ in kept]
+        return tuple(enc)
 
     #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
     WALK_PROBE_SECONDS = 60
@@ -569,89 +567,27 @@ class ShardExtractor(ExtractionScheme):
                 f'The start is not moved; its walks fail.',
                 Logger.Levels.warning, **fields)
 
-    def _walkable_touching_seed(self, hps, enc, point_dict, seed: Position, contained, symbols
-                                ) -> Tuple[Position, Position]:
-        """Start and seed direction of one touching shard, so that it can actually be walked (R59).
+    def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
+        """Warn when the shard a user's shard ray picks cannot be walked into from the given start (R62 + R59).
 
-        The user's start lies on the shard's boundary wall.  Whether the shard can be walked from it is decided by
-        the exact first-step check (:meth:`_start_check`) of ``d = seed + p`` — ``p`` an interior lattice vector of
-        the shard's cone, so ``d`` is the seed plus the smallest push into the shard (the seed itself lies inside
-        the wall and is not a direction of the shard).  Informative and walkable → the shard keeps the user's start
-        and seed.  Frozen (rank ≤ 1), or informative but RD's walk still fails (R61) → the shard is **not
-        dropped**: it gets its own start ``start + k·d`` (``k = 1, 2, 3``, the first strictly inside the shard that
-        passes the check), or else its own minimal lattice point, with a ``touching_shard_new_start`` warning event.
-        The user's start itself is not moved: it stays the start of every shard it can be walked into.  A check that
-        cannot run keeps the user's start.  If nothing passes, the user's start is kept with a warning.
-
-        :param enc: The touching shard's sign encoding.
-        :param point_dict: The user's start (absolute coordinates) by symbol.
-        :param seed: The user's trajectory.
-        :param contained: The hyperplanes containing the whole trajectory (for the log).
-        :return: ``(start, direction)`` to build the shard with.
+        Checks the walk along the shard ray from the given start (exact first-step check, :meth:`_start_check`).
+        Frozen (rank ≤ 1), or informative but RD's walk fails: a ``shard_side_frozen`` warning event.  The start is
+        not moved; walks of that shard from the given start will be frozen or fail.
         """
-        import numpy as np
-        from .v2.base import BaseExtractor as _V2Base
-        from .v2.milp import find_integer_point
-
-        wall_start = Position(point_dict)
-        shift_vals = list(self.cmf_data.shift.values())
-        shifted = [hp.apply_shift(self.cmf_data.shift) for hp in hps]
-        A, c = _V2Base.hyperplanes_to_matrix(shifted)
-        base = [point_dict[sym] for sym in symbols]
-        seed_vals = [sp.sympify(seed[sym]) for sym in symbols]
-        push = find_integer_point(A, np.zeros(A.shape[0], dtype=np.int64), enc)
-        d_vals = None if push is None else [sv + int(pv) for sv, pv in zip(seed_vals, push)]
-        d_pos = None if d_vals is None else Position({sym: dv for sym, dv in zip(symbols, d_vals)})
-        probe = None if d_pos is None else self._start_check(wall_start, d_pos)
-        if probe is None or probe.usable:
-            if d_pos is not None or probe is not None:
-                return wall_start, seed                 # usable from the user's start, or the check could not run
-            probe = self._start_check(wall_start, seed)  # thin shard without a cone vector: the seed decides
-            if probe is None or probe.usable:
-                return wall_start, seed
-        if d_vals is not None:
-            for k in (1, 2, 3):
-                pt = {sym: b + k * dv for sym, b, dv in zip(symbols, base, d_vals)}
-                got, on_boundary = Shard.encoding_at(hps, pt)
-                if on_boundary or tuple(got) != tuple(enc):
-                    continue
-                start = Position(pt)
-                here = self._start_check(start, d_pos)
-                if here is not None and not here.usable:
-                    continue
-                self._log_new_start(enc, wall_start, start, d_pos, k, contained, probe)
-                return start, d_pos
-        inside = find_integer_point(A, c, enc)
-        if inside is not None:
-            pt = {sym: sp.Integer(int(v)) + sh for sym, v, sh in zip(symbols, inside, shift_vals)}
-            start = Position(pt)
-            here = self._start_check(start, seed)
-            if here is None or here.usable:
-                self._log_new_start(enc, wall_start, start, seed, 0, contained, probe)
-                return start, seed
-        Logger(
-            f'Touching shard {tuple(enc)} cannot be walked from the given start {point_dict}, and no start inside it '
-            f'passes the check; it is kept with the given start (its walks are frozen or fail).',
-            level=Logger.Levels.warning,
-        ).log()
-        return wall_start, seed
-
-    @staticmethod
-    def _log_new_start(enc, wall_start: Position, start: Position, direction: Position, k: int, contained,
-                       probe) -> None:
-        """The warning event for a touching shard that gets its own start (R59)."""
-        reason = 'frozen' if probe.frozen else 'pole'
-        why = (f'the walk into it from there is frozen (first factor of rank {probe.rank})' if probe.frozen else
-               f'the walk into it from there is informative (rank {probe.rank}) but RD\'s walk fails on it (R61)')
-        what = (f'its own start {k} step(s) along d' if k else "its own minimal lattice point as the start")
+        if not config.extraction.CHECK_USER_START:
+            return
+        start = Position(point_dict)
+        got = self._start_check(start, shard_ray)
+        if got is None or got.usable:
+            return
+        why = (f'frozen (first factor of rank {got.rank})' if got.frozen
+               else f'informative (rank {got.rank}) but RD\'s walk fails on it')
         Logger.event(
-            'touching_shard_new_start',
-            f'Touching shard {tuple(enc)} of the given start {dict(wall_start)} (hyperplane(s) {list(contained)}): '
-            f'{why}; the shard gets {what}: start {dict(start)}, direction {dict(direction)}. '
-            f'The given start is kept for the other shards.',
-            Logger.Levels.warning,
-            enc=list(enc), start=str(start), direction=str(direction), k=k, wall_start=str(wall_start),
-            hyperplanes=[str(h) for h in contained], reason=reason, rank=probe.rank,
+            'shard_side_frozen',
+            f'The shard picked by the shard ray {dict(shard_ray)} cannot be walked into from the given start '
+            f'{dict(start)}: the walk along the shard ray is {why}. The start is not moved; walks of this shard '
+            f'from it will be frozen or fail — choose another start, or another side.',
+            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank, rd_walks=got.rd_walks,
         )
 
     def _load_cached_encodings(

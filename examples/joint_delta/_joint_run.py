@@ -6,8 +6,8 @@ depth from ``search.DEPTH_FROM_TRAJECTORY_LEN``) + ``build_trajectory_dtos`` —
 writes the resulting flat rows to ``<out>/rows.jsonl`` (:func:`run`, fast, no shards), or
 runs the whole System — extraction, analysis, search — on the selected shards
 (:func:`run_pipeline`, ``--pipeline``).  The reference constructions lie inside the CMF
-hyperplane Σa − Σb = p − 1, so the pipeline uses
-``extraction.ON_HYPERPLANE_TRAJECTORY = 'touching_shards'``.
+hyperplane Σa − Σb = p − 1 (start AND direction), so the shard is undetermined; each run file gives a shard ray
+(``selected_shard_rays``, R62) that picks the side Σa − Σb < p − 1 — the only side with lattice points.
 
 Joint δ is numerical evidence, not proof.
 """
@@ -93,7 +93,8 @@ def run_pipeline(formatter, target, out_dir):
     """Run the whole System on *formatter*'s selected shards, ranked by joint δ.
 
     :param formatter: A loading formatter (e.g. ``MeijerG``) with
-        ``selected_start_points`` / ``selected_trajectories`` and ``only_selected=True``;
+        ``selected_start_points`` / ``selected_trajectories`` (+ ``selected_shard_rays`` for seeds inside a
+        hyperplane) and ``only_selected=True``;
         each selected direction seeds the analysis and search of its shard(s).
     :param target: ``JointConstant``.
     :param out_dir: Root directory for every export of the run.
@@ -109,9 +110,7 @@ def run_pipeline(formatter, target, out_dir):
             'PATH_TO_SEARCHABLES': f'{out_dir}/spaces',
         },
         analysis={'NUM_TRAJECTORIES_FROM_DIM': few_trajectories, 'IDENTIFY_THRESHOLD': -1},
-        extraction={'STRATEGY': 'heuristic', 'HEURISTIC_TIMEOUT_SECONDS': 200.0,
-                    # the trajectories lie inside Σa − Σb = p − 1: search the shards they touch
-                    'ON_HYPERPLANE_TRAJECTORY': 'touching_shards'},
+        extraction={'STRATEGY': 'heuristic', 'HEURISTIC_TIMEOUT_SECONDS': 200.0},
         search={'NUM_TRAJECTORIES_FROM_DIM': few_trajectories, 'DEFAULT_USES_INV_T': True,
                 'MAX_TRAJECTORY_LENGTH': 35},
         logging={'GENERATE_LOGS': True},
