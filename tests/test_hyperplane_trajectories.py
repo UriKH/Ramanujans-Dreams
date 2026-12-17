@@ -7,8 +7,8 @@
 * ``'touching_shards'`` — every shard on whose boundary the trajectory lies, and which
   contains lattice points, is built with the user's start and trajectory as its seed.
 
-A start point *on* a hyperplane whose trajectory leaves it is unambiguous and keeps
-being resolved by one step along the trajectory.
+A start point *on* a hyperplane whose trajectory leaves it is unambiguous: its shard is the one the
+ray lies in past the last hyperplane it crosses (usually one step; R61).
 """
 import pytest
 import sympy as sp
@@ -76,16 +76,22 @@ class TestDefaultSkip:
         assert len(shards) == 1
         assert shards[0].encoding == (1, 1)
 
-    def test_one_step_landing_on_a_plane_still_errors(self, monkeypatch, mode):
+    def test_a_plane_crossed_at_a_later_step_resolves_past_it(self, monkeypatch, mode):
+        """R61: (0,2,3) + n·(1,0,0) meets x0 - 1 = 0 at n = 1 and stays on x0 > 1 after it (a line crosses a plane
+        once), so the shard is the one past the crossing; the given start is kept.  This used to be an error, which
+        rejected Marcovecchio's converted log 2 ray (it meets y1 = 0 at step 1)."""
         mode("touching_shards")
-        # (0,2,3) + (1,0,0) = (1,2,3): on x0 - 1 = 0, crossed (not contained) -> ambiguous step.
-        with pytest.raises(ValueError, match="lies on hyperplane"):
-            _extract(monkeypatch, [X0 - 1], (0, 2, 3), (1, 0, 0))
+        shards = _extract(monkeypatch, [X0 - 1], (0, 2, 3), (1, 0, 0))
+        assert [s.encoding for s in shards] == [(1,)]
+        assert tuple(shards[0].get_interior_point()[x] for x in SYMS) == (0, 2, 3)
 
 
 class TestTouchingShards:
     def test_both_sides_searched_and_logged(self, monkeypatch, mode, logs):
         mode("touching_shards")
+        # x0 = 0 is a real pole of this CMF, so with the default the unwalkable side starts from a moved start
+        # (tests/test_touching_pole_start.py, R59); this test pins the start/seed assignment of the earlier behaviour.
+        monkeypatch.setattr(config.extraction, "TOUCHING_SHARDS_NEW_START", False)
         shards = _extract(monkeypatch, PLANES, START, TRAJ)
         assert sorted(s.encoding for s in shards) == [(-1, 1), (1, 1)]
         for s in shards:

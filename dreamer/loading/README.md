@@ -79,10 +79,14 @@ returns the adjoint CMF, walked as type 1 (`funcs/walk_type_conversion.py`):
 - The converted CMF has the adjoint CMF's `cmf_name`, so it shares shards and stored
   rows with type-1 runs of that CMF. Each row it writes also stores the ray in the
   requested coordinates: `"type2": {"cmf", "start_point", "direction"}`.
-- A converted seed whose type-1 walk would hit a pole or a singular step is **reported and
-  skipped**, not fatal: a warning event `type2_seed_unwalkable` (screen + run monitor) names
-  the type-2 seed, the bad steps and the smallest walkable shift `k`, and the run continues
-  with the other seeds and shards. RD never moves a seed on its own. With
+- A converted seed is kept when its type-1 walk can read something, also through a pole or a
+  singular first step: the walk multiplies the exact limit of `M^-T` there (R61; see
+  [start points](../extraction/README.md#start-points-which-ones-a-walk-can-use-behaviour-note-r59)).
+  Marcovecchio's log 2 ray is such a seed: a pole of every entry after the conversion, δ 0.3875.
+  A seed whose walk is **frozen** (rank ≤ 1 through its bad steps) is **reported and skipped**,
+  not fatal: a warning event `type2_seed_unwalkable` (screen + run monitor) names the type-2
+  seed and the bad steps, and the run continues with the other seeds and shards. RD never
+  moves a seed on its own. With
   `only_selected=True` and no walkable seed left, the CMF yields no shards
   (event `type2_no_walkable_seed`).
 - The exported CMF JSON keeps the type-2 request (it is converted again on reload).

@@ -22,7 +22,8 @@ Categories:
         converted by hand for the Zeus runs (``2F1-*_D_SA_02-11-26/run_rd.py``);
       * 1F1 (odd p + q): the type-2 limit and the converted limit are Möbius-related at −z,
         not at +z (control).
-  - Poles: row 17's converted start lies on a pole → a clear error, not a silent walk.
+  - Poles: row 17's converted start lies on a pole of M but M^-T is informative there → walkable (R61); a frozen
+    converted ray (prefix rank ≤ 1) → a clear error, not a silent walk.
   - Round trip type 2 → 1 → 2 is exact.
   - Wiring: a type-2 MeijerG / pFq formatter yields the adjoint CMF walked as type 1, with
     converted seeds and shifts; other families stay a native type-2 walk; stored rows carry
@@ -37,6 +38,7 @@ from ramanujantools.cmf import pFq as rt_pFq
 from ramanujantools.cmf.meijer_g import MeijerG as rt_MeijerG
 
 from dreamer import log
+from dreamer.utils.constants.ready_made_consts import zeta
 from dreamer.configs import config
 from dreamer.extraction.shard import Shard
 from dreamer.loading import BaseCMF, MeijerG, pFq
@@ -253,12 +255,25 @@ def test_pfq_odd_p_plus_q_partner_at_minus_z(z):
 # ---------------------------------------------------------------------------
 
 class TestPoles:
-    def test_row17_converted_start_on_a_pole_raises(self):
-        """Row 17 (3F2(1/2), F start (1,1,1;2,1), direction (7,5,6;2,1)): the D start is a pole."""
+    """R61: a converted seed is dropped only when its type-1 walk is frozen (exact prefix of rank ≤ 1).
+
+    Row 17 / Marcovecchio's log 2 ray (3F2(1/2), F start (1,1,1;2,1), direction (7,5,6;2,1)): the converted D start
+    (0,0,0,0,1) is a pole of every entry of M(0), but M^-T is finite there with rank 2 — walkable, kept.
+    The frozen case: the type-2 request whose converted ray is the far side of the pole wall x1 = 0 in 3F2(−1/3)
+    (type-1 start (3/2, 0, 1/2, 1/3, 1/4), direction (2, 1, 1, 1, 3); M^-T(0) rank 1).
+    """
+    FROZEN = dict(shifts=[R(1, 2), 0, R(1, 2), R(2, 3), R(3, 4)],
+                  start=(-1, 1, 0, 1, 1), traj=(-2, -1, -1, -1, -3))   # type 2, z = −1/3
+
+    def test_row17_converted_start_on_a_pole_is_walkable(self):
         z1, s1, d1 = pfq_adjoint(3, 2, R(1, 2), (1, 1, 1, 2, 1), (7, 5, 6, 2, 1))
         assert s1 == (0, 0, 0, 0, 1)
-        with pytest.raises(WalkTypeConversionError, match="pole|singular"):
-            check_type1_walkable(rt_pFq(3, 2, z1), s1, d1)
+        check_type1_walkable(rt_pFq(3, 2, z1), s1, d1)          # no error
+
+    def test_frozen_converted_ray_raises(self):
+        wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+        with pytest.raises(WalkTypeConversionError, match="frozen"):
+            check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))
 
     @staticmethod
     def _capture_events(monkeypatch):
@@ -268,34 +283,43 @@ class TestPoles:
             lambda cls, kind, msg, level=None, **fields: events.append((kind, msg, level, fields))))
         return events
 
-    def test_formatter_seed_on_a_pole_is_dropped_with_event(self, monkeypatch):
-        """R27: a seed on a pole is reported (warning event) and skipped; loading does not raise."""
+    def _frozen_request(self, **kw):
+        f = self.FROZEN
+        return pFq(zeta(3), 3, 2, R(-1, 3), shifts=f["shifts"], use_inv_t=False, **kw)
+
+    def test_formatter_seed_marcovecchio_is_kept(self, monkeypatch):
+        events = self._capture_events(monkeypatch)
+        data = pFq(log(2), 3, 2, R(1, 2), use_inv_t=False,
+                   selected_start_points=[(1, 1, 1, 2, 1)], selected_trajectories=[(7, 5, 6, 2, 1)]).to_cmf()
+        assert len(data.selected_points) == 1
+        assert not [e for e in events if e[0] == "type2_seed_unwalkable"]
+
+    def test_formatter_frozen_seed_is_dropped_with_event(self, monkeypatch):
+        """R27: a frozen seed is reported (warning event) and skipped; loading does not raise."""
         from dreamer.utils.logger import Logger
         events = self._capture_events(monkeypatch)
-        f = pFq(log(2), 3, 2, R(1, 2), use_inv_t=False,
-                selected_start_points=[(1, 1, 1, 2, 1)], selected_trajectories=[(7, 5, 6, 2, 1)])
-        data = f.to_cmf()
+        f = self.FROZEN
+        data = self._frozen_request(selected_start_points=[f["start"]], selected_trajectories=[f["traj"]]).to_cmf()
         assert data.selected_points == [] and data.selected_trajectories == []
         (kind, msg, level, fields), = [e for e in events if e[0] == "type2_seed_unwalkable"]
         assert level == Logger.Levels.warning
-        assert "(1, 1, 1, 2, 1)" in msg and "pole" in msg       # names the type-2 seed and the reason
-        assert fields["type2_start"] == [1, 1, 1, 2, 1] and fields["bad_steps"] == [0]
+        assert str(f["start"]) in msg and "frozen" in msg       # names the type-2 seed and the reason
+        assert fields["type2_start"] == list(f["start"]) and fields["bad_steps"] == [0]
 
     def test_only_the_bad_seed_is_dropped(self, monkeypatch):
         events = self._capture_events(monkeypatch)
-        f = pFq(log(2), 3, 2, R(1, 2), use_inv_t=False,
-                selected_start_points=[(1, 1, 1, 2, 1), (2, 2, 2, 3, 3)],
-                selected_trajectories=[(7, 5, 6, 2, 1), (1, 1, 1, 1, 1)])
-        data = f.to_cmf()
-        assert data.selected_points == [(-1, -1, -1, -1, -1)]
+        f = self.FROZEN
+        data = self._frozen_request(selected_start_points=[f["start"], (2, 2, 2, 3, 3)],
+                                    selected_trajectories=[f["traj"], (1, 1, 1, 1, 1)]).to_cmf()
         assert data.selected_trajectories == [(-1, -1, -1, -1, -1)]
+        assert len(data.selected_points) == 1
         assert [e[0] for e in events].count("type2_seed_unwalkable") == 1
 
     def test_only_selected_without_walkable_seed_reports_no_shards(self, monkeypatch):
         events = self._capture_events(monkeypatch)
-        f = pFq(log(2), 3, 2, R(1, 2), use_inv_t=False, only_selected=True,
-                selected_start_points=[(1, 1, 1, 2, 1)], selected_trajectories=[(7, 5, 6, 2, 1)])
-        data = f.to_cmf()
+        f = self.FROZEN
+        data = self._frozen_request(only_selected=True, selected_start_points=[f["start"]],
+                                    selected_trajectories=[f["traj"]]).to_cmf()
         assert data.only_selected and data.selected_points == []
         assert "type2_no_walkable_seed" in [e[0] for e in events]
 
