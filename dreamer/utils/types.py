@@ -20,6 +20,10 @@ class CMFData:
     # (``point + trajectory``) so a point lying on a shard border still resolves to
     # the correct shard.  ``None`` for a point ⇒ behave as if no trajectory was given.
     selected_trajectories: Optional[List[Tuple[int | sp.Rational, ...]]] = None
+    # Optional shard rays paired 1:1 with ``selected_points`` (R62): when a point AND its trajectory lie inside a
+    # hyperplane the shard is undetermined; the shard ray (a direction from the point into the intended shard)
+    # picks it.  ``None`` entries = not given.
+    selected_shard_rays: Optional[List[Optional[Tuple[int | sp.Rational, ...]]]] = None
     # Set when this CMF is the type-1 formal adjoint of a type-2 request
     # (``dreamer.loading.funcs.walk_type_conversion.Type2Source``): maps walked rays back.
     type2_source: Optional[object] = None

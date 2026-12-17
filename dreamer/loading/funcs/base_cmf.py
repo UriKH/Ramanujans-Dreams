@@ -17,7 +17,8 @@ class BaseCMF(Formatter):
                  selected_start_points: Optional[List[Tuple[Union[int, sp.Rational], ...]]] = None,
                  only_selected: bool = False,
                  use_inv_t: Optional[bool] = None,
-                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
+                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None,
+                 selected_shard_rays: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
                  ):
         """
         Represents a general CMF and allows conversion to and from JSON.
@@ -42,7 +43,7 @@ class BaseCMF(Formatter):
             self.shifts = [0] * self.cmf.dim()
 
         super().__init__(const, self.shifts, selected_start_points, only_selected, use_inv_t, [[cmf_name]],
-                         selected_trajectories=selected_trajectories)
+                         selected_trajectories=selected_trajectories, selected_shard_rays=selected_shard_rays)
 
         if not isinstance(self.shifts, list) and not isinstance(self.shifts, Position):
             raise ValueError("Shifts should be a list or Position")
@@ -71,6 +72,7 @@ class BaseCMF(Formatter):
         data['shifts'] = cls._shift_from_json(data['shifts'])
         data['selected_start_points'] = cls._selected_start_points_from_json(data['selected_start_points'])
         data['selected_trajectories'] = cls._selected_trajectories_from_json(data.get('selected_trajectories'))
+        data['selected_shard_rays'] = cls._selected_trajectories_from_json(data.get('selected_shard_rays'))
         return cls(**data)
 
     def _to_json_obj(self) -> dict:
@@ -92,7 +94,8 @@ class BaseCMF(Formatter):
         """
         shifts = Position({k: v for k, v in zip(self.cmf.matrices.keys(), self.shifts)})
         return CMFData(self.cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,
-                       selected_trajectories=self.selected_trajectories)
+                       selected_trajectories=self.selected_trajectories,
+                       selected_shard_rays=self.selected_shard_rays)
 
     def __repr__(self):
         return json.dumps(self._to_json_obj())

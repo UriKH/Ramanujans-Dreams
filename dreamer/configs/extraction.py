@@ -76,46 +76,17 @@ class ExtractionConfig(Configurable):
             )
         },
     )
-    ON_HYPERPLANE_TRAJECTORY: str = field(
-        default="skip",
-        metadata={
-            "description": (
-                "What to do with a selected (start point, trajectory) pair whose whole "
-                "trajectory lies inside a CMF hyperplane (start on it AND direction parallel "
-                "to it), so it belongs to no single shard.  'skip' (default): such a pair is "
-                "rejected, as before.  'touching_shards': build every shard on whose boundary "
-                "the trajectory lies (one per side of each containing hyperplane) that contains "
-                "lattice points, each with the user's start point and trajectory as its seed; "
-                "analysis then keeps the ones that contain the constant.  A start point that "
-                "is on a hyperplane while the trajectory leaves it is unambiguous and is "
-                "always handled by stepping along the trajectory past the last hyperplane it crosses (R61)."
-            )
-        },
-    )
-    TOUCHING_SHARDS_NEW_START: bool = field(
-        default=True,
-        metadata={
-            "description": (
-                "Only with ON_HYPERPLANE_TRAJECTORY='touching_shards' (R59).  Whether a touching shard can be walked "
-                "from the given start is decided by the exact first-step check (dreamer.utils.walk_start: rank of "
-                "the walk's first factor, M for type 2 / M^-T for type 1, as the limit along the ray; rank >= 2 = "
-                "informative, rank <= 1 = frozen).  True (default): a touching shard into which the given start is "
-                "frozen, or informative but not walkable by RD (R61), is NOT dropped — it gets its own start "
-                "inside it (start + k*d, k = 1, 2, 3, d = seed + p near the seed, p an interior lattice vector of "
-                "the shard's cone; else its own lattice point) with a 'touching_shard_new_start' warning event.  The "
-                "given start is kept for every shard it can be walked into.  False: every touching shard keeps the "
-                "given start (the earlier behaviour, with its frozen or failing walks)."
-            )
-        },
-    )
     CHECK_USER_START: bool = field(
         default=True,
         metadata={
             "description": (
-                "R59.  Check every given start point + trajectory with the exact first-step check and warn when "
-                "the walk is frozen ('user_start_frozen', rank <= 1) or informative but not walkable by RD yet "
-                "('user_start_unwalkable', R61: RD's walk fails even through the exact prefix).  A given start is never moved.  Costs one trajectory-matrix build "
-                "per given trajectory (capped at 60 s; a check that cannot finish reports nothing)."
+                "R59/R62.  Check every given start point + trajectory with the exact first-step check "
+                "(dreamer.utils.walk_start) and warn when the walk is frozen ('user_start_frozen', rank <= 1) or "
+                "informative but not walkable by RD ('user_start_unwalkable'); for a seed whose start AND trajectory "
+                "lie inside a hyperplane, also check the side its shard ray picks ('shard_side_frozen').  A given "
+                "start is never moved.  Costs one trajectory-matrix build per check (capped at 60 s; a check that "
+                "cannot finish reports nothing).  Seeds on hyperplanes: see selected_shard_rays (R62) in "
+                "dreamer/extraction/README.md."
             )
         },
     )

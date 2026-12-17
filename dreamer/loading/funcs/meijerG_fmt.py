@@ -16,7 +16,8 @@ class MeijerG(Formatter):
                  selected_start_points: Optional[List[Tuple[Union[int, sp.Rational], ...]]] = None,
                  only_selected: bool = False,
                  use_inv_t: Optional[bool] = None,
-                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
+                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None,
+                 selected_shard_rays: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None
                  ):
         """
         Represents a pFq and its CMF + allows conversion to and from JSON.
@@ -46,7 +47,7 @@ class MeijerG(Formatter):
 
         super().__init__(const, self.shifts, selected_start_points, only_selected, use_inv_t,
                          [[self.__class__.__name__, self.m, self.n, self.p, self.q, self.z]],
-                         selected_trajectories=selected_trajectories)
+                         selected_trajectories=selected_trajectories, selected_shard_rays=selected_shard_rays)
 
         if not (p > 0 and 0 <= n <= p) or not (q > 0 and 0 <= m <= q):
             raise ValueError("Meijer G must satisfy p > 0, 0 <= n <= p and q > 0, 0 <= m <= q")
@@ -70,6 +71,7 @@ class MeijerG(Formatter):
         data['shifts'] = [sp.sympify(shift) if isinstance(shift, str) else shift for shift in data['shifts']]
         data['selected_start_points'] = cls._selected_start_points_from_json(data.get('selected_start_points'))
         data['selected_trajectories'] = cls._selected_trajectories_from_json(data.get('selected_trajectories'))
+        data['selected_shard_rays'] = cls._selected_trajectories_from_json(data.get('selected_shard_rays'))
         return cls(**data)
 
     def _to_json_obj(self) -> dict:
@@ -99,7 +101,8 @@ class MeijerG(Formatter):
         cmf = rt_mg(self.m, self.n, self.p, self.q, self.z)
         shifts = Position({k: v for k, v in zip(cmf.matrices.keys(), self.shifts)})
         return CMFData(cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,
-                       selected_trajectories=self.selected_trajectories)
+                       selected_trajectories=self.selected_trajectories,
+                       selected_shard_rays=self.selected_shard_rays)
 
     def __repr__(self):
         return json.dumps(self._to_json_obj())
