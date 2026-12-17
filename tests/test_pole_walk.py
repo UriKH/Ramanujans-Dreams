@@ -107,7 +107,6 @@ def test_loader_keeps_the_converted_seed():
 
 @pytest.mark.timeout(900)
 def test_type_2_request_end_to_end_gives_the_record(monkeypatch):
-    monkeypatch.setattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY", "touching_shards")
     data = _request(only_selected=True).to_cmf()
     shards = ShardExtractor([log(2)], data).extract()
     assert len(shards) == 1
