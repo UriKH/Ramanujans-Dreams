@@ -135,8 +135,10 @@ _METHODS = [
 #: exercise its RNG (Metropolis accept, mutation, diffraction), which would make
 #: this test vacuous — it must actually depend on the seeded RNG and on neighbour
 #: ordering so that any nondeterminism there surfaces as a divergent path.  The
-#: stub is patched in both the method module and ``parallel_eval`` (the
-#: ``pool=None`` serial batch path uses the latter's binding).  Iteration/
+#: stub replaces every module-level binding of ``evaluate_in_flatland`` (the method
+#: module, ``parallel_eval`` for the ``pool=None`` serial batch path, and
+#: ``discrete_local_max`` for the final ±1 hill climb — missing that one made the
+#: gradient/SPSA children run real walks and identification).  Iteration/
 #: reservoir budgets are capped so the child stays fast while still taking steps.
 _METHOD_PROG = r'''
 from dreamer.configs import config
@@ -177,9 +179,12 @@ def stub(z, **eval_ctx):
     return int.from_bytes(h[:6], "little") / float(1 << 48), True
 
 mod = importlib.import_module("{module}")
-mod.evaluate_in_flatland = stub
-import dreamer.search.methods.flatland.parallel_eval as pe
-pe.evaluate_in_flatland = stub
+import sys
+import dreamer.search.methods.flatland.evaluator as ev
+real_evaluate = ev.evaluate_in_flatland
+for m in list(sys.modules.values()):
+    if getattr(m, "evaluate_in_flatland", None) is real_evaluate:
+        m.evaluate_in_flatland = stub
 
 getattr(mod, "{cls}")(shard, e).search()
 print("SEQ::" + repr(captured))
