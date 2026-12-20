@@ -1,3 +1,5 @@
+"""``System.run`` ↔ ``Logger.start_run`` wiring."""
+
 from typing import cast
 
 from dreamer.configs.logging import logging_config
@@ -16,7 +18,8 @@ class _DummySearcher:
 
 
 def test_system_run_calls_logger_start_run_once_per_run(monkeypatch, tmp_path):
-    logging_config.GENERATE_LOGS = False
+    """Every System.run starts exactly one log run (rotation happens per run, not per stage)."""
+    monkeypatch.setattr(logging_config, "GENERATE_LOGS", False)
     searchables_dir = tmp_path / "searchables"
     searchables_dir.mkdir()
     monkeypatch.setattr(system_mod.sys_config, "PATH_TO_SEARCHABLES", str(searchables_dir))
@@ -42,6 +45,3 @@ def test_system_run_calls_logger_start_run_once_per_run(monkeypatch, tmp_path):
     system.run(constants=[])
 
     assert calls == ["start", "start"]
-
-
-

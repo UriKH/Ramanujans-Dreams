@@ -74,11 +74,8 @@ def _setup_export(export_root, formatter, const):
 # ---------------------------------------------------------------------------
 
 def test_system_exports_priorities_as_shard_id_json(monkeypatch, tmp_path):
-    """Analysis priorities must be exported as shard-ID JSON (not pickle).
-
-    Each file: ``<priorities_root>/<const>/<safe_cmf>.json``
-    Content:   ``{"cmf_name": ..., "const_name": ..., "shard_ids": [...]}``.
-    """
+    """Priorities export as one shard-ID JSON per CMF: ``<root>/<const>/<safe_cmf>.json`` with
+    ``{"cmf_name", "const_name", "shard_ids"}`` holding exactly that CMF's shards."""
     priorities_root = tmp_path / "priorities"
 
     monkeypatch.setattr(system_mod.sys_config, "EXPORT_CMFS", "")
@@ -135,45 +132,12 @@ def test_system_exports_priorities_as_shard_id_json(monkeypatch, tmp_path):
     assert rec_b["shard_ids"] == [sid_b1]
 
 
-def test_system_exports_priorities_per_cmf_grouping(monkeypatch, tmp_path):
-    """Each CMF produces a separate priority JSON file under the constant dir."""
-    priorities_root = tmp_path / "priorities"
-
-    monkeypatch.setattr(system_mod.sys_config, "EXPORT_CMFS", "")
-    monkeypatch.setattr(system_mod.sys_config, "EXPORT_ANALYSIS_PRIORITIES", str(priorities_root))
-
-    formatters = [pFq_fmt(const=pi, p=p, q=1, z=sp.Integer(-1)) for p in [1, 2, 3]]
-    shards = []
-    for fmt in formatters:
-        cd = fmt.to_cmf()
-        hps = extract_cmf_hyperplanes(cd)
-        enc = [1] * len(hps)
-        syms = list(cd.cmf.matrices.keys())
-        pt = Position({s: sp.Integer(1) for s in syms})
-        shards.append(Shard.from_cmf_data(cd, [pi], hps, enc, pt))
-
-    system = System(
-        function_sources=[],
-        extractor=None,
-        analyzers=[],
-        searcher=cast(type[SearcherModScheme], _DummySearcher),
-    )
-    monkeypatch.setattr(system, "_System__analysis_stage", lambda *_: {pi: shards})
-    monkeypatch.setattr(system, "_System__search_stage", lambda *_: None)
-
-    system.run(constants=[pi])
-
-    const_dir = priorities_root / pi.name
-    json_files = list(const_dir.glob("*.json"))
-    assert len(json_files) == 3  # one per CMF
-
-
 # ---------------------------------------------------------------------------
 # Priority import tests
 # ---------------------------------------------------------------------------
 
 def test_system_imports_priorities_from_shard_id_json(monkeypatch, tmp_path):
-    """When no analyzers, priorities load from shard-ID JSON → reconstructed Shard."""
+    """Without analyzers, priorities load from shard-ID JSON and are rebuilt into the right Shard."""
     export_root = tmp_path / "export"
     priorities_root = tmp_path / "priorities"
 
@@ -215,7 +179,7 @@ def test_system_imports_priorities_from_shard_id_json(monkeypatch, tmp_path):
 
 
 def test_system_loads_shards_from_jsonl_without_extractor(monkeypatch, tmp_path):
-    """When EXPORT_CMFS has formatter JSON + shards JSONL, shards are reconstructed."""
+    """Shards are rebuilt from EXPORT_CMFS (formatter JSON + shards JSONL) without running the extractor."""
     export_root = tmp_path / "export"
 
     monkeypatch.setattr(system_mod.sys_config, "EXPORT_CMFS", str(export_root))

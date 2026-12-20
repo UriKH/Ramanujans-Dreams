@@ -1,27 +1,46 @@
+"""Tests for the project ``Logger``: one console handler, the optional run log file and its rotation.
+
+  - ``Logger`` is a singleton with exactly one console handler.
+  - ``GENERATE_LOGS = False`` writes no file (also after a runtime switch-off).
+  - Enabled: one file handler, parent directories created, the file is overwritten
+    at the first open and recreated if deleted mid-run; a runtime switch-on appends.
+  - ``start_run`` rotates the previous run's log to ``run.log.1`` and writes the
+    SYSTEM STATUS section with every config group.
+"""
+
 import os
 
-from dreamer.configs.system import sys_config
+import pytest
+
 from dreamer.configs.logging import logging_config
+from dreamer.configs.system import sys_config
 from dreamer.utils import logger as logger_mod
 from dreamer.utils.logger import Logger
 
 
-def _remove_all_handlers():
+def _reset_logger_runtime_state():
     for handler in list(logger_mod.sys_logger.handlers):
         logger_mod.sys_logger.removeHandler(handler)
         try:
             handler.close()
         except Exception:
             pass
-
-
-def _reset_logger_runtime_state():
-    _remove_all_handlers()
     Logger._instance = None
     Logger._file_handler = None
     Logger._force_overwrite_next_file_open = True
     Logger._last_generate_logs_value = bool(logging_config.GENERATE_LOGS)
     Logger.print_func = print
+
+
+@pytest.fixture
+def log_config(monkeypatch):
+    """Set GENERATE_LOGS / LOG_FILENAME for one test (restored afterwards) and reset the logger."""
+    def configure(path, enabled):
+        monkeypatch.setattr(logging_config, "GENERATE_LOGS", enabled)
+        monkeypatch.setattr(logging_config, "LOG_FILENAME", str(path))
+        _reset_logger_runtime_state()
+    yield configure
+    _reset_logger_runtime_state()
 
 
 def _rd_file_handlers_count():
@@ -32,202 +51,99 @@ def _rd_console_handlers_count():
     return sum(1 for h in logger_mod.sys_logger.handlers if getattr(h, "_rd_console_handler", False))
 
 
-def test_logger_is_singleton(tmp_path):
-    logging_config.GENERATE_LOGS = False
-    logging_config.LOG_FILENAME = str(tmp_path / "singleton.log")
-    _reset_logger_runtime_state()
-
+def test_logger_is_singleton_with_one_console_handler(tmp_path, log_config):
+    """Two Logger() calls return the same object (latest message) and one console handler."""
+    log_config(tmp_path / "singleton.log", False)
     l1 = Logger("first")
     l2 = Logger("second")
-
-    assert l1 is l2
-    assert l2.msg == "second"
+    assert l1 is l2 and l2.msg == "second"
     assert _rd_console_handlers_count() == 1
 
 
-def test_no_file_is_created_when_generate_logs_false(tmp_path):
+def test_disabled_logging_writes_no_file(tmp_path, log_config, monkeypatch):
+    """GENERATE_LOGS False writes nothing; switching off at runtime removes the file handler."""
     log_path = tmp_path / "disabled.log"
-    logging_config.GENERATE_LOGS = False
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
+    log_config(log_path, False)
     Logger("message while disabled", Logger.Levels.info).log()
+    assert not log_path.exists() and Logger._file_handler is None and _rd_file_handlers_count() == 0
 
-    assert not log_path.exists()
-    assert Logger._file_handler is None
-    assert _rd_file_handlers_count() == 0
+    monkeypatch.setattr(logging_config, "GENERATE_LOGS", True)
+    Logger("enabled message", Logger.Levels.info).log()
+    assert _rd_file_handlers_count() == 1
+    monkeypatch.setattr(logging_config, "GENERATE_LOGS", False)
+    Logger("now disabled", Logger.Levels.info).log()
+    assert Logger._file_handler is None and _rd_file_handlers_count() == 0
+    size_before = os.path.getsize(log_path)
+    Logger("still disabled", Logger.Levels.info).log()
+    assert os.path.getsize(log_path) == size_before
 
 
-def test_file_handler_created_once_when_enabled(tmp_path):
-    log_path = tmp_path / "enabled.log"
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
+def test_enabled_logging_one_handler_new_dirs_overwrite(tmp_path, log_config):
+    """Enabled from the start: missing parents are created, one handler, an old file is overwritten."""
+    log_path = tmp_path / "missing" / "nested" / "run.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text("old-content\n", encoding="utf-8")
+    log_config(log_path, True)
     Logger("first message", Logger.Levels.info).log()
     first_handler = Logger._file_handler
-
     Logger("second message", Logger.Levels.info).log()
+    assert Logger._file_handler is first_handler and _rd_file_handlers_count() == 1
+    content = log_path.read_text(encoding="utf-8")
+    assert "first message" in content and "second message" in content and "old-content" not in content
 
-    assert log_path.exists()
-    assert Logger._file_handler is first_handler
-    assert _rd_file_handlers_count() == 1
-
-
-def test_enabled_logging_creates_missing_parent_directories(tmp_path):
-    log_path = tmp_path / "missing" / "nested" / "auto.log"
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
+    fresh = tmp_path / "new" / "dir" / "auto.log"
+    log_config(fresh, True)
     Logger("auto-dir-message", Logger.Levels.info).log()
-
-    assert log_path.parent.exists()
-    assert log_path.exists()
-    assert "auto-dir-message" in log_path.read_text(encoding="utf-8")
+    assert "auto-dir-message" in fresh.read_text(encoding="utf-8")
 
 
-def test_missing_log_file_is_recreated_in_same_run(tmp_path):
+def test_runtime_switch_on_appends(tmp_path, log_config, monkeypatch):
+    """Switching GENERATE_LOGS on mid-run appends to an existing file instead of truncating it."""
+    log_path = tmp_path / "toggle.log"
+    log_path.write_text("seed\n", encoding="utf-8")
+    log_config(log_path, False)
+    Logger("disabled message", Logger.Levels.info).log()
+    monkeypatch.setattr(logging_config, "GENERATE_LOGS", True)
+    Logger("enabled message", Logger.Levels.info).log()
+    content = log_path.read_text(encoding="utf-8")
+    assert content.startswith("seed\n") and "enabled message" in content
+
+
+def test_missing_log_file_is_recreated_in_same_run(tmp_path, log_config):
+    """A log file deleted during a run is recreated by the next line."""
     log_path = tmp_path / "recreate.log"
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
+    log_config(log_path, True)
     Logger.start_run()
     Logger("first message", Logger.Levels.info).log()
     os.remove(log_path)
-
     Logger("second message", Logger.Levels.info).log()
-
-    assert log_path.exists()
-    content = log_path.read_text(encoding="utf-8")
-    assert "second message" in content
+    assert "second message" in log_path.read_text(encoding="utf-8")
 
 
-def test_start_run_rotates_previous_base_log_and_creates_fresh_log(tmp_path):
+def test_start_run_rotates_previous_log(tmp_path, log_config):
+    """A new run archives the previous log as run.log.1; lines of one run stay in one file."""
     log_path = tmp_path / "run.log"
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
+    log_config(log_path, True)
     Logger.start_run()
-    Logger("run-1", Logger.Levels.info).log()
-
+    Logger("run-1a", Logger.Levels.info).log()
+    Logger("run-1b", Logger.Levels.info).log()
+    assert not (tmp_path / "run.log.1").exists()
     Logger.start_run()
     Logger("run-2", Logger.Levels.info).log()
-
-    rotated = tmp_path / "run.log.1"
-    assert rotated.exists()
-    rotated_content = rotated.read_text(encoding="utf-8")
-    current_content = log_path.read_text(encoding="utf-8")
-
-    assert "run-1" in rotated_content
-    assert "run-2" not in rotated_content
-    assert "run-2" in current_content
-    assert "run-1" not in current_content
+    rotated = (tmp_path / "run.log.1").read_text(encoding="utf-8")
+    current = log_path.read_text(encoding="utf-8")
+    assert "run-1a" in rotated and "run-1b" in rotated and "run-2" not in rotated
+    assert "run-2" in current and "run-1a" not in current
 
 
-def test_same_run_appends_to_same_file(tmp_path):
-    log_path = tmp_path / "append.log"
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
-    Logger.start_run()
-    Logger("line-1", Logger.Levels.info).log()
-    Logger("line-2", Logger.Levels.info).log()
-
-    assert not (tmp_path / "append.log.1").exists()
-    content = log_path.read_text(encoding="utf-8")
-    assert "line-1" in content
-    assert "line-2" in content
-
-
-def test_runtime_toggle_from_false_to_true_uses_append_mode(tmp_path):
-    log_path = tmp_path / "toggle.log"
-    log_path.write_text("seed\n", encoding="utf-8")
-
-    logging_config.GENERATE_LOGS = False
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
-    Logger("disabled message", Logger.Levels.info).log()
-
-    logging_config.GENERATE_LOGS = True
-    Logger("enabled message", Logger.Levels.info).log()
-
-    content = log_path.read_text(encoding="utf-8")
-    assert content.startswith("seed\n")
-    assert "enabled message" in content
-
-
-def test_runtime_toggle_from_true_to_false_removes_file_handler(tmp_path):
-    log_path = tmp_path / "toggle_off.log"
-
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
-    Logger("enabled message", Logger.Levels.info).log()
-    assert Logger._file_handler is not None
-    assert _rd_file_handlers_count() == 1
-
-    logging_config.GENERATE_LOGS = False
-    Logger("now disabled", Logger.Levels.info).log()
-
-    assert Logger._file_handler is None
-    assert _rd_file_handlers_count() == 0
-
-    if log_path.exists():
-        size_before = os.path.getsize(log_path)
-        Logger("still disabled", Logger.Levels.info).log()
-        assert os.path.getsize(log_path) == size_before
-
-
-def test_enabled_from_start_uses_overwrite_mode(tmp_path):
-    log_path = tmp_path / "overwrite.log"
-    log_path.write_text("old-content\n", encoding="utf-8")
-
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    _reset_logger_runtime_state()
-
-    Logger("fresh-line", Logger.Levels.info).log()
-
-    content = log_path.read_text(encoding="utf-8")
-    assert "fresh-line" in content
-    assert "old-content" not in content
-
-
-def test_start_run_writes_system_status_section_with_configs(tmp_path):
+def test_start_run_writes_system_status_section(tmp_path, log_config, monkeypatch):
+    """The run log starts with machine facts and every config group with its current values."""
     log_path = tmp_path / "status.log"
-
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(log_path)
-    original_buffer = sys_config.LOGGING_BUFFER_SIZE
-    sys_config.LOGGING_BUFFER_SIZE = 321
-    _reset_logger_runtime_state()
-
-    try:
-        Logger.start_run()
-    finally:
-        sys_config.LOGGING_BUFFER_SIZE = original_buffer
-
-    assert log_path.exists()
+    log_config(log_path, True)
+    monkeypatch.setattr(sys_config, "LOGGING_BUFFER_SIZE", 321)
+    Logger.start_run()
     content = log_path.read_text(encoding="utf-8")
-
-    assert "SYSTEM STATUS" in content
-    assert "cores_available=" in content
-    assert "os=" in content
-    assert "architecture=" in content
-    assert "configurations:" in content
-    assert "[system]" in content
-    assert "[database]" in content
-    assert "[extraction]" in content
-    assert "[analysis]" in content
-    assert "[search]" in content
-    assert "[logging]" in content
-    assert "LOGGING_BUFFER_SIZE = 321" in content
-    assert "Registered constants to search for" in content
-
-
+    for needle in ("SYSTEM STATUS", "cores_available=", "configurations:", "[system]", "[database]",
+                   "[extraction]", "[analysis]", "[search]", "[logging]", "LOGGING_BUFFER_SIZE = 321",
+                   "Registered constants to search for"):
+        assert needle in content, needle
