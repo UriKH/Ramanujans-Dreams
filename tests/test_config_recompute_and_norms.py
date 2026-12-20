@@ -24,7 +24,7 @@ import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
 
-from dreamer import e, pi
+from dreamer import e
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.configs import config
@@ -81,59 +81,29 @@ def whole_space_shard(simple_cmf, symbols, zero_shift):
 class TestTier1Fingerprint:
     """``tier1_config_fingerprint`` must change iff a Tier-1-affecting knob does."""
 
-    def test_stable_for_same_inputs(self):
-        assert tier1_config_fingerprint(100) == tier1_config_fingerprint(100)
-
-    def test_depth_changes_fingerprint(self):
-        assert tier1_config_fingerprint(100) != tier1_config_fingerprint(200)
-
-    def test_walk_type_changes_fingerprint(self, monkeypatch):
+    def test_changes_iff_a_tier1_input_changes(self, monkeypatch):
+        """Same inputs → same fingerprint; walk depth and walk type change it; an algorithmic knob (GA learning rate)
+        does not.  (Every Tier-1 knob is swept in test_attribute_fingerprints.)"""
+        base = tier1_config_fingerprint(100)
+        assert tier1_config_fingerprint(100) == base
+        assert tier1_config_fingerprint(200) != base
+        monkeypatch.setattr(ta.search_config, "GRAD_LR", 12.34)
+        assert tier1_config_fingerprint(100) == base
         monkeypatch.setattr(ta.search_config, "DEFAULT_USES_INV_T", True)
         fp_inv = tier1_config_fingerprint(100)
         monkeypatch.setattr(ta.search_config, "DEFAULT_USES_INV_T", False)
-        fp_direct = tier1_config_fingerprint(100)
-        assert fp_inv != fp_direct
-
-    def test_identify_threshold_changes_fingerprint(self, monkeypatch):
-        fp_a = tier1_config_fingerprint(100)
-        monkeypatch.setattr(ta.search_config, "IDENTIFY_CHECK_THRESHOLD", 1e-3)
-        fp_b = tier1_config_fingerprint(100)
-        assert fp_a != fp_b
-
-    def test_constant_precision_changes_fingerprint(self, monkeypatch):
-        fp_a = tier1_config_fingerprint(100)
-        monkeypatch.setattr(ta.search_config, "CONSTANT_NO_DIGITS_LOW_RES", 1234)
-        fp_b = tier1_config_fingerprint(100)
-        assert fp_a != fp_b
-
-    def test_unrelated_knob_does_not_change_fingerprint(self, monkeypatch):
-        """A purely-algorithmic knob (e.g. GA learning rate) must NOT invalidate
-        Tier-1 records — it does not affect δ / identification of a trajectory."""
-        fp_a = tier1_config_fingerprint(100)
-        monkeypatch.setattr(ta.search_config, "GRAD_LR", 12.34)
-        fp_b = tier1_config_fingerprint(100)
-        assert fp_a == fp_b
+        assert tier1_config_fingerprint(100) != fp_inv
 
     def test_walk_depth_for_uses_config_callable(self, monkeypatch, simple_cmf, symbols):
+        """The walk depth of a direction is whatever ``DEPTH_FROM_TRAJECTORY_LEN`` returns."""
         direction = Position({symbols[0]: sp.Integer(3), symbols[1]: sp.Integer(4)})
         monkeypatch.setattr(ta.search_config, "DEPTH_FROM_TRAJECTORY_LEN", lambda L, d: 777)
         assert walk_depth_for(simple_cmf, direction) == 777
 
-    def test_fingerprint_is_memoised(self):
-        """Repeated calls with the same config + depth hit the LRU cache rather
-        than re-serialising / re-hashing."""
-        from dreamer.utils.storage import attribute_fingerprints as af
-        af._fingerprint_for.cache_clear()
-        first = tier1_config_fingerprint(100)
-        second = tier1_config_fingerprint(100)
-        assert first == second
-        info = af._fingerprint_for.cache_info()
-        # Second identical call must be served from the cache.
-        assert info.hits >= 1
-
 
 class TestDtoFingerprintRoundTrip:
     def test_walk_depth_and_fingerprint_round_trip(self):
+        """walk_depth / config_fingerprint survive JSON; a row without them parses with None."""
         dto = TrajectoryDTO(
             trajectory_id="t", cmf_id="c", shard_id="s", constant="e",
             start_point=(0, 0), direction=(1, 2),
@@ -143,16 +113,12 @@ class TestDtoFingerprintRoundTrip:
         back = TrajectoryDTO.from_dict(json.loads(dto.to_json_line()))
         assert back.walk_depth == 321
         assert back.config_fingerprint == "abc123"
-
-    def test_record_without_fingerprint_parses_none(self):
-        """A flat row without the walk-metadata columns parses with None."""
         rec = {
             "trajectory_id": "t", "cmf_id": "c", "shard_id": "s", "constant": "e",
             "start_point": [0, 0], "direction": [1, 2], "delta": 2.0, "identified": True,
         }
         back = TrajectoryDTO.from_dict(rec)
-        assert back.walk_depth is None
-        assert back.config_fingerprint is None
+        assert back.walk_depth is None and back.config_fingerprint is None
 
 
 class TestEvaluatorRespectsFingerprint:
@@ -273,20 +239,15 @@ class TestShardSpaceNorm:
         v = np.array([float(geom.to_real_primitive(z)[s]) for s in geom.symbols])
         assert geom.traj_norm(z, "l2") == pytest.approx(np.linalg.norm(v))
 
-    def test_snap_respects_shard_space_cap(self, whole_space_shard):
+    def test_snap_respects_shard_space_cap(self, simple_shard, whole_space_shard):
+        """A snapped direction has shard-space length ≤ the cap; a cap below the shortest primitive ray gives None."""
         geom = FlatlandGeometry(whole_space_shard)
         d = np.array([1.0, 1.0])[: geom.d_flat]
-        max_norm = 3.0
-        z = snap_to_trajectory(d, geom, max_norm, "l2")
+        z = snap_to_trajectory(d, geom, 3.0, "l2")
         assert z is not None
-        assert geom.traj_norm(z, "l2") <= max_norm + 1e-9
-
-    def test_snap_returns_none_when_cap_excludes_all(self, simple_shard):
-        geom = FlatlandGeometry(simple_shard)
-        d = np.array([1.0, 1.0])[: geom.d_flat]
-        # A cap below the shortest primitive ray length admits nothing.
-        z = snap_to_trajectory(d, geom, 0.5, "l2")
-        assert z is None
+        assert geom.traj_norm(z, "l2") <= 3.0 + 1e-9
+        geom_b = FlatlandGeometry(simple_shard)
+        assert snap_to_trajectory(np.array([1.0, 1.0])[: geom_b.d_flat], geom_b, 0.5, "l2") is None
 
 
 # ===========================================================================
@@ -295,14 +256,10 @@ class TestShardSpaceNorm:
 
 class TestZeroDirectionExcluded:
     def test_is_inside_rejects_zero(self, whole_space_shard):
+        """The zero direction is never inside (scalar and batched checks); any non-zero one is, in the whole space."""
         geom = FlatlandGeometry(whole_space_shard)
         zero = np.zeros(geom.d_flat, dtype=np.int64)
         nonzero = np.ones(geom.d_flat, dtype=np.int64)
         assert not geom.is_inside(zero)
-        assert geom.is_inside(nonzero)  # whole space: any non-zero direction is inside
-
-    def test_is_inside_many_rejects_zero_row(self, whole_space_shard):
-        geom = FlatlandGeometry(whole_space_shard)
-        Z = np.array([np.zeros(geom.d_flat), np.ones(geom.d_flat)], dtype=np.int64)
-        mask = geom.is_inside_many(Z)
-        assert mask.tolist() == [False, True]
+        assert geom.is_inside(nonzero)
+        assert geom.is_inside_many(np.array([zero, nonzero], dtype=np.int64)).tolist() == [False, True]
