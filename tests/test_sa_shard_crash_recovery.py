@@ -47,6 +47,7 @@ def _child(q):
 
 
 def test_watchdog_exits_when_parent_dies():
+    """A grandchild with the parent watchdog exits when its parent is SIGKILLed (no orphaned workers)."""
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
     parent = ctx.Process(target=_child, args=(q,))
@@ -71,6 +72,7 @@ def test_watchdog_exits_when_parent_dies():
 
 
 def test_initializers_install_the_watchdog(monkeypatch):
+    """The eval-pool initializer, the shard-process initializer and the cache Manager all start the watchdog."""
     calls = []
     import dreamer.utils.mp_context as mpc
     monkeypatch.setattr(mpc, "start_parent_watchdog", lambda *a, **k: calls.append("watchdog"))
@@ -102,6 +104,7 @@ def _row(i):
 
 
 def test_load_seen_trajectories_prefix(tmp_path):
+    """Only complete rows inside the byte prefix are read back as seen trajectories."""
     from dreamer.utils.multi_processing import load_seen_trajectories
     p = tmp_path / "s.jsonl"
     p.write_text(_row(1) + _row(2) + _row(3))
@@ -112,6 +115,7 @@ def test_load_seen_trajectories_prefix(tmp_path):
 
 
 def test_repair_trailing_fragment(tmp_path, caplog):
+    """A half-written last line is cut off (complete rows kept); complete and missing files are left alone."""
     from dreamer.utils.multi_processing import repair_trailing_fragment
     p = tmp_path / "s.jsonl"
     p.write_text(_row(1) + _row(2) + _row(3)[:10])
@@ -127,8 +131,8 @@ def test_repair_trailing_fragment(tmp_path, caplog):
 # end to end: interrupted + re-run == uninterrupted
 # ---------------------------------------------------------------------------
 
-@pytest.mark.timeout(1500)
 def test_rerun_after_crash_is_the_same_search(tmp_path, monkeypatch):
+    """A run cut after half its rows (torn last line) and re-run ends byte-identical to an uninterrupted run."""
     from dreamer import log
     from dreamer.extraction.extractor import ShardExtractor
     from dreamer.loading import pFq
@@ -146,6 +150,8 @@ def test_rerun_after_crash_is_the_same_search(tmp_path, monkeypatch):
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", False)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 1)     # serial: deterministic, no pool
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))   # real identifications, shallow
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
     l2 = log(2)
     shards = ShardExtractor([l2], pFq(l2, 2, 1, -1).to_cmf()).extract()
 

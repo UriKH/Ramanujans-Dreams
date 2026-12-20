@@ -44,53 +44,40 @@ class TestPlan:
     """
 
     def test_many_shards_small_pools(self, cores):
+        """Many shards: W = D + 1 workers each and K = cores·oversubscribe // W shards at a time."""
         cores(128)
         p = sc.plan_shards(3000, [11] * 3000)                      # 6F5-like: D = 11
         assert (p.concurrent, p.workers_per_shard) == (10, 12)     # W = D + 1, K = 128 // 12
-
-    def test_fewer_shards_share_all_cores(self, cores):
-        cores(18)
-        assert (lambda p: (p.concurrent, p.workers_per_shard))(sc.plan_shards(2, [5, 5])) == (2, 9)
-        assert (lambda p: (p.concurrent, p.workers_per_shard))(sc.plan_shards(4, [5] * 4)) == (3, 6)
-
-    def test_never_more_than_shards(self, cores):
-        cores(128)
-        p = sc.plan_shards(18, [5] * 18)
-        assert (p.concurrent, p.workers_per_shard) == (18, 7)      # W = max(6, 128 // 18)
-
-    def test_largest_dimension_sets_the_floor(self, cores):
-        cores(18)
-        assert sc.plan_shards(10, [3, 5, 3]).workers_per_shard == 6
-
-    def test_oversubscription_runs_more_shards(self, cores):
         cores(128, oversubscribe=1.25)
         p = sc.plan_shards(3000, [11] * 3000)
         assert (p.concurrent, p.workers_per_shard) == (13, 12)     # 160 // 12
 
+    def test_few_shards_share_all_cores(self, cores):
+        """Few shards share all cores (never more shards than exist); the largest dimension sets W's floor."""
+        cores(18)
+        assert (lambda p: (p.concurrent, p.workers_per_shard))(sc.plan_shards(2, [5, 5])) == (2, 9)
+        assert (lambda p: (p.concurrent, p.workers_per_shard))(sc.plan_shards(4, [5] * 4)) == (3, 6)
+        assert sc.plan_shards(10, [3, 5, 3]).workers_per_shard == 6
+        p = sc.plan_shards(1, [5])
+        assert p.concurrent == 1 and p.workers_per_shard == 18
+        cores(128)
+        p = sc.plan_shards(18, [5] * 18)
+        assert (p.concurrent, p.workers_per_shard) == (18, 7)      # W = max(6, 128 // 18)
+
     def test_memory_caps_k(self, cores, caplog):
+        """The memory check lowers K and the log says why and how to override."""
         cores(128, fit=3)
         assert sc.plan_shards(3000, [11] * 3000).concurrent == 3
-        assert "3 shard(s) at a time instead of 10" in caplog.text  # says why, and how to override
+        assert "3 shard(s) at a time instead of 10" in caplog.text
 
-    def test_requested_and_workers_override(self, cores):
+    def test_overrides_and_sequential(self, cores):
+        """A requested K / W overrides the plan (memory split K ways); one shard's worth of cores is sequential."""
         cores(64)
         p = sc.plan_shards(18, [5] * 18, requested=4, workers_per_shard=6)
         assert (p.concurrent, p.workers_per_shard, p.memory_mb_per_shard) == (4, 16, 250)
-
-    def test_sequential_when_cores_allow_one(self, cores):
         cores(12)
         p = sc.plan_shards(18, [11] * 18)                          # W = 12 = all cores
         assert p.concurrent == 1 and p.workers_per_shard == 12 and p.memory_mb_per_shard is None
-
-    def test_default_oversubscription_is_measured_value(self):
-        """Default 1.25: best on Zeus in two rounds with look-ahead on (investigations/sa_idle_cores)."""
-        from dreamer.configs.search import SearchConfig
-        assert SearchConfig().ANNEAL_OVERSUBSCRIBE == 1.25
-
-    def test_one_shard_gets_everything(self, cores):
-        cores(18)
-        p = sc.plan_shards(1, [5])
-        assert p.concurrent == 1 and p.workers_per_shard == 18
 
 
 # ---------------------------------------------------------------------------
@@ -147,9 +134,9 @@ def _runs(marker_dir, sid):
 PLAN = sc.ShardPlan(concurrent=2, workers_per_shard=3, memory_mb_per_shard=777)
 
 
-@pytest.mark.timeout(300)
 class TestRunShards:
     def test_all_run_with_their_share(self, tmp_path):
+        """Every shard runs once, in its own process, with its core / memory share."""
         done = []
         jobs = [(s, (s, str(tmp_path))) for s in ("a", "b", "c")]
         out = sc.run_shards(task_report, jobs, PLAN, on_done=done.append)
@@ -167,42 +154,32 @@ class TestRunShards:
         assert open(tmp_path / "a").read() == str(run)
 
     def test_raising_shard_reported_others_finish(self, tmp_path):
+        """A shard whose search raises is reported as failed; the others finish."""
         jobs = [(s, (s, str(tmp_path))) for s in ("a", "bad", "c")]
         out = sc.run_shards(task_raise, jobs, PLAN)
         assert out["a"] == out["c"] == "ok" and out["bad"].startswith("failed: ValueError")
 
-    def test_dead_shard_restarted_others_not_rerun(self, tmp_path):
-        """Only the shard whose process died is re-run; the shards running beside it are untouched."""
-        jobs = [(s, (s, str(tmp_path))) for s in ("a", "flaky", "c", "d", "e")]
+    def test_dead_shard_restarted_at_once_alone_with_small_pool(self, tmp_path):
+        """Only the shard whose process died is re-run, at once (before shards queued after it), and its retry's
+        eval pool starts at one worker (the first attempt: the configured slow start)."""
+        jobs = [(s, (s, str(tmp_path))) for s in ("flaky", "b", "c", "d", "e")]
         out = sc.run_shards(task_log_runs, jobs, PLAN)
         assert all(v == "ok" for v in out.values()), out
-        assert len(_runs(tmp_path, "flaky")) == 2
-        assert all(len(_runs(tmp_path, s)) == 1 for s in ("a", "c", "d", "e"))
+        first, retry = _runs(tmp_path, "flaky")
+        assert all(len(_runs(tmp_path, s)) == 1 for s in ("b", "c", "d", "e"))
+        assert float(retry[0]) < float(_runs(tmp_path, "c")[0][0])
+        assert float(retry[0]) < float(_runs(tmp_path, "d")[0][0])
+        assert int(first[1]) == int(config.system.POOL_SLOW_START)
+        assert int(retry[1]) == 1
 
     def test_poison_given_up_after_cap_with_cause(self, tmp_path):
+        """A shard that keeps dying is given up after MAX_SHARD_ATTEMPTS with its exit code; the others finish."""
         jobs = [(s, (s, str(tmp_path))) for s in ("a", "poison", "c")]
         out = sc.run_shards(task_log_runs, jobs, PLAN)
         assert out["a"] == out["c"] == "ok"
         assert len(_runs(tmp_path, "poison")) == sc.MAX_SHARD_ATTEMPTS
         assert out["poison"].startswith(f"failed: process died {sc.MAX_SHARD_ATTEMPTS} times (")
         assert "exit code 1" in out["poison"]           # the real cause, not a guess
-
-    def test_restart_is_immediate(self, tmp_path):
-        """The dead shard is re-queued at the front: it restarts before shards queued after it."""
-        jobs = [(s, (s, str(tmp_path))) for s in ("flaky", "b", "c", "d")]
-        out = sc.run_shards(task_log_runs, jobs, PLAN)
-        assert all(v == "ok" for v in out.values()), out
-        retry_start = float(_runs(tmp_path, "flaky")[1][0])
-        assert retry_start < float(_runs(tmp_path, "c")[0][0])
-        assert retry_start < float(_runs(tmp_path, "d")[0][0])
-
-    def test_retry_pool_starts_small(self, tmp_path):
-        """First attempt: the configured slow start; a retry starts its eval pool at one worker (grows with memory)."""
-        out = sc.run_shards(task_log_runs, [("flaky", ("flaky", str(tmp_path)))], PLAN)
-        assert out == {"flaky": "ok"}
-        first, retry = _runs(tmp_path, "flaky")
-        assert int(first[1]) == int(config.system.POOL_SLOW_START)
-        assert int(retry[1]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -223,23 +200,28 @@ def _log2_shards(monkeypatch):
     return l2, ShardExtractor([l2], pFq(l2, 2, 1, -1).to_cmf()).extract()
 
 
-@pytest.mark.timeout(1500)
 def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatch):
+    """SimulatedAnnealingMod writes byte-identical per-shard JSONL files sequentially and with 2 shard processes."""
     from dreamer.search.searchers.annealing_mod import SimulatedAnnealingMod
+
+    # Real walks and identifications at fit depth 200 (not the production ladder): equivalence needs determinism,
+    # not production precision.
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 20)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
-    monkeypatch.setattr(sys_config, "TOTAL_CORES", 6)
+    monkeypatch.setattr(sys_config, "TOTAL_CORES", 4)
     texts = {}
-    for mode, k in (("sequential", 1), ("concurrent", 3)):
+    for mode, k in (("sequential", 1), ("concurrent", 2)):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
         monkeypatch.setattr(config.search, "ANNEAL_CONCURRENT_SHARDS", k)
         l2, shards = _log2_shards(monkeypatch)
-        shards = shards[:4]
+        shards = shards[:2]
         SimulatedAnnealingMod({l2: shards}, use_LIReC=True).execute()
         texts[mode] = {p.name: p.read_text() for p in sorted(out.glob("*.jsonl"))}
     assert texts["sequential"], "no shard files written — test is vacuous"

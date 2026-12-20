@@ -30,12 +30,11 @@ import os
 import subprocess
 import sys
 
-import numpy as np
+import ast
+
 import pytest
-import sympy as sp
 
 from dreamer.configs.search import search_config
-from dreamer.extraction.hyperplanes import Hyperplane
 
 
 @pytest.fixture(autouse=True)
@@ -56,27 +55,6 @@ def _clean_env():
 # ---------------------------------------------------------------------------
 # 1. Extraction stage — deterministic discovery order + interior witnesses
 # ---------------------------------------------------------------------------
-
-def _extract(seed: int, num_rays: int):
-    from dreamer.extraction.v2.ray_extractor import RayShootingExtractor
-
-    syms = list(sp.symbols("x:3"))
-    hps = [Hyperplane(s, syms) for s in syms]
-    # max_seconds=None ⇒ no wall-clock truncation: exercise the deterministic
-    # (seeded, ray-budgeted) path the reproducibility guarantee applies to.
-    return RayShootingExtractor(num_rays=num_rays, max_seconds=None, seed=seed).extract(hps)
-
-
-def test_extraction_discovery_is_deterministic():
-    """Same seed ⇒ same cells, same discovery order, same interior witnesses."""
-    m1 = _extract(seed=0, num_rays=4000)
-    m2 = _extract(seed=0, num_rays=4000)
-    assert len(m1) > 1, "extraction found too few cells to be a meaningful check"
-    # Dict preserves insertion (discovery) order — this asserts order, not just content.
-    assert list(m1.keys()) == list(m2.keys())
-    for k in m1:
-        assert np.array_equal(m1[k], m2[k]), f"interior witness for cell {k} differs"
-
 
 _EXTRACT_PROG = r'''
 from dreamer.configs.search import search_config
@@ -103,10 +81,12 @@ def _extract_subprocess() -> str:
 
 
 def test_extraction_discovery_is_process_stable():
-    """Discovery order + witnesses are identical across two PYTHONHASHSEED=random
+    """Same seed ⇒ same cells, discovery order and interior witnesses, across two PYTHONHASHSEED=random
     processes (cell keys are content-stable int tuples, so a difference would mean
     the seeded ray sequence itself is not process-stable)."""
-    assert _extract_subprocess() == _extract_subprocess()
+    a = _extract_subprocess()
+    assert len(ast.literal_eval(a)) > 1, "extraction found too few cells to be a meaningful check"
+    assert a == _extract_subprocess()
 
 
 # ---------------------------------------------------------------------------
