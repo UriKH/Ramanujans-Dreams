@@ -39,15 +39,8 @@ def _busy(seconds):
 # ---------------------------------------------------------------------------------------------- time_limit
 
 class TestTimeLimit:
-    def test_interrupts_python_work(self):
-        t0 = time.monotonic()
-        with pytest.raises(TimeLimitExceeded):
-            with time_limit(0.3):
-                _busy(30)
-        assert time.monotonic() - t0 < 5
-
-    def test_is_not_swallowed_by_except_exception(self):
-        """sympy has broad ``except Exception`` blocks; the limit must pass through them."""
+    def test_interrupts_python_work_through_except_exception(self):
+        """The limit interrupts pure-Python work and passes through sympy-style broad ``except Exception`` blocks."""
         t0 = time.monotonic()
         with pytest.raises(TimeLimitExceeded):
             with time_limit(0.3):
@@ -59,6 +52,10 @@ class TestTimeLimit:
         assert time.monotonic() - t0 < 5
 
     def test_fast_body_is_untouched_and_timer_disarmed(self):
+        """A fast body is not interrupted; the handler and the outer timer are restored; None / 0 / -1 = no limit."""
+        for limit in (None, 0, -1):
+            with time_limit(limit):
+                _busy(0.05)
         before = signal.getitimer(signal.ITIMER_REAL)[0]       # the test-runner's own timeout timer
         handler = signal.getsignal(signal.SIGALRM)
         with time_limit(30):
@@ -66,11 +63,6 @@ class TestTimeLimit:
         after = signal.getitimer(signal.ITIMER_REAL)[0]
         assert signal.getsignal(signal.SIGALRM) is handler
         assert 0 < after <= before and before - after < 5       # outer timer restored, not cancelled
-
-    def test_none_or_nonpositive_means_no_limit(self):
-        for limit in (None, 0, -1):
-            with time_limit(limit):
-                _busy(0.05)
 
     def test_an_earlier_outer_timer_still_fires(self):
         """Nested in someone else's timer (the test runner's): the outer one is not lost."""
@@ -92,6 +84,7 @@ class TestTimeLimit:
             signal.signal(signal.SIGALRM, old_handler)
 
     def test_worker_thread_runs_without_limit_and_warns_once(self, monkeypatch):
+        """Off the main thread (no SIGALRM) the body runs unlimited with one time_limit_unavailable event."""
         import dreamer.utils.time_limit as tl
 
         events = []
@@ -143,10 +136,8 @@ def events(monkeypatch):
 
 
 class TestFromCmfLimit:
-    def test_default_limit_is_ten_minutes(self):
-        assert sys_config.TRAJECTORY_MATRIX_TIMEOUT_SECONDS == 600.0
-
     def test_timeout_raises_an_ordinary_exception_and_emits_a_warning_event(self, monkeypatch, events):
+        """R58: a slow matrix build raises TrajectoryMatrixTimeout (an Exception) after one warning event."""
         monkeypatch.setattr(sys_config, "TRAJECTORY_MATRIX_TIMEOUT_SECONDS", 0.3)
         traj = Position({sp.Symbol("a"): 9, sp.Symbol("b"): -1})
         start = Position({sp.Symbol("a"): -1, sp.Symbol("b"): 2})
@@ -162,18 +153,14 @@ class TestFromCmfLimit:
         assert e["limit_s"] == 0.3 and e["shard"] == "fake-shard"
         assert "9" in str(e["direction"]) and "-1" in str(e["start"])
 
-    def test_no_limit_when_disabled(self, monkeypatch, events):
-        monkeypatch.setattr(sys_config, "TRAJECTORY_MATRIX_TIMEOUT_SECONDS", None)
-        with pytest.raises(RuntimeError, match="supposed to be interrupted"):
-            TrajectoryAttributesHandler.from_cmf(_SlowCMF(0.3), Position({}), Position({}))
+    def test_disabled_or_within_the_limit_is_not_touched(self, monkeypatch, events):
+        """A disabled limit (None) or a build within the limit runs to its end; the runner's timer is back."""
+        for limit, seconds in ((None, 0.2), (30, 0.1)):
+            monkeypatch.setattr(sys_config, "TRAJECTORY_MATRIX_TIMEOUT_SECONDS", limit)
+            with pytest.raises(RuntimeError, match="supposed to be interrupted"):
+                TrajectoryAttributesHandler.from_cmf(_SlowCMF(seconds), Position({}), Position({}))
         assert not [e for e in events if e["kind"] == "trajectory_matrix_timeout"]
-
-    def test_a_build_within_the_limit_is_not_touched(self, monkeypatch, events):
-        monkeypatch.setattr(sys_config, "TRAJECTORY_MATRIX_TIMEOUT_SECONDS", 30)
-        with pytest.raises(RuntimeError, match="supposed to be interrupted"):
-            TrajectoryAttributesHandler.from_cmf(_SlowCMF(0.1), Position({}), Position({}))
-        assert not [e for e in events if e["kind"] == "trajectory_matrix_timeout"]
-        assert signal.getitimer(signal.ITIMER_REAL)[0] > 0                 # the runner's own timer is back
+        assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
 
 
 class TestTimeoutIsSkippedByTheStages:

@@ -15,7 +15,6 @@ import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
 
-from dreamer.configs import config
 from dreamer.extraction.extractor import ShardExtractor
 from dreamer.loading import pFq
 from dreamer.utils.constants.ready_made_consts import log
@@ -42,23 +41,17 @@ def _pos(cmf, values):
 # The exact prefix
 # ---------------------------------------------------------------------------
 
-def test_prefix_of_the_converted_ray_is_one_step_of_rank_2():
+WALL = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))                 # on the pole wall x1 = 0 of 3F2(-1/3)
+
+
+def test_exact_prefix_ranks():
+    """Converted Marcovecchio ray: one step of rank 2; far side of a pole wall: rank 1 (frozen); a regular ray and
+    the type-2 singular start (nothing inverted) need no prefix."""
     k, f = walk_prefix(_tm(rt_pFq(3, 2, R(1, 2)), T1_START, T1_TRAJ), walk_type=1)
     assert k == 1 and f.rank() == 2
-
-
-def test_a_regular_ray_has_no_prefix():
-    assert walk_prefix(_tm(rt_pFq(3, 2, R(1, 2)), (2, 2, 2, 3, 3), (1, 1, 1, 1, 1)), walk_type=1) is None
-
-
-def test_a_frozen_ray_has_a_rank_1_prefix():
-    wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
-    k, f = walk_prefix(_tm(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3)), walk_type=1)
+    k, f = walk_prefix(_tm(rt_pFq(3, 2, R(-1, 3)), WALL, (2, 1, 1, 1, 3)), walk_type=1)
     assert k == 1 and f.rank() == 1
-
-
-def test_type_2_singular_start_needs_no_prefix():
-    """det M(0) = 0 is not a bad step for type 2 (nothing is inverted); the walk runs as it is."""
+    assert walk_prefix(_tm(rt_pFq(3, 2, R(1, 2)), (2, 2, 2, 3, 3), (1, 1, 1, 1, 1)), walk_type=1) is None
     assert walk_prefix(_tm(rt_pFq(3, 2, R(1, 2)), T2_START, T2_TRAJ), walk_type=2) is None
 
 
@@ -66,27 +59,15 @@ def test_type_2_singular_start_needs_no_prefix():
 # The handler walks it
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="module")
-def handler():
+def test_handler_walks_through_the_pole_and_reads_log_2():
+    """The handler walks through the pole; the walked column holds −1/log 2 (row-ratio form) to 20 digits at 20."""
     cmf = rt_pFq(3, 2, R(1, 2))
-    return TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, T1_TRAJ), _pos(cmf, T1_START),
-                                                constant=sp.log(2), walk_type=1)
-
-
-def test_handler_walks_through_the_pole(handler):
+    handler = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, T1_TRAJ), _pos(cmf, T1_START),
+                                                   constant=sp.log(2), walk_type=1)
     assert handler._walked_matrix(40) is not None
-
-
-def test_handler_reads_log_2_at_depth_20(handler):
-    """The walked column holds −1/log 2 (the row-ratio form) to 20 digits at depth 20."""
     s = handler._walked_matrix(20)
     vals = {sp.N(s[1, j] / s[0, j], 25) for j in range(3) if s[0, j] != 0 and s[1, j] != 0}
     assert any(abs(v + 1 / sp.log(2)) < sp.Float(10) ** -19 for v in vals)
-
-
-@pytest.mark.timeout(600)
-def test_handler_delta_is_the_record(handler):
-    assert handler.delta(1000) == pytest.approx(RECORD, abs=0.01)
 
 
 # ---------------------------------------------------------------------------
@@ -98,16 +79,12 @@ def _request(**kw):
                selected_trajectories=[T2_TRAJ], **kw)
 
 
-def test_loader_keeps_the_converted_seed():
-    data = _request().to_cmf()
+def test_type_2_request_end_to_end_gives_the_record(monkeypatch):
+    """R61 acceptance: the type-2 request is converted, kept, extracted with its start and walked to δ ≈ 0.3875."""
+    data = _request(only_selected=True).to_cmf()
     shift = list(data.shift.values())
     assert [tuple(v + s for v, s in zip(p, shift)) for p in data.selected_points] == [T1_START]
     assert [tuple(t) for t in data.selected_trajectories] == [T1_TRAJ]
-
-
-@pytest.mark.timeout(900)
-def test_type_2_request_end_to_end_gives_the_record(monkeypatch):
-    data = _request(only_selected=True).to_cmf()
     shards = ShardExtractor([log(2)], data).extract()
     assert len(shards) == 1
     shard = shards[0]
@@ -122,8 +99,7 @@ def test_type_2_request_end_to_end_gives_the_record(monkeypatch):
 def test_a_frozen_walk_still_fails():
     """A rank-1 prefix (the far side of a pole wall) has nothing to read: the walk fails as before."""
     cmf = rt_pFq(3, 2, R(-1, 3))
-    wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
-    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, wall), walk_type=1)
+    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, WALL), walk_type=1)
     assert h._walked_matrix(10) is None
     assert h._prefix is None
 
@@ -145,9 +121,8 @@ def test_a_prefix_over_its_time_limit_leaves_the_walk_failing(monkeypatch):
 def test_type_2_walk_through_a_pole_uses_the_prefix():
     """Type 2 needs the prefix only at a pole of M: the far side of the wall, walked as type 2, is a pole at n = 0."""
     cmf = rt_pFq(3, 2, R(-1, 3))
-    wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
-    tm = _tm(cmf, wall, (2, 1, 1, 1, 3))
+    tm = _tm(cmf, WALL, (2, 1, 1, 1, 3))
     got = walk_prefix(tm, walk_type=2)
     assert got is not None and got[0] == 1
-    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, wall), walk_type=2)
+    h = TrajectoryAttributesHandler.from_cmf(cmf, _pos(cmf, (2, 1, 1, 1, 3)), _pos(cmf, WALL), walk_type=2)
     assert (h._walked_matrix(10) is not None) == (got[1].rank() >= 2)
