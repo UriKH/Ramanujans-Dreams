@@ -454,6 +454,7 @@ def build_trajectory_dtos(
             identify_digits=info.get("identify_digits"),
             identify_excess=info.get("identify_excess"),
             identify_line_deficit=info.get("identify_line_deficit"),
+            measured_digits_per_step=info.get("measured_digits_per_step"),
             code_version=result_code_version(),
             identify_note=info.get("identify_note"),
             extra=extra,
@@ -479,7 +480,8 @@ def build_trajectory_dtos(
                 projection_column=shifted.projection_column(),
                 identify_reason=s_info.get("identify_reason"), delta_depth=s_info.get("delta_depth"),
                 identify_digits=s_info.get("identify_digits"), identify_excess=s_info.get("identify_excess"),
-                identify_line_deficit=s_info.get("identify_line_deficit"), code_version=result_code_version(),
+                identify_line_deficit=s_info.get("identify_line_deficit"),
+                measured_digits_per_step=s_info.get("measured_digits_per_step"), code_version=result_code_version(),
                 identify_note=f"start shifted one step from {start_t} (vanishing column entry there)",
                 original_start_point=start_t,
                 extra=s_extra,
@@ -2163,28 +2165,29 @@ class TrajectoryAttributesHandler:
         """Provenance of the identification: reason, δ depth, the form's digits and excess (LLL engine).
 
         :return: ``{"identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_line_deficit",
-            "identify_note"}`` (values may be None).
+            "measured_digits_per_step", "identify_note"}`` (values may be None).
         """
         seeded = self._utility_cache.get("seeded_identification")
         if seeded is not None:
             return dict(seeded)
         if self._constant is None:
             return {"identify_reason": None, "delta_depth": None, "identify_digits": None, "identify_excess": None,
-                    "identify_line_deficit": None, "identify_note": None}
+                    "identify_line_deficit": None, "measured_digits_per_step": None, "identify_note": None}
         if is_joint_value(self._constant):
             forms = self.joint_forms()
             r = self._utility_cache.get("joint_identification")
             if forms is None or r is None:
                 return {"identify_reason": "no form" if forms is None else None, "delta_depth": None,
                         "identify_digits": None, "identify_excess": None, "identify_line_deficit": None,
-                        "identify_note": None}
+                        "measured_digits_per_step": None, "identify_note": None}
             return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth, "identify_digits": r.digits_fit,
                     "identify_excess": r.excess, "identify_line_deficit": r.line_deficit,
-                    "identify_note": f"column {forms.column}"}
+                    "measured_digits_per_step": r.digits_per_step, "identify_note": f"column {forms.column}"}
         r = self._identification()
         return {"identify_reason": r.reason.value, "delta_depth": r.delta_depth,
                 "identify_digits": r.digits_fit if r.form else r.best_digits, "identify_excess": r.excess,
-                "identify_line_deficit": r.line_deficit, "identify_note": r.note}
+                "identify_line_deficit": r.line_deficit, "measured_digits_per_step": r.digits_per_step,
+                "identify_note": r.note}
 
     def identification_reason(self) -> Optional[str]:
         """:return: Why the trajectory is (not) identified (see :meth:`identification_info`)."""
@@ -2317,7 +2320,7 @@ class TrajectoryAttributesHandler:
             self._projection_column = int(record["projection_column"])
         self._utility_cache["seeded_identification"] = {
             k: record.get(k) for k in ("identify_reason", "delta_depth", "identify_digits", "identify_excess",
-                                       "identify_line_deficit", "identify_note")}
+                                       "identify_line_deficit", "measured_digits_per_step", "identify_note")}
         if is_joint_value(self._constant):
             from dreamer.utils.joint.recognition import JointForms
             raw = record.get("joint_forms")

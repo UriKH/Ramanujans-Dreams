@@ -201,6 +201,7 @@ def _consolidate_row(task):
                 "delta": float(r.delta), "p_vector": [_pq_to_jsonsafe(x) for x in p],
                 "q_vector": [_pq_to_jsonsafe(x) for x in q], "identify_digits": r.digits_fit,
                 "identify_excess": r.excess, "identify_line_deficit": r.line_deficit,
+                "measured_digits_per_step": r.digits_per_step,
                 "identify_note": "consolidated: a form found on another trajectory of the shard "
                                  f"(own form δ {rec['delta']:.4f})"}
     except Exception as e:                                  # one bad row must not stop the shard's pass

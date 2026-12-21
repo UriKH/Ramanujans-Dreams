@@ -162,6 +162,23 @@ class Identification:
     #: form, negative for faster-than-linear growth.
     line_deficit: Optional[float] = None
 
+    @property
+    def digits_per_step(self) -> Optional[float]:
+        """
+        Measured correct digits per step of the identified form (R71): the slope of its digit line between the fit and
+        the held-out depth, (D(held) − D(N)) / (held − N).  A genuine form's digits grow as s·n + b, so the slope is s
+        with the offset b cancelled (D(N)/N would mix in b/N); compare it with the eigenvalue prediction
+        ``approximated_digits_per_step``.
+        :return: The slope, or None when there is no form or the two depths coincide.
+        """
+        if self.form is None and self.joint_form is None:
+            return None
+        if None in (self.digits_fit, self.digits_delta, self.fit_depth, self.delta_depth):
+            return None
+        if self.delta_depth == self.fit_depth:
+            return None
+        return (self.digits_delta - self.digits_fit) / (self.delta_depth - self.fit_depth)
+
 
 # ---------------------------------------------------------------------------------------------------------------
 # helpers
