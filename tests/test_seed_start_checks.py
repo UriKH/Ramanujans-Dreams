@@ -1,4 +1,7 @@
-"""R59 + R62: the given start + seed ray is checked exactly and never moved; RD only warns.
+"""R59 + R62 + R65: the given start + seed ray is checked exactly and never moved.
+
+Without ``only_selected`` RD warns and goes on; with ``only_selected=True`` (only the given seeds are searched) a seed
+RD cannot walk stops the run before any search, with a printout of what is wrong (R65, ``SelectedSeedError``).
 
 * ``user_start_frozen`` — the walk of the seed ray from the given start is frozen (rank ≤ 1 through its first steps).
 * ``shard_side_frozen`` — an ambiguous seed (start AND ray inside a hyperplane, R62): the shard the user's
@@ -17,7 +20,7 @@ from dreamer.extraction import extractor as extractor_mod
 from dreamer.extraction.extractor import ShardExtractor
 from dreamer.loading import pFq
 from dreamer.utils.constants.ready_made_consts import zeta
-from dreamer.utils.walk_start import StartCheck
+from dreamer.utils.walk_start import SelectedSeedError, StartCheck
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
 R = sp.Rational
@@ -50,8 +53,8 @@ def _pos(syms, values):
     return Position({s: sp.sympify(v) for s, v in zip(syms, values)})
 
 
-def _wall_shards(shard_ray):
-    data = pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, selected_start_points=[START], only_selected=True,
+def _wall_shards(shard_ray, only_selected=False):
+    data = pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, selected_start_points=[START], only_selected=only_selected,
                selected_trajectories=[SEED], selected_shard_rays=[shard_ray], use_inv_t=True).to_cmf()
     return data, ShardExtractor([zeta(3)], data).extract()
 
@@ -71,8 +74,16 @@ def test_frozen_chosen_side_is_kept_with_a_warning_event(logs):
     assert fields["rank"] == 1 and "not moved" in msg
 
 
+def test_frozen_chosen_side_stops_an_only_selected_run(logs):
+    """R65: only the given seeds are searched, so a frozen chosen side stops the run with a printout."""
+    with pytest.raises(SelectedSeedError, match="frozen") as err:
+        _wall_shards((0, 1, 0, 0, 0), only_selected=True)
+    assert "shard ray" in str(err.value) and "only_selected" in str(err.value)
+    assert [r[0] for r in logs].count("shard_side_frozen") == 1      # the run monitor still gets the event
+
+
 def test_walkable_chosen_side_gives_no_warning(logs):
-    data, shards = _wall_shards((0, -1, 0, 0, 0))                     # the x1 < 0 side
+    data, shards = _wall_shards((0, -1, 0, 0, 0), only_selected=True)  # the x1 < 0 side
     assert len(shards) == 1
     assert not [r for r in logs if r[0] in ("shard_side_frozen", "user_start_frozen")]
 
@@ -90,9 +101,9 @@ def test_check_user_start_off_skips_every_check(monkeypatch, logs):
 MARC_START, MARC_TRAJ = (1, 1, 1, 2, 1), (7, 5, 6, 2, 1)       # Marcovecchio's log 2 ray, 3F2(1/2)
 
 
-def _user_seed_shards(monkeypatch, start, traj, use_inv_t=True):
+def _user_seed_shards(monkeypatch, start, traj, use_inv_t=True, only_selected=False):
     from dreamer.utils.constants.ready_made_consts import log
-    data = pFq(log(2), 3, 2, R(1, 2), selected_start_points=[start], only_selected=True,
+    data = pFq(log(2), 3, 2, R(1, 2), selected_start_points=[start], only_selected=only_selected,
                selected_trajectories=[traj], use_inv_t=use_inv_t).to_cmf()
     return data, ShardExtractor([log(2)], data).extract()
 
@@ -113,6 +124,30 @@ def test_a_frozen_user_start_is_kept_with_a_warning_event(monkeypatch, logs):
     assert fields["rank"] == 1 and "not moved" in msg
 
 
+def test_a_frozen_user_start_stops_an_only_selected_run(monkeypatch, logs):
+    """R65: with only_selected=True the frozen user start stops the run before any search, with a printout."""
+    with pytest.raises(SelectedSeedError, match="frozen") as err:
+        _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ, only_selected=True)
+    assert str(MARC_TRAJ[0]) in str(err.value) and "only_selected" in str(err.value)
+    assert [r[0] for r in logs].count("user_start_frozen") == 1
+
+
+def test_an_unfinished_start_check_warns_but_does_not_stop(monkeypatch, logs):
+    """R65: a start check that could not finish (time limit, ...) tells nothing — warn and go on, also with
+    only_selected=True."""
+    monkeypatch.setattr(ShardExtractor, "_start_check", lambda self, start, traj: None)
+    data, shards = _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ, only_selected=True)
+    assert _starts(data, shards) == {MARC_START}
+    ev = [r for r in logs if r[0] == "start_check_unfinished"]
+    assert len(ev) == 1 and "could not finish" in ev[0][1]
+
+
+def test_an_unfinished_start_check_is_silent_without_only_selected(monkeypatch, logs):
+    monkeypatch.setattr(ShardExtractor, "_start_check", lambda self, start, traj: None)
+    _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ)
+    assert not [r for r in logs if r[0] == "start_check_unfinished"]
+
+
 def test_an_informative_user_start_on_a_pole_is_walked_without_warning(monkeypatch, logs):
     """The converted Marcovecchio ray (pole of M, M^-T rank 2) is informative and, with R61, walked: no warning."""
     from dreamer.utils.constants.ready_made_consts import log
@@ -128,7 +163,8 @@ def test_an_informative_user_start_on_a_pole_is_walked_without_warning(monkeypat
 
 
 def test_a_good_user_start_gives_no_warning(monkeypatch, logs):
-    _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ, use_inv_t=False)   # type 2: rank 2, RD walks it
+    _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ, use_inv_t=False,   # type 2: rank 2, RD walks it
+                      only_selected=True)
     assert not [r for r in logs if r[0] in ("user_start_frozen",)]
 
 
