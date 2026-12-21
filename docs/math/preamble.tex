@@ -1,0 +1,35 @@
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
+\usepackage[nameinlink]{cleveref}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}[definition]{Example}
+\theoremstyle{plain}
+\newtheorem{proposition}[definition]{Proposition}
+\newtheorem{lemma}[definition]{Lemma}
+\theoremstyle{remark}
+\newtheorem{remark}[definition]{Remark}
+
+% --- notation shared by all chapters (see Appendix A) ---
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\vx}{\mathbf{x}}       % lattice point / position
+\newcommand{\vd}{\mathbf{d}}       % trajectory direction
+\newcommand{\vs}{\mathbf{s}}       % start point
+\newcommand{\Mat}{M}               % CMF matrices M_i(x)
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}  % code path / identifier
+\DeclareMathOperator{\rank}{rank}
+\DeclareMathOperator{\sign}{sign}
+% "Where in the code" margin pointer
+\newcommand{\impl}[1]{\par\noindent\textit{Implementation:} \code{#1}\par}

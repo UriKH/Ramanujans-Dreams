@@ -1,0 +1,27 @@
+% Mathematical documentation of Ramanujan's Dreams (RD).
+% Build: ./build.sh   (needs tectonic: `brew install tectonic`)   ->  rd-math.pdf
+\documentclass[11pt,a4paper]{report}
+\input{preamble}
+
+\title{Ramanujan's Dreams\\[0.4em]\large Mathematical documentation of the algorithms}
+\author{The Ramanujan Machine group}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\include{chapters/01_cmf_walks}
+\include{chapters/02_shards_extraction}
+\include{chapters/03_sampling}
+\include{chapters/04_delta}
+\include{chapters/05_identification}
+\include{chapters/06_search}
+\include{chapters/07_constants}
+
+\appendix
+\include{chapters/A_notation}
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
