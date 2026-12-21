@@ -87,8 +87,8 @@ returns the adjoint CMF, walked as type 1 (`funcs/walk_type_conversion.py`):
   not fatal: a warning event `type2_seed_unwalkable` (screen + run monitor) names the type-2
   seed and the bad steps, and the run continues with the other seeds and shards. RD never
   moves a seed on its own. With
-  `only_selected=True` and no walkable seed left, the CMF yields no shards
-  (event `type2_no_walkable_seed`).
+  `only_selected=True` (only the given seeds are searched) such a seed **stops the run** before
+  any search, with a printout of the seed and the reason (`SelectedSeedError`, R65).
 - The exported CMF JSON keeps the type-2 request (it is converted again on reload).
 - Other families (`BaseCMF`) have no such map and are walked natively as type 2.
 - There is no separate switch: the walk type (`use_inv_t` / `DEFAULT_USES_INV_T`) decides.

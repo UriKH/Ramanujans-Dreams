@@ -19,7 +19,7 @@ import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq
 
-from dreamer.utils.walk_start import start_factor_rank
+from dreamer.utils.walk_start import start_factor_rank, start_rank
 
 R = sp.Rational
 
@@ -69,3 +69,15 @@ def test_degenerate_matrices():
     assert start_factor_rank(sp.Matrix([[n, 2 * n], [1, 2]]), walk_type=1) == 0
     assert start_factor_rank(sp.Matrix([[1, 2], [3, 4]]), walk_type=1) == 2
     assert start_factor_rank(sp.Matrix([[1, 2], [2, 4]]), walk_type=2) == 1
+
+
+def test_rank_one_start_without_a_bad_step_is_frozen():
+    """A type-2 start whose finite first factor has rank 1 (no pole, so no bad step) is frozen: every product is
+    M(0)·… = [[0, 1], [0, 1]]. start_rank must say so instead of returning the full size."""
+    n = sp.Symbol("n")
+    m = sp.Matrix([[n, 1], [0, 1]])
+    product = sp.eye(2)
+    for k in range(6):
+        product *= m.subs(n, k)
+    assert product == sp.Matrix([[0, 1], [0, 1]])
+    assert start_rank(m, 2) == start_factor_rank(m, 2) == 1
