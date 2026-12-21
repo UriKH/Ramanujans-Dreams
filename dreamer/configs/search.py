@@ -131,7 +131,6 @@ class SearchConfig(Configurable):
             ("gcd_slope", "if_identified"), ("error_formula_ratio", "if_identified"),
             ("approximated_digits_per_step", "if_identified"), ("digits_approximation", "if_identified"),
             ("convergence_rate", "if_identified"),
-            ("digits_computed", "if_identified"), ("avg_computed_digits_per_step", "if_identified"),
         ),
         metadata={"description": "Attributes computed for every trajectory the search stage evaluates, in the same pool task as its Tier-1 walk (rows whose Tier-1 is already stored get only the missing / stale ones, from a handler seeded with the stored values). Reused across runs per attribute fingerprint (system.REUSE_POLICY)."},
     )

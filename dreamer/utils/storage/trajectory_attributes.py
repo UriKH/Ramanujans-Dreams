@@ -1981,57 +1981,6 @@ class TrajectoryAttributesHandler:
             return float(n2 / n1)
         return self.__get(f"error_ratio_{prediction_depth}", compute)
 
-    def digits_computed(self, depth: Optional[int] = None) -> Optional[float]:
-        r"""Number of **correct** digits of the p/q approximation vs. the constant.
-
-        Formula:  ``#digits = -log₁₀ |p_n/q_n − C|``
-
-        Walk-based and constant-dependent: the *actual* accuracy of the identified
-        convergent against the target constant ``C`` (whereas
-        :meth:`digits_approximation` *predicts* it from the eigenvalue ratio).  Uses
-        the same high-resolution constant the δ computation escalated to, so the
-        result is bounded by ``MAX_CONSTANT_RESOLUTION``.  Returns ``None`` when the
-        trajectory is not identified / δ is not finite, or when the convergent
-        matches the constant exactly within the available precision.
-        """
-        depth = depth or self._depth
-        def compute() -> Optional[float]:
-            if not math.isfinite(self.delta(depth)):
-                return None
-            vectors, _ = self._pq_vector(depth)
-            if vectors is None:
-                return None
-            p, q = vectors
-            p = sp.Matrix(p).T
-            q = sp.Matrix(q).T
-            walk_col, _ = self._effective_walk_values(depth)
-            if walk_col is None:
-                return None
-            wc = sp.Matrix(walk_col)
-            denom = q.dot(wc)
-            if denom == 0:
-                return None
-            estimated = sp.Rational(p.dot(wc), denom)
-            # delta() has populated _high_res_constant at the escalated precision.
-            constant = self._high_res_constant
-            if constant is None:
-                constant = high_precision(self.constant(), self._constant_resolution)
-            err = sp.Abs(estimated - constant)
-            if err == 0:
-                return None   # exact within available precision
-            return -self._log10(err)
-        return self.__get(f"digits_computed_{depth}", compute)
-
-    def avg_computed_digits_per_step(self, depth: Optional[int] = None) -> Optional[float]:
-        """Average correct digits per step:  ``digits_computed / depth``."""
-        depth = depth or self._depth
-        def compute() -> Optional[float]:
-            dc = self.digits_computed(depth)
-            if dc is None:
-                return None
-            return dc / depth
-        return self.__get(f"avg_computed_dps_{depth}", compute)
-
     # ==================================================================
     #  PENDING IMPLEMENTATIONS  (stubs — user will fill in later)
     # ==================================================================

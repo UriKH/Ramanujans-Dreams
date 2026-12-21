@@ -186,8 +186,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
     "digits_approximation": AttributeMeta(deps=("approximated_digits_per_step",), uses_depth=True),
     "convergence_rate": AttributeMeta(deps=("approximated_digits_per_step",)),
     "precision_at": AttributeMeta(deps=(TIER1,), uses_depth=True),
-    "digits_computed": AttributeMeta(deps=(TIER1,), uses_depth=True),
-    "avg_computed_digits_per_step": AttributeMeta(deps=("digits_computed",), uses_depth=True),
     "delta_sequence": AttributeMeta(deps=(TIER1,), uses_depth=True),
     "digits_per_step": AttributeMeta(deps=(TIER1,), uses_depth=True),
     # ----- joint (common-denominator) δ -----
