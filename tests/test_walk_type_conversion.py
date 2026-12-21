@@ -272,6 +272,21 @@ class TestPoles:
         with pytest.raises(WalkTypeConversionError, match="frozen"):
             check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))
 
+    def test_undecided_converted_ray_is_kept_with_a_warning(self, monkeypatch):
+        """BEHAVIOR_BUGS #8: when the exact prefix cannot decide (leading terms cancel), the seed is kept and walked
+        (analysis / identification test it) with a warning — never dropped as frozen."""
+        from dreamer.loading.funcs import walk_type_conversion as wtc
+        from dreamer.utils.walk_start import PrefixUndecided
+        events = self._capture_events(monkeypatch)
+
+        def undecided(*a, **k):
+            raise PrefixUndecided("leading terms cancel")
+
+        monkeypatch.setattr(wtc, "walk_prefix", undecided)
+        wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+        check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))      # does not raise
+        assert [e[0] for e in events] == ["type2_seed_undecided"]
+
     @staticmethod
     def _capture_events(monkeypatch):
         from dreamer.utils.logger import Logger
@@ -309,14 +324,18 @@ class TestPoles:
         assert str(f["start"]) in msg and "frozen" in msg       # names the type-2 seed and the reason
         assert fields["type2_start"] == list(f["start"]) and fields["bad_steps"] == [0]
 
-    def test_only_selected_without_walkable_seed_reports_no_shards(self, monkeypatch):
-        """only_selected with no walkable seed left gives no seeds and a type2_no_walkable_seed event."""
+    def test_only_selected_stops_on_an_unwalkable_seed(self, monkeypatch):
+        """R65: only the given seeds are searched, so dropping one would silently change the run: stop instead,
+        before any search, with a printout naming the seed and the reason."""
+        from dreamer.utils.walk_start import SelectedSeedError
         events = self._capture_events(monkeypatch)
         f = self.FROZEN
-        data = self._frozen_request(only_selected=True, selected_start_points=[f["start"]],
-                                    selected_trajectories=[f["traj"]]).to_cmf()
-        assert data.only_selected and data.selected_points == []
-        assert "type2_no_walkable_seed" in [e[0] for e in events]
+        req = self._frozen_request(only_selected=True, selected_start_points=[f["start"], (2, 2, 2, 3, 3)],
+                                   selected_trajectories=[f["traj"], (1, 1, 1, 1, 1)])
+        with pytest.raises(SelectedSeedError) as err:
+            req.to_cmf()
+        assert str(f["start"]) in str(err.value) and "only_selected" in str(err.value)
+        assert [e[0] for e in events].count("type2_seed_unwalkable") == 1
 
     def test_pole_check_uses_absolute_coordinates(self, monkeypatch):
         """Selected points are offsets from the shift: the pole check walks point + shift (fixed bug)."""

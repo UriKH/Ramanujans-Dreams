@@ -19,7 +19,7 @@ import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq
 
-from dreamer.utils.walk_start import start_factor_rank
+from dreamer.utils.walk_start import start_factor_rank, start_rank
 
 R = sp.Rational
 
@@ -71,16 +71,27 @@ def test_degenerate_matrices():
     assert start_factor_rank(sp.Matrix([[1, 2], [2, 4]]), walk_type=2) == 1
 
 
-def test_prefix_whose_leading_terms_cancel_is_taken_exactly():
-    """Type 2, M(n) = [[1, n], [1/(n−1), n]]: the leading terms of M(0) and M(1) multiply to the zero matrix, but
-    the exact product M(ε)M(1+ε) → [[2, 1], [0, −1]] (rank 2).  Multiplying leading terms called this informative
-    prefix rank 0, "frozen" (BEHAVIOR_BUGS #8); the exact product is needed only when they cancel."""
-    import sympy as sp
-    from dreamer.utils.walk_start import start_rank, walk_prefix
+def test_rank_one_start_without_a_bad_step_is_frozen():
+    """A type-2 start whose finite first factor has rank 1 (no pole, so no bad step) is frozen: every product is
+    M(0)·… = [[0, 1], [0, 1]]. start_rank must say so instead of returning the full size."""
+    n = sp.Symbol("n")
+    m = sp.Matrix([[n, 1], [0, 1]])
+    product = sp.eye(2)
+    for k in range(6):
+        product *= m.subs(n, k)
+    assert product == sp.Matrix([[0, 1], [0, 1]])
+    assert start_rank(m, 2) == start_factor_rank(m, 2) == 1
+
+
+def test_prefix_whose_leading_terms_cancel_is_undecided():
+    """Type 2, M(n) = [[1, n], [1/(n−1), n]]: the leading terms of M(0) and M(1) multiply to the zero matrix, while
+    the exact product M(ε)M(1+ε) → [[2, 1], [0, −1]] has rank 2.  The product of leading terms cannot see past the
+    cancellation, so RD must say "can't tell" (PrefixUndecided), never "frozen" (rank 0) (BEHAVIOR_BUGS #8; the exact
+    product is too slow on real CMFs, user 2026-12-22: report "can't tell" instead)."""
+    from dreamer.utils.walk_start import PrefixUndecided, walk_prefix
     n = sp.Symbol("n")
     m = sp.Matrix([[1, n], [1 / (n - 1), n]])
-    k, f = walk_prefix(m, 2)
-    assert k == 2 and f.rank() == 2
-    assert [[sp.Rational(str(f[i, j] / f[0, 0])) for j in range(2)] for i in range(2)] == [[1, sp.Rational(1, 2)],
-                                                                                         [0, sp.Rational(-1, 2)]]
-    assert start_rank(m, 2) == 2
+    with pytest.raises(PrefixUndecided):
+        walk_prefix(m, 2)
+    with pytest.raises(PrefixUndecided):
+        start_rank(m, 2)                     # the start check then reports nothing / "could not finish"

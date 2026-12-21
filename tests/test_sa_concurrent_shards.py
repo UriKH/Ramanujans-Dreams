@@ -13,6 +13,7 @@ Coverage:
 """
 
 import os
+import re
 
 import pytest
 
@@ -179,7 +180,10 @@ class TestRunShards:
         assert out["a"] == out["c"] == "ok"
         assert len(_runs(tmp_path, "poison")) == sc.MAX_SHARD_ATTEMPTS
         assert out["poison"].startswith(f"failed: process died {sc.MAX_SHARD_ATTEMPTS} times (")
-        assert "exit code 1" in out["poison"]           # the real cause, not a guess
+        # The dead process's exit code is reported (the real cause, not a guess).  Its value is the OS's: the task
+        # calls os._exit(1), but under the forkserver start method multiprocessing reports 255 when it cannot read
+        # the child's status from the forkserver (popen_forkserver.Popen.poll) — seen on CI, py3.11.
+        assert re.search(r"exit code (1|255)\b", out["poison"]), out["poison"]
 
 
 # ---------------------------------------------------------------------------
