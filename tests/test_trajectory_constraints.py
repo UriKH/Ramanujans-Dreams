@@ -83,6 +83,21 @@ def test_constrained_cone_feasibility():
     assert not C.constrained_cone_feasible(np.array([[1.0, 0.0], [0.0, -1.0]]), SYMS2, {"x0": 1, "x1": 1})
 
 
+def test_zero_constraint_accepts_directions_on_the_cone_boundary():
+    """Only ``v_i = 0`` constraints: any non-zero direction of the CLOSED cone on that subspace is valid (a direction
+    with A·v ≤ 0 keeps an interior start inside the open shard).  The LP used to demand A·v < 0 on every wall, so it
+    dropped a lower-dimensional cone and any cone that meets the subspace only on a face (BEHAVIOR_BUGS #5)."""
+    syms3 = list(sp.symbols("x0 x1 x2"))
+    slab = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])                  # cone v2 = 0: (0, 1, 0) is valid
+    assert C.constrained_cone_feasible(slab, syms3, {"x0": 0})
+    half = np.array([[-1.0, 0.0]])                                        # v0 >= 0; on v0 = 0 the ray (0, ±1)
+    assert C.constrained_cone_feasible(half, SYMS2, {"x0": 0})
+    quadrant = np.array([[-1.0, 0.0], [0.0, -1.0]])                       # v0, v1 >= 0; on v0 = 0 the ray (0, 1)
+    assert C.constrained_cone_feasible(quadrant, SYMS2, {"x0": 0})
+    pointed = np.array([[-1.0, 1.0], [-1.0, -1.0]])                       # |v1| <= v0: on v0 = 0 only v = 0
+    assert not C.constrained_cone_feasible(pointed, SYMS2, {"x0": 0})
+
+
 # ----------------------------------------------------------------------------
 # Orchestrator post-filter wiring
 # ----------------------------------------------------------------------------
