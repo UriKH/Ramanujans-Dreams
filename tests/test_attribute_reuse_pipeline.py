@@ -97,6 +97,7 @@ def _identified(rows):
 @pytest.mark.timeout(600)
 class TestSearchReuse:
     def test_rerun_does_nothing(self, shard, env):
+        """A rerun with an unchanged config writes no line and identifies nothing."""
         tmp, calls = env
         _search(shard)
         first = _lines(tmp, shard)
@@ -108,6 +109,7 @@ class TestSearchReuse:
         assert calls["identify"] == 0
 
     def test_adding_an_attribute_computes_only_it(self, shard, env, monkeypatch):
+        """A newly configured Tier-2 attribute is written as seeded patches of only that attribute, without identification."""
         tmp, calls = env
         _search(shard)
         n_rows = len(_lines(tmp, shard))
@@ -129,6 +131,7 @@ class TestSearchReuse:
                 assert "gcd_slope" in rec and set(rec["fingerprints"]) >= {"eigenvalues", "gcd_slope"}
 
     def test_analysis_rows_get_tier2_by_seeding(self, shard, env):
+        """Tier-1 rows written by analysis get their Tier-2 attributes as patches, not by recomputing Tier-1."""
         tmp, calls = env
         _analyse(shard)
         rows_after_analysis = len(_lines(tmp, shard))
@@ -143,6 +146,7 @@ class TestSearchReuse:
         assert calls["identify"] <= 2 * len(new_rows)
 
     def test_fresh_and_seeded_tier2_agree(self, shard, env, monkeypatch):
+        """Eigenvalues computed with Tier-1 and computed later from the seeded row are identical strings."""
         tmp, _ = env
         _search(shard)                                       # Tier-1 + eigenvalues in one task
         fresh = {r["trajectory_id"]: r for r in _identified(_lines(tmp, shard))}
@@ -165,6 +169,7 @@ class TestSearchReuse:
 @pytest.mark.timeout(600)
 class TestPolicies:
     def test_keep_reuses_stale_rows(self, shard, env, monkeypatch):
+        """``keep`` reuses rows after a Tier-1 knob change; ``strict`` then recomputes them."""
         tmp, calls = env
         _search(shard)
         before = _lines(tmp, shard)
@@ -178,6 +183,7 @@ class TestPolicies:
         assert len(_lines(tmp, shard)) > len(before)
 
     def test_recompute_redoes_earlier_runs_only(self, shard, env, monkeypatch):
+        """``recompute`` redoes every row of an earlier run id and reuses rows of the current one."""
         tmp, _ = env
         monkeypatch.setattr(sys_config, "RUN_ID", "run-A")
         _search(shard)

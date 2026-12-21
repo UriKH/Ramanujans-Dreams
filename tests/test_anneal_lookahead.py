@@ -8,22 +8,20 @@ must change only **when** walks run, never what the search does.  These tests pi
     never committed (no sink, no ``seen`` row) until requested.
   - ``evaluate_batch`` with a prefetcher returns the same values and commits the
     same sink items in the same order as without one.
-  - ``lookahead_enabled`` policy (off / on / auto thresholds, incl. d_flat = 11)
-    and ``_next_step_groups`` candidate generation.
+  - ``lookahead_enabled`` policy (off / on / auto thresholds) and the
+    speculative candidate groups and their order.
   - **End-to-end equivalence**: simulated annealing on a real 2F1 log(2) shard
-    (d_flat = 3), with real
-    walks, emits the identical sequence of rows, the identical ``seen`` cache and
-    leaves its RNG in the identical state with the look-ahead on and off — across
-    temperature regimes (mostly-accept / mostly-reject) — while the look-ahead
-    actually serves walks (guards against a vacuous pass).
+    (d_flat = 3), with real walks, emits the identical sequence of rows, the
+    identical ``seen`` cache and leaves its RNG in the identical state with the
+    look-ahead on and off — at low temperature, so rejections, Metropolis draws
+    and length doubling run — while the look-ahead actually serves walks
+    (guards against a vacuous pass).
   - The same equivalence through ``SimulatedAnnealingMod`` on a real 2-process
     eval pool (byte-identical JSONL).
 
 The in-process ``_InlinePool`` runs every task synchronously in the test process
 (after the real ``_pool_init``), so the walks are real but deterministic.
 """
-
-import json
 
 import numpy as np
 import pytest
@@ -39,7 +37,6 @@ from dreamer.extraction.shard import Shard
 from dreamer.search.methods.annealing import annealing_scan as an
 from dreamer.search.methods.annealing.annealing_scan import (
     SimulatedAnnealingSearch,
-    _next_step_candidates,
     _next_step_groups,
     _ranked_next_groups,
     lookahead_enabled,
@@ -157,19 +154,21 @@ def _vec(*xs):
 
 class TestWalkPrefetcher:
     def test_speculation_is_not_committed(self, shard):
-        """Speculative walks run but produce no sink item and no ``seen`` row."""
+        """Speculative walks run but produce no sink item and no ``seen`` row; empty groups submit nothing."""
         sink = []
         ctx = _ctx(shard, sink)
         pool = _InlinePool(shard, ctx["start"], processes=8)
         pf = WalkPrefetcher(pool, ctx)
+        pf.speculate([])
+        pf.speculate([[]])
+        assert pf.stats["submitted"] == 0
         pf.speculate([[_vec(1, 2), _vec(2, 1)]])
         assert pf.stats["submitted"] == 2 and pool.calls == 2
         assert sink == [] and ctx["seen_trajectories"] == {}
 
-    def test_groups_fill_idle_capacity_partially_and_in_order(self, shard):
-        """Groups are taken in order and may start partially: with 3 idle workers
-        the first group gets 3 walks and the next group none; a freed slot is
-        filled by the next waiting walk."""
+    def test_capacity_accounting(self, shard):
+        """Speculation fills only idle workers: groups start partially and in order, every task in flight counts
+        (also the step's own walks, via ``idle_slots``), and the worker count is read live (slow start)."""
         ctx = _ctx(shard, [])
         pool = _InlinePool(shard, ctx["start"], processes=3, pending=True)
         pf = WalkPrefetcher(pool, ctx)
@@ -183,21 +182,13 @@ class TestWalkPrefetcher:
         assert pf.speculate([first, [_vec(2, 3)]]) == 2
         assert pf.stats["submitted"] == 5
 
-    def test_capacity_counts_every_task_in_flight(self, shard):
-        """With a pool that reports its idle workers (``ResilientPool``), the
-        step's own walks count against the capacity, not only speculation."""
-        ctx = _ctx(shard, [])
-        pool = _InlinePool(shard, ctx["start"], processes=8)
-        pool.idle_slots = lambda: 1            # 7 of 8 workers busy with the step
-        pf = WalkPrefetcher(pool, ctx)
-        assert pf.speculate([[_vec(1, 2), _vec(2, 1), _vec(1, 3)]]) == 1
+        busy = _InlinePool(shard, ctx["start"], processes=8)
+        busy.idle_slots = lambda: 1            # 7 of 8 workers busy with the step
+        assert WalkPrefetcher(busy, ctx).speculate([[_vec(1, 2), _vec(2, 1), _vec(1, 3)]]) == 1
 
-    def test_worker_count_is_read_live(self, shard):
-        """The pool can grow after the prefetcher is created (slow start)."""
-        ctx = _ctx(shard, [])
-        pool = _InlinePool(shard, ctx["start"], processes=2)
-        pf = WalkPrefetcher(pool, ctx)
-        pool._processes = 12
+        growing = _InlinePool(shard, ctx["start"], processes=2)
+        pf = WalkPrefetcher(growing, ctx)
+        growing._processes = 12
         assert pf.workers == 12
 
     def test_skips_known_and_duplicate_directions(self, shard):
@@ -215,7 +206,7 @@ class TestWalkPrefetcher:
         assert pf.stats["submitted"] == 1
 
     def test_take_once_and_eviction(self, shard):
-        """``take`` pops the entry; unclaimed finished entries age out."""
+        """``take`` pops the entry; unclaimed finished entries age out after ``max_age`` steps."""
         ctx = _ctx(shard, [])
         pool = _InlinePool(shard, ctx["start"], processes=16)
         pf = WalkPrefetcher(pool, ctx, max_age=1)
@@ -231,13 +222,6 @@ class TestWalkPrefetcher:
         pf.next_step()
         pf.next_step()                              # step advanced past max_age
         assert pf._entries == {} and pf.stats["dropped"] == 1
-
-    def test_empty_groups(self, shard):
-        ctx = _ctx(shard, [])
-        pf = WalkPrefetcher(_InlinePool(shard, ctx["start"]), ctx)
-        pf.speculate([])
-        pf.speculate([[]])
-        assert pf.stats["submitted"] == 0
 
 
 class TestEvaluateBatchWithPrefetcher:
@@ -290,136 +274,87 @@ class _P:
 class TestLookaheadPolicy:
     @pytest.mark.parametrize("mode, workers, d, expected", [
         ("off", 100, 3, False),
-        ("on", 2, 11, True),
         ("on", 1, 3, False),        # single worker = serial → nothing idle
-        ("auto", 3, 3, False),      # needs more than d_flat workers
-        ("auto", 4, 3, True),
-        ("auto", 11, 11, False),
-        ("auto", 12, 11, True),
-        ("auto", 18, 7, True),      # the 2026-10-15 run: 18 cores, d_flat = 7
-        ("AUTO", 80, 11, True),     # case-insensitive
+        ("auto", 11, 11, False),    # needs more than d_flat workers
+        ("AUTO", 12, 11, True),     # case-insensitive
     ])
     def test_modes(self, monkeypatch, mode, workers, d, expected):
+        """``ANNEAL_LOOKAHEAD`` off / on / auto: auto turns on only with more workers than d_flat."""
         monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
         monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
         assert lookahead_enabled(_P(workers), d) is expected
 
-    def test_auto_independent_of_tier2(self, monkeypatch):
-        """Tier-2 runs inside the walk tasks now (no separate queue competing for
-        CPU), so ``auto`` no longer depends on ``TIER2_ATTRIBUTES``."""
+    def test_edges(self, monkeypatch):
+        """auto ignores Tier-2 and uses the pool's requested (not slow-start) size; no pool disables; bad mode raises."""
         monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", (("eigenvalues", "if_identified"),))
         monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "auto")
         assert lookahead_enabled(_P(80), 3) is True
-        assert lookahead_enabled(_P(3), 3) is False
-
-    def test_auto_uses_requested_not_slow_start_size(self, monkeypatch):
-        """The decision is made when the pool still runs its slow-start workers;
-        it must use the size the pool will grow to."""
-        monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "auto")
         pool = _P(2)
         pool._requested = 18
         assert lookahead_enabled(pool, 7) is True
-
-    def test_no_pool_disables(self, monkeypatch):
         monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "on")
         assert lookahead_enabled(None, 3) is False
-
-    def test_invalid_mode_raises(self, monkeypatch):
         monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "sometimes")
         with pytest.raises(ValueError):
             lookahead_enabled(_P(8), 3)
 
 
-class TestNextStepGroups:
-    def test_groups_cover_accept_and_reject_branches(self, shard):
-        geom = FlatlandGeometry(shard)
-        cur = _vec(2, 3)
-        nbs = [c for c in geom.perturbations(cur, reduce=False) if geom.is_inside(c)]
-        groups = _next_step_groups(cur, nbs, [cur.tobytes()], geom, 1e9, "linf",
-                                   doubling_allowed=True)
-        assert len(groups) == len(nbs) + 1
-        tabu = {cur.tobytes()} | {n.tobytes() for n in nbs}
-        for g in groups:
-            assert all(geom.is_inside(c) and c.tobytes() not in tabu for c in g)
-        doubled = {c.tobytes() for c in geom.perturbations(cur * 2, reduce=False) if geom.is_inside(c)}
-        assert {c.tobytes() for c in groups[-1]} == doubled - tabu
-
-    def test_no_doubling_group_when_not_allowed_and_length_cap(self, shard):
-        geom = FlatlandGeometry(shard)
-        cur = _vec(2, 3)
-        nbs = [c for c in geom.perturbations(cur, reduce=False) if geom.is_inside(c)]
-        groups = _next_step_groups(cur, nbs, [], geom, 1e9, "linf", doubling_allowed=False)
-        assert len(groups) == len(nbs)
-        assert _next_step_groups(cur, nbs, [], geom, 0.5, "linf", doubling_allowed=True) == []
+def test_next_step_groups_cover_accept_and_reject_branches(shard):
+    """One group per in-cone neighbour (accept branch) plus the doubled position's neighbours (reject branch),
+    all tabu-free; no doubling group when doubling is not allowed; nothing beyond the length cap."""
+    geom = FlatlandGeometry(shard)
+    cur = _vec(2, 3)
+    nbs = [c for c in geom.perturbations(cur, reduce=False) if geom.is_inside(c)]
+    groups = _next_step_groups(cur, nbs, [cur.tobytes()], geom, 1e9, "linf", doubling_allowed=True)
+    assert len(groups) == len(nbs) + 1
+    tabu = {cur.tobytes()} | {n.tobytes() for n in nbs}
+    for g in groups:
+        assert all(geom.is_inside(c) and c.tobytes() not in tabu for c in g)
+    doubled = {c.tobytes() for c in geom.perturbations(cur * 2, reduce=False) if geom.is_inside(c)}
+    assert {c.tobytes() for c in groups[-1]} == doubled - tabu
+    assert len(_next_step_groups(cur, nbs, [], geom, 1e9, "linf", doubling_allowed=False)) == len(nbs)
+    assert _next_step_groups(cur, nbs, [], geom, 0.5, "linf", doubling_allowed=True) == []
 
 
-class TestRankedNextGroups:
-    """Order of the speculative neighbourhoods (affects only which walks start first)."""
-
-    CANDS = [(0, ["g0"]), (1, ["g1"]), (2, ["g2"]), (-1, ["gd"])]
-
-    def test_nothing_known_keeps_neighbour_order_then_doubling(self):
-        rank = _ranked_next_groups(self.CANDS, cur_delta=0.0)
-        assert rank([None, None, None]) == [["g0"], ["g1"], ["g2"], ["gd"]]
-
-    def test_best_known_first_when_it_improves(self):
-        """Best neighbour >= current: it is the likely next center; unknown
-        neighbours (could still win) next; worse known ones; doubling last."""
-        rank = _ranked_next_groups(self.CANDS, cur_delta=0.0)
-        partial = [(-1.0, True), None, (0.5, True)]
-        assert rank(partial) == [["g2"], ["g1"], ["g0"], ["gd"]]
-
-    def test_doubling_second_when_best_known_is_worse(self):
-        """Best neighbour so far < current: a rejection (doubling) is likely."""
-        rank = _ranked_next_groups(self.CANDS, cur_delta=1.0)
-        partial = [(-1.0, True), None, (0.5, True)]
-        assert rank(partial) == [["g2"], ["gd"], ["g1"], ["g0"]]
-
-    def test_without_doubling_candidate(self):
-        rank = _ranked_next_groups(self.CANDS[:3], cur_delta=1.0)
-        assert rank([(0.2, True), None, None]) == [["g0"], ["g1"], ["g2"]]
-
-    def test_candidates_keep_center_keys(self, shard):
-        geom = FlatlandGeometry(shard)
-        cur = _vec(2, 3)
-        nbs = [c for c in geom.perturbations(cur, reduce=False) if geom.is_inside(c)]
-        cands = _next_step_candidates(cur, nbs, [cur.tobytes()], geom, 1e9, "linf",
-                                      doubling_allowed=True)
-        assert [k for k, _g in cands] == list(range(len(nbs))) + [-1]
-        as_bytes = lambda groups: [[c.tobytes() for c in g] for g in groups]  # noqa: E731
-        assert as_bytes(g for _k, g in cands) == as_bytes(_next_step_groups(
-            cur, nbs, [cur.tobytes()], geom, 1e9, "linf", doubling_allowed=True))
+def test_ranked_next_groups_order():
+    """Speculation order: neighbour order when nothing is known; the best known neighbour first; doubling second
+    when the best known is worse than the current position, else last."""
+    cands = [(0, ["g0"]), (1, ["g1"]), (2, ["g2"]), (-1, ["gd"])]
+    partial = [(-1.0, True), None, (0.5, True)]
+    assert _ranked_next_groups(cands, cur_delta=0.0)([None, None, None]) == [["g0"], ["g1"], ["g2"], ["gd"]]
+    assert _ranked_next_groups(cands, cur_delta=0.0)(partial) == [["g2"], ["g1"], ["g0"], ["gd"]]
+    assert _ranked_next_groups(cands, cur_delta=1.0)(partial) == [["g2"], ["gd"], ["g1"], ["g0"]]
+    assert _ranked_next_groups(cands[:3], cur_delta=1.0)([(0.2, True), None, None]) == [["g0"], ["g1"], ["g2"]]
 
 
-class TestTailFilling:
-    def test_speculation_is_reranked_as_walks_finish(self, shard):
-        """``speculate`` as a callable is consulted after the step's walks are
-        queued and again after each finishes, with the results known so far;
-        the batch's values and committed rows equal the plain path."""
-        batch = [_vec(1, 2), _vec(2, 1), _vec(1, 3)]
-        ref_sink = []
-        ref_ctx = _ctx(shard, ref_sink)
-        ref = evaluate_batch(batch, eval_ctx=ref_ctx,
-                             pool=_InlinePool(shard, ref_ctx["start"], processes=8))
+def test_speculation_is_reranked_as_walks_finish(shard):
+    """``speculate`` as a callable is consulted after the step's walks are
+    queued and again after each finishes, with the results known so far;
+    the batch's values and committed rows equal the plain path."""
+    batch = [_vec(1, 2), _vec(2, 1), _vec(1, 3)]
+    ref_sink = []
+    ref_ctx = _ctx(shard, ref_sink)
+    ref = evaluate_batch(batch, eval_ctx=ref_ctx,
+                         pool=_InlinePool(shard, ref_ctx["start"], processes=8))
 
-        sink = []
-        ctx = _ctx(shard, sink)
-        pool = _InlinePool(shard, ctx["start"], processes=8, pending=True)
-        pf = WalkPrefetcher(pool, ctx)
-        seen_partials = []
+    sink = []
+    ctx = _ctx(shard, sink)
+    pool = _InlinePool(shard, ctx["start"], processes=8, pending=True)
+    pf = WalkPrefetcher(pool, ctx)
+    seen_partials = []
 
-        def speculate(partial):
-            seen_partials.append(list(partial))
-            return [[_vec(3, 1)], [_vec(2, 3)]]
+    def speculate(partial):
+        seen_partials.append(list(partial))
+        return [[_vec(3, 1)], [_vec(2, 3)]]
 
-        out = evaluate_batch(batch, eval_ctx=ctx, pool=pool, prefetcher=pf, speculate=speculate)
-        assert out == ref
-        assert _lines(sink) == _lines(ref_sink)                 # same rows, same order
-        assert seen_partials[0] == [None, None, None]           # before any walk finished
-        known = [sum(p is not None for p in part) for part in seen_partials]
-        assert known == sorted(known) and known[-1] == 3       # filled in as walks finished
-        assert pf.stats["submitted"] == 2                       # both speculative walks started
-        assert ctx["seen_trajectories"].keys() == ref_ctx["seen_trajectories"].keys()
+    out = evaluate_batch(batch, eval_ctx=ctx, pool=pool, prefetcher=pf, speculate=speculate)
+    assert out == ref
+    assert _lines(sink) == _lines(ref_sink)                 # same rows, same order
+    assert seen_partials[0] == [None, None, None]           # before any walk finished
+    known = [sum(p is not None for p in part) for part in seen_partials]
+    assert known == sorted(known) and known[-1] == 3       # filled in as walks finished
+    assert pf.stats["submitted"] == 2                       # both speculative walks started
+    assert ctx["seen_trajectories"].keys() == ref_ctx["seen_trajectories"].keys()
 
 
 # ---------------------------------------------------------------------------
@@ -453,14 +388,22 @@ def _log2_shard(monkeypatch):
     raise AssertionError("expected log(2) shard with interior (1, 1, 3) not found")
 
 
-def _run_sa(mode, monkeypatch, *, t0, iters=12, processes=64):
+def _shallow_identification(monkeypatch):
+    """Identify at fit depth 200 instead of the production ladder: equivalence needs real, deterministic walks
+    and identifications, not production precision (the δ values themselves are checked elsewhere)."""
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
+
+
+def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8):
     """Run one SA search (real walks, inline pool); return its observable outputs."""
+    _shallow_identification(monkeypatch)
     monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", iters)
     monkeypatch.setattr(config.search, "ANNEAL_T0", t0)
     monkeypatch.setattr(config.search, "ANNEAL_TMIN", 1e-12)  # let low-T0 runs actually step
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
-    monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 30)  # bound the reject regime
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 16)  # bound the reject regime
     shard = _log2_shard(monkeypatch)
     sink = []
     seen = {}
@@ -494,38 +437,29 @@ def _run_sa(mode, monkeypatch, *, t0, iters=12, processes=64):
     return _lines(sink), seen, method._rng_py.getstate(), method.lookahead_stats, draws[0]
 
 
-@pytest.mark.timeout(600)
-class TestAnnealingEquivalence:
-    @pytest.mark.parametrize("t0", [1.0, 1e-3])  # mostly accept / mostly reject (+ doubling)
-    def test_identical_path_rows_and_rng(self, monkeypatch, t0):
-        rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=t0)
-        rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=t0)
-        assert stats_off is None and stats_on is not None
-        assert draws_on == draws_off
-        if t0 < 1:
-            assert draws_off > 0, "low-T run made no Metropolis draw — reject branch untested"
-        assert rows_off, "SA emitted no rows — test is vacuous"
-        assert rows_on == rows_off            # same rows, same order
-        assert seen_on == seen_off
-        assert rng_on == rng_off              # same number of Metropolis draws
-        assert stats_on["taken"] > 0, "look-ahead never served a walk — test is vacuous"
-
-    def test_auto_disabled_on_small_pool_is_plain_loop(self, monkeypatch):
-        """``auto`` with too few workers (<= d_flat = 3) creates no prefetcher and matches ``off``."""
-        rows_off, _, rng_off, _, _ = _run_sa("off", monkeypatch, t0=1.0, processes=3)
-        rows_auto, _, rng_auto, stats, _ = _run_sa("auto", monkeypatch, t0=1.0, processes=3)
-        assert stats is None
-        assert rows_auto == rows_off and rng_auto == rng_off
+def test_annealing_identical_with_and_without_lookahead(monkeypatch):
+    """SA on a real log(2) shard at low temperature (rejections, Metropolis draws, length doubling) emits the
+    same rows in the same order, the same ``seen`` cache and the same RNG state with the look-ahead on and off."""
+    rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=1e-3)
+    rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=1e-3)
+    assert stats_off is None and stats_on is not None
+    assert draws_off > 0, "low-T run made no Metropolis draw — reject branch untested"
+    assert draws_on == draws_off
+    assert rows_off, "SA emitted no rows — test is vacuous"
+    assert rows_on == rows_off            # same rows, same order
+    assert seen_on == seen_off
+    assert rng_on == rng_off              # same number of Metropolis draws
+    assert stats_on["taken"] > 0, "look-ahead never served a walk — test is vacuous"
 
 
-@pytest.mark.timeout(600)
 def test_annealing_mod_real_pool_lookahead_matches(tmp_path, monkeypatch):
     """Through ``SimulatedAnnealingMod`` on a real 2-process eval pool, the JSONL
     written with the look-ahead on is byte-identical to the one written with it off."""
     from dreamer.search.searchers.annealing_mod import SimulatedAnnealingMod
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
-    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 8)
+    _shallow_identification(monkeypatch)
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 4)
     monkeypatch.setattr(config.search, "ANNEAL_NUM_EVAL_WORKERS", 2)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)

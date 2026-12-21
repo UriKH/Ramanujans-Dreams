@@ -43,7 +43,7 @@ class _DummyPool:
 
 class TestShardMaps:
     def test_compute_mapping(self, monkeypatch):
-        """Assumption: mapping cardinality is stable; failure mode: pool API migration breaks shard aggregation."""
+        """Legacy brute-force mapping of a 4-plane 3-D arrangement finds all 12 shard signatures."""
         monkeypatch.setattr(initial_points, "create_pool", lambda *a, **k: _DummyPool())
 
         D = 3

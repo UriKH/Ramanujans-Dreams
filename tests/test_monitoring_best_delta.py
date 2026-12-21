@@ -45,6 +45,8 @@ def _wait(pred, timeout=30.0):
 
 
 def test_report_result_filters_and_improvements():
+    """Only identified rows with a finite δ reach the board, per CMF and shard, keeping the best; off = no-op."""
+    monitoring.report_result(_row(0.1))           # no run: nothing, no error
     monitoring.start_run("best")
     try:
         for row in (_row(-0.5), _row(-0.7), _row(0.2, identified=False), _row(float("-inf")),
@@ -57,11 +59,8 @@ def test_report_result_filters_and_improvements():
         monitoring.end_run()
 
 
-def test_report_result_off_is_noop():
-    monitoring.report_result(_row(0.1))           # no run: nothing, no error
-
-
 def test_worker_pool_push_reports(tmp_path):
+    """Every row written through worker_pool's push reaches the best board."""
     monitoring.start_run("push")
     try:
         with worker_pool(worker_fn=None, writer_fn=write_jsonl_line, output_path=str(tmp_path / "s.jsonl")) as push:
@@ -74,16 +73,22 @@ def test_worker_pool_push_reports(tmp_path):
 
 
 # module level: shard processes import this module
-def task_shard_with_best(sid, hold):
+def task_shard_with_best(sid, release):
+    """Report a best δ, then hold the shard open until the test has seen both shards running."""
     with monitoring.shard(sid, "pi") as node:
         node.estimate(0.5, T=0.1)
         monitoring.best_delta(-0.2 if sid == "a" else 0.01, "pFq(3,2)", sid, "pi")
-        time.sleep(hold)
+        deadline = time.time() + 120
+        while not os.path.exists(release) and time.time() < deadline:
+            time.sleep(0.02)
     return sid
 
 
 @pytest.mark.timeout(300)
-def test_run_shards_nodes_pool_and_best():
+def test_run_shards_nodes_pool_and_best(tmp_path):
+    """R54: concurrent shard processes appear as nodes under the current stage and as one pool,
+    and their best δ reach the main process's board."""
+    release = str(tmp_path / "release")
     monitoring.start_run("shards")
     hub = runmon.hub()
     try:
@@ -103,11 +108,12 @@ def test_run_shards_nodes_pool_and_best():
                         return True
                     return False
                 _wait(both_running, 120)
+                open(release, "w").close()        # let the shards finish (also after a timeout)
 
             w = threading.Thread(target=watch)
             w.start()
             result.update(sc.run_shards(
-                task_shard_with_best, [("a", ("a", 4.0)), ("b", ("b", 4.0))],
+                task_shard_with_best, [("a", ("a", release)), ("b", ("b", release))],
                 sc.ShardPlan(concurrent=2, workers_per_shard=1, memory_mb_per_shard=None)))
             w.join()
         assert result == {"a": "ok", "b": "ok"}

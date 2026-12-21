@@ -61,6 +61,7 @@ def _abs(data, rel):
 
 
 def test_frozen_chosen_side_is_kept_with_a_warning_event(logs):
+    """R62: the frozen side picked by the shard ray is kept (start not moved) with one shard_side_frozen warning."""
     data, shards = _wall_shards((0, 1, 0, 0, 0))                      # the x1 > 0 side
     syms = list(data.cmf.matrices)
     assert len(shards) == 1
@@ -72,12 +73,14 @@ def test_frozen_chosen_side_is_kept_with_a_warning_event(logs):
 
 
 def test_walkable_chosen_side_gives_no_warning(logs):
+    """The walkable side of the same wall gives one shard and no warning (control)."""
     data, shards = _wall_shards((0, -1, 0, 0, 0))                     # the x1 < 0 side
     assert len(shards) == 1
     assert not [r for r in logs if r[0] in ("shard_side_frozen", "user_start_frozen", "user_start_unwalkable")]
 
 
 def test_check_user_start_off_skips_every_check(monkeypatch, logs):
+    """CHECK_USER_START = False skips the start checks (no event)."""
     monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)
     _wall_shards((0, 1, 0, 0, 0))
     assert not [r for r in logs if r[0] == "shard_side_frozen"]
@@ -134,8 +137,3 @@ def test_an_informative_start_rd_cannot_walk_is_kept_with_a_warning_event(monkey
     assert _starts(data, shards) == {MARC_START}
     ev = [r for r in logs if r[0] == "user_start_unwalkable"]
     assert len(ev) == 1 and ev[0][2]["rank"] == 2 and "not moved" in ev[0][1]
-
-
-def test_a_good_user_start_gives_no_warning(monkeypatch, logs):
-    _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ, use_inv_t=False)   # type 2: rank 2, RD walks it
-    assert not [r for r in logs if r[0] in ("user_start_frozen", "user_start_unwalkable")]

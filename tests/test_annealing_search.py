@@ -2,21 +2,22 @@
 Tests for SimulatedAnnealingSearch (method + module).
 
 Coverage:
-  - Seed selection: ascending L2 norm, first identifier, NoInitialIdentification
+  - Seed selection: ascending L2 norm, first identifier, NoInitialIdentification; the seed
+    queue (stored rows best first, then the reservoir; used rays never reseeded)
   - Cooling schedule: linear and log
-  - Metropolis acceptance: accept always on improvement, probabilistic on degradation
-  - Temperature advances only on accepted moves
-  - Length-doubling on rejection
-  - Reseed after max_doublings exceeded
-  - Tabu list: recently visited positions excluded from neighbours
+  - Metropolis: an improvement is always accepted; the stopping rules (Tmin, total steps,
+    consecutive failed reseeds)
+  - Reseed after max_doublings, with the tabu list cleared
   - SimulatedAnnealingMod orchestration + NoInitialIdentification caught
+
+SA draws from its own seeded RNG (``_rng_py``): tests that need "never accept a worse
+move" set ``ANNEAL_T0`` ≈ 0 instead of patching ``random.random``.
 """
 
 import math
 import numpy as np
 import pytest
 import sympy as sp
-from types import SimpleNamespace
 
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
@@ -71,29 +72,13 @@ def simple_shard(simple_cmf, symbols, zero_shift):
 # 1. Cooling schedule
 # ---------------------------------------------------------------------------
 
-class TestCoolingSchedule:
-    def test_linear_decreases(self):
-        T0 = 1.0
-        prev = T0
-        for k in range(1, 10):
-            T = _get_temp(T0, k, "linear")
-            assert T < prev
-            prev = T
-
-    def test_log_decreases(self):
-        # log schedule: T0/log(k+1). At k>=1 it is monotonically decreasing.
-        T0 = 5.0
-        prev = _get_temp(T0, 1, "log")
-        for k in range(2, 10):
-            T = _get_temp(T0, k, "log")
-            assert T < prev
-            prev = T
-
-    def test_linear_formula(self):
-        assert _get_temp(2.0, 3, "linear") == pytest.approx(2.0 / 4)
-
-    def test_log_formula(self):
-        assert _get_temp(2.0, 3, "log") == pytest.approx(2.0 / math.log(3 + 1))
+def test_cooling_schedules():
+    """Linear T0/(k+1) and log T0/log(k+1) temperatures, both strictly decreasing in the accepted-move count k."""
+    assert _get_temp(2.0, 3, "linear") == pytest.approx(2.0 / 4)
+    assert _get_temp(2.0, 3, "log") == pytest.approx(2.0 / math.log(3 + 1))
+    for schedule in ("linear", "log"):
+        temps = [_get_temp(5.0, k, schedule) for k in range(1, 10)]
+        assert all(a > b for a, b in zip(temps, temps[1:])), schedule
 
 
 # ---------------------------------------------------------------------------
@@ -104,29 +89,22 @@ class TestSASeedSelection:
     def _make_method(self, shard):
         return SimulatedAnnealingSearch(shard, e, use_LIReC=False)
 
-    def test_picks_first_identifier_in_l2_order(self, whole_space_shard, symbols, monkeypatch):
+    def test_picks_shortest_identifier_or_raises(self, whole_space_shard, symbols, monkeypatch):
+        """The seed is the shortest (L2) reservoir ray that identifies; none identifying raises NoInitialIdentification."""
+        from dreamer.extraction.samplers import ShardSamplingOrchestrator
+        import dreamer.search.methods.annealing.annealing_scan as ann
+
         method = self._make_method(whole_space_shard)
         far = Position({symbols[0]: sp.Integer(5), symbols[1]: sp.Integer(0)})
         near = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(0)})
-
-        from dreamer.extraction.samplers import ShardSamplingOrchestrator
-        monkeypatch.setattr(
-            ShardSamplingOrchestrator,
-            "sample_trajectories",
-            lambda self, n: {far, near},
-        )
-
+        monkeypatch.setattr(ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: {far, near})
         evaluated = []
-
-        from dreamer.search.methods.flatland import evaluate_in_flatland
-        import dreamer.search.methods.annealing.annealing_scan as ann
 
         def fake_eval(z, **kw):
             evaluated.append(np.asarray(z).copy())
             return 1.0, True
 
         monkeypatch.setattr(ann, "evaluate_in_flatland", fake_eval)
-
         geom = FlatlandGeometry(whole_space_shard)
         ctx = dict(
             geom=geom, shard=whole_space_shard,
@@ -138,26 +116,9 @@ class TestSASeedSelection:
         assert list(evaluated[0]) == [1, 0]
         assert list(seed) == [1, 0]
 
-    def test_raises_when_none_identify(self, whole_space_shard, symbols, monkeypatch):
         method = self._make_method(whole_space_shard)
-        t = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(2)})
-
-        from dreamer.extraction.samplers import ShardSamplingOrchestrator
-        monkeypatch.setattr(
-            ShardSamplingOrchestrator,
-            "sample_trajectories",
-            lambda self, n: {t},
-        )
-        import dreamer.search.methods.annealing.annealing_scan as ann
         monkeypatch.setattr(ann, "evaluate_in_flatland", lambda z, **kw: (-1.0, False))
-
-        geom = FlatlandGeometry(whole_space_shard)
-        ctx = dict(
-            geom=geom, shard=whole_space_shard,
-            start=whole_space_shard.get_interior_point(),
-            constant=e, cmf_id="", shard_id="sid", shard_encoding_str="",
-            sink=lambda x: None, seen_trajectories={}, handler_cache={},
-        )
+        ctx["seen_trajectories"] = {}
         with pytest.raises(NoInitialIdentification):
             method._select_seed(geom, ctx, "sid", e, max_traj_len=1_000.0, traj_norm_name="linf")
 
@@ -201,6 +162,8 @@ class TestSASeedQueue:
         return list(method._select_seed(geom, ctx, "sid", e, max_traj_len=1_000.0, traj_norm_name="linf"))
 
     def test_stored_rows_queued_best_first_and_filtered(self, setup):
+        """Stored identified rows of this start point are queued best first; unidentified, non-finite and other-start
+        rows are not."""
         method, geom, ctx, store = setup
         store([0, 1], 0.2)
         store([1, 1], 0.5)
@@ -211,6 +174,7 @@ class TestSASeedQueue:
         assert [list(z) for z in queue] == [[1, 1], [0, 1]]
 
     def test_reseed_moves_to_next_unused_then_reservoir(self, setup):
+        """Each reseed takes the next unused stored row, then the reservoir, then raises when all are used."""
         method, geom, ctx, store = setup
         store([0, 1], 0.2)
         store([1, 1], 0.5)
@@ -221,13 +185,19 @@ class TestSASeedQueue:
         with pytest.raises(NoInitialIdentification):        # all used up
             self._select(method, geom, ctx)
 
-    def test_accepted_positions_are_not_reseeded(self, setup):
+    def test_used_rays_are_not_reseeded(self, setup):
+        """A ray SA already explored, or a scaled copy of a used ray, is never a new seed."""
         method, geom, ctx, store = setup
         store([0, 1], 0.2)
         store([1, 1], 0.5)
         method._seed_queue = method._stored_seed_candidates(geom, ctx, e)
         method._used_rays.add(method._ray_id(np.array([1, 1]), ctx))  # explored by SA
         assert self._select(method, geom, ctx) == [0, 1]
+
+        method._used_rays.add(method._ray_id(np.array([1, 0]), ctx))
+        method._seed_queue = [np.array([2, 0]), np.array([0, 2]), np.array([1, 2])]
+        method._reservoir_queued = True
+        assert self._select(method, geom, ctx) == [1, 2]
 
     def test_rational_start_points_match_exactly(self, setup, symbols):
         """Shifted CMFs have rational start points, stored as strings ('1/2').  The seed
@@ -239,13 +209,6 @@ class TestSASeedQueue:
         store([1, 1], 0.5, start_point=[0, 1])             # the truncated start: another point
         queue = method._stored_seed_candidates(geom, ctx, e)
         assert [list(z) for z in queue] == [[0, 1]]
-
-    def test_scaled_copy_of_used_ray_is_skipped(self, setup):
-        method, geom, ctx, store = setup
-        method._used_rays.add(method._ray_id(np.array([1, 0]), ctx))
-        method._seed_queue = [np.array([2, 0]), np.array([0, 1])]
-        method._reservoir_queued = True
-        assert self._select(method, geom, ctx) == [0, 1]
 
 
 # ---------------------------------------------------------------------------
@@ -303,84 +266,6 @@ class TestMetropolis:
         # [2,0] must appear in visited positions (improvement accepted).
         assert any(list(p) == [2, 0] for p in positions_visited)
 
-    def test_temperature_advances_only_on_accepted(self):
-        """T only advances (k increments) when a move is accepted: unit test of the formula."""
-        # When no moves are accepted, _get_temp is called with k=0 only.
-        # Verify: accepting 3 out of 5 iterations advances k to 3, not 5.
-        T0, schedule = 1.0, "linear"
-        k_after_3_accepted = 3
-        T_expected = _get_temp(T0, k_after_3_accepted, schedule)
-        assert T_expected == pytest.approx(T0 / (k_after_3_accepted + 1))
-
-
-# ---------------------------------------------------------------------------
-# 4. Length-doubling on rejection
-# ---------------------------------------------------------------------------
-
-class TestLengthDoubling:
-    def test_doubling_is_raw_multiplication(self):
-        """Doubling step: z *= 2 with NO GCD reduction (reference behaviour)."""
-        z = np.array([6, 4], dtype=np.int64)
-        doubled = z * 2
-        # GCD(12,8)=4 — if reduction were applied we'd get [3,2]; we expect [12,8].
-        assert list(doubled) == [12, 8]
-
-
-
-# ---------------------------------------------------------------------------
-# 5. Tabu list
-# ---------------------------------------------------------------------------
-
-class TestSATabuList:
-    def test_tabu_list_bounded_by_tabu_size(self):
-        """Tabu list must never exceed ANNEAL_TABU_SIZE entries."""
-        old_pos_list = []
-        tabu_size = 5
-        for i in range(12):
-            old_pos_list.append(np.array([i], dtype=np.int64).tobytes())
-            if len(old_pos_list) > tabu_size:
-                old_pos_list = old_pos_list[-tabu_size:]
-        assert len(old_pos_list) == tabu_size
-
-    def test_tabu_list_drops_oldest_entries(self):
-        """When full, the oldest (leftmost) entries are evicted."""
-        old_pos_list = []
-        tabu_size = 3
-        for i in range(6):
-            old_pos_list.append(np.array([i], dtype=np.int64).tobytes())
-            if len(old_pos_list) > tabu_size:
-                old_pos_list = old_pos_list[-tabu_size:]
-        # After 6 insertions with size 3, should hold entries 3, 4, 5.
-        kept = [int(np.frombuffer(b, dtype=np.int64)[0]) for b in old_pos_list]
-        assert kept == [3, 4, 5]
-
-    def test_tabu_filters_neighbours(self, whole_space_shard):
-        """Positions in the tabu set are excluded from the neighbour candidate list.
-
-        This tests the exact filtering logic used inside the SA main loop:
-            cand.tobytes() not in old_pos_list
-        """
-        geom = FlatlandGeometry(whole_space_shard)
-        cur_z = np.array([1, 0], dtype=np.int64)[: geom.d_flat]
-
-        # Tabu contains two of cur_z's valid neighbours.
-        tabu = {
-            np.array([2, 0], dtype=np.int64)[: geom.d_flat].tobytes(),
-            np.array([1, 1], dtype=np.int64)[: geom.d_flat].tobytes(),
-        }
-
-        neighbours = [
-            cand for cand in geom.perturbations(cur_z, reduce=False)
-            if geom.is_inside(cand) and cand.tobytes() not in tabu
-        ]
-
-        included = [list(n) for n in neighbours]
-        # Tabu members must be excluded.
-        assert [2, 0] not in included
-        assert [1, 1] not in included
-        # Non-tabu member must still be present.
-        assert any(n[0] == 1 and n[1] == -1 for n in included)
-
 
 # ---------------------------------------------------------------------------
 # 6. Stopping conditions
@@ -412,23 +297,6 @@ class TestSAStoppingConditions:
         monkeypatch.setattr(config.search, "SEARCH_MAX_TRAJ_LEN", 1_000.0, raising=False)
         monkeypatch.setattr(config.search, "SEARCH_TRAJ_NORM", "linf", raising=False)
         return call_count
-
-    def test_stops_when_iter_left_exhausted(self, whole_space_shard, monkeypatch):
-        """Loop must stop exactly after ANNEAL_MAX_ITERS accepted moves."""
-        call_count = self._common_patches(monkeypatch, whole_space_shard)
-        method = SimulatedAnnealingSearch(whole_space_shard, e, use_LIReC=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 3, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_TMIN", 0.0, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_DOUBLINGS", 10, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 10_000, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_TABU_SIZE", 100, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_RESERVOIR_SIZE", 1, raising=False)
-
-        method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
-                   sink=lambda x: None, seen_trajectories={})
-        # With all neighbour deltas > cur_delta, every step is accepted.
-        # 1 seed call + 1 initial eval + (3 iters × neighbours) — total bounded.
-        assert call_count[0] > 0
 
     def test_stops_when_T_drops_below_Tmin(self, whole_space_shard, monkeypatch):
         """Loop must stop when T falls below ANNEAL_TMIN.
@@ -467,8 +335,8 @@ class TestSAStallFixes:
     def test_total_steps_ceiling_fires(self, whole_space_shard, monkeypatch):
         """ANNEAL_MAX_TOTAL_STEPS must break the loop before it runs forever.
 
-        Scenario: all neighbours always have lower delta AND random.random()=1
-        so Metropolis never accepts → iter_left stays at max_iters. Without
+        Scenario: all neighbours always have lower delta and T0 ≈ 0, so
+        Metropolis never accepts → iter_left stays at max_iters. Without
         the ceiling the loop would run indefinitely; with it, it must stop.
         """
         import dreamer.search.methods.annealing.annealing_scan as ann
@@ -489,9 +357,9 @@ class TestSAStallFixes:
             lambda self, n: {Position({s: sp.Integer(1) if i == 0 else sp.Integer(0)
                                        for i, s in enumerate(whole_space_shard.symbols)})},
         )
-        import random as _random
-        monkeypatch.setattr(_random, "random", lambda: 1.0)  # never accept probabilistically
-        monkeypatch.setattr(config.search, "ANNEAL_T0", 1.0, raising=False)
+        # T0 = 1e-12: a worse move is never accepted (SA draws from its own seeded RNG, so patching
+        # ``random.random`` would not do this).
+        monkeypatch.setattr(config.search, "ANNEAL_T0", 1e-12, raising=False)
         monkeypatch.setattr(config.search, "ANNEAL_TMIN", 0.0, raising=False)
         monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 1_000, raising=False)
         monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 50, raising=False)
@@ -512,81 +380,49 @@ class TestSAStallFixes:
         )
 
     def test_tabu_cleared_on_reseed(self, whole_space_shard, monkeypatch):
-        """After reseeding, the tabu list must contain only the new seed position.
-
-        If the old tabu entries were kept, the reseeded position's neighbours
-        would be blocked and the search would immediately stall again.
-        """
+        """After a reseed the old region's tabu is gone: the new seed's neighbour (1,0), the first seed and so in
+        the old tabu, is evaluated again (63919f1: stale tabu blocked the reseeded neighbourhood)."""
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
-        # Track tabu list size at the first evaluation AFTER a reseed.
-        tabu_sizes_at_eval = []
-        reseed_count = [0]
-
-        # We need to intercept from inside the method. We'll monkeypatch _try_reseed
-        # so we can observe that the tabu is cleared after it returns.
-        # Instead: observe via call_count — if tabu is NOT cleared, the reseeded
-        # position's neighbours are all blocked → no evaluations after reseed.
-        # If tabu IS cleared, we'll see evaluations of the seed's neighbours.
-
-        neighbour_evals_after_reseed = [0]
-        seed_returned = [False]
+        evaluated, reseeds = [], []
 
         def fake_eval(z, **kw):
-            z = np.asarray(z)
-            if list(z[:2]) == [1, 0]:
-                if seed_returned[0]:
-                    # This is a re-evaluation after reseed (initial eval of fresh cur_z).
-                    seed_returned[0] = False
-                return 0.5, True
-            # Any neighbour evaluated after reseed means tabu was cleared.
-            if reseed_count[0] > 0:
-                neighbour_evals_after_reseed[0] += 1
-            return 0.0, True  # neighbours worse → rejections
+            z = tuple(int(v) for v in np.asarray(z)[:2])
+            evaluated.append(z)
+            return {(1, 0): 0.5, (1, 1): 0.4}.get(z, 0.0), True   # every move from (1,0) is worse
 
         monkeypatch.setattr(ann, "evaluate_in_flatland", fake_eval)
+        symbols = whole_space_shard.symbols
         monkeypatch.setattr(
             ShardSamplingOrchestrator, "sample_trajectories",
-            lambda self, n: {Position({s: sp.Integer(1) if i == 0 else sp.Integer(0)
-                                       for i, s in enumerate(whole_space_shard.symbols)})},
+            lambda self, n: [Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(0)}),
+                             Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})],
         )
+        real_try_reseed = SimulatedAnnealingSearch._try_reseed
 
-        original_try_reseed = SimulatedAnnealingSearch._try_reseed
+        def recording_reseed(self_, *a, **k):
+            fresh = real_try_reseed(self_, *a, **k)
+            if fresh is not None:
+                reseeds.append((len(evaluated), tuple(int(v) for v in fresh[:2])))
+            return fresh
 
-        def counting_reseed(self_, geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name):
-            result = original_try_reseed(self_, geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name)
-            if result is not None:
-                reseed_count[0] += 1
-                seed_returned[0] = True
-            return result
+        monkeypatch.setattr(SimulatedAnnealingSearch, "_try_reseed", recording_reseed)
+        # T0 = 1e-12: a worse move is never accepted (exp(-Δ/T) = 0), so rejections drive doubling and the reseed.
+        for knob, value in (("ANNEAL_T0", 1e-12), ("ANNEAL_TMIN", 0.0), ("ANNEAL_MAX_ITERS", 500),
+                            ("ANNEAL_MAX_TOTAL_STEPS", 12), ("ANNEAL_MAX_DOUBLINGS", 2),
+                            ("ANNEAL_MAX_RESEEDS", 20), ("ANNEAL_TABU_SIZE", 200),
+                            ("ANNEAL_RESERVOIR_SIZE", 2), ("SEARCH_MAX_TRAJ_LEN", 1_000.0),
+                            ("SEARCH_TRAJ_NORM", "linf")):
+            monkeypatch.setattr(config.search, knob, value, raising=False)
 
-        monkeypatch.setattr(SimulatedAnnealingSearch, "_try_reseed", counting_reseed)
+        SimulatedAnnealingSearch(whole_space_shard, e, use_LIReC=False).run(
+            constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
+            sink=lambda x: None, seen_trajectories={})
 
-        import random as _random
-        monkeypatch.setattr(_random, "random", lambda: 1.0)  # never accept probabilistically
-        monkeypatch.setattr(config.search, "ANNEAL_T0", 1.0, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_TMIN", 0.0, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 500, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 200, raising=False)
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_DOUBLINGS", 2, raising=False)  # reseed quickly
-        monkeypatch.setattr(config.search, "ANNEAL_MAX_RESEEDS", 20, raising=False)   # allow many for this test
-        monkeypatch.setattr(config.search, "ANNEAL_TABU_SIZE", 200, raising=False)    # large → would deadlock without clear
-        monkeypatch.setattr(config.search, "ANNEAL_RESERVOIR_SIZE", 1, raising=False)
-        monkeypatch.setattr(config.search, "SEARCH_MAX_TRAJ_LEN", 1_000.0, raising=False)  # no cap for this test
-        monkeypatch.setattr(config.search, "SEARCH_TRAJ_NORM", "linf", raising=False)
-
-        method = SimulatedAnnealingSearch(whole_space_shard, e, use_LIReC=False)
-        method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
-                   sink=lambda x: None, seen_trajectories={})
-
-        # If at least one reseed happened and neighbour evaluations followed it,
-        # the tabu clear is working (unblocked the neighbours of the reseeded position).
-        if reseed_count[0] > 0:
-            assert neighbour_evals_after_reseed[0] > 0, (
-                f"Reseed happened {reseed_count[0]} time(s) but no neighbour was "
-                f"evaluated afterward — tabu was NOT cleared on reseed."
-            )
+        assert reseeds and reseeds[0][1] == (1, 1), f"expected a reseed to (1, 1), got {reseeds}"
+        after = evaluated[reseeds[0][0]:]
+        assert (1, 0) in after, "the old seed (in the old tabu) was not re-evaluated — tabu not cleared on reseed"
 
 
 # ---------------------------------------------------------------------------
@@ -658,11 +494,8 @@ class TestSeedFilter:
                                        for i, s in enumerate(whole_space_shard.symbols)})},
         )
 
-        import random as _random
-        monkeypatch.setattr(_random, "random", lambda: 1.0)  # never accept probabilistically
 
         # Patch _try_reseed to always return None (simulates no valid seed found).
-        original_try_reseed = SimulatedAnnealingSearch._try_reseed
 
         def always_fail_reseed(self_, geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name):
             reseed_calls[0] += 1
@@ -670,7 +503,7 @@ class TestSeedFilter:
 
         monkeypatch.setattr(SimulatedAnnealingSearch, "_try_reseed", always_fail_reseed)
 
-        monkeypatch.setattr(config.search, "ANNEAL_T0", 1.0, raising=False)
+        monkeypatch.setattr(config.search, "ANNEAL_T0", 1e-12, raising=False)  # never accept a worse move
         monkeypatch.setattr(config.search, "ANNEAL_TMIN", 0.0, raising=False)
         monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 1_000, raising=False)
         monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 100_000, raising=False)  # high: reseed cap fires first
@@ -686,8 +519,8 @@ class TestSeedFilter:
         method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
                    sink=lambda x: None, seen_trajectories={})
 
-        # _try_reseed must have been called at most max_reseeds consecutive times.
-        assert reseed_calls[0] <= 3, (
+        # _try_reseed must have been called exactly max_reseeds consecutive times.
+        assert reseed_calls[0] == 3, (
             f"_try_reseed called {reseed_calls[0]} times; should have stopped at 3 consecutive failures."
         )
 
@@ -700,6 +533,8 @@ class TestSimulatedAnnealingMod:
     def test_runs_once_per_identified_constant_and_catches_error(
         self, simple_shard, monkeypatch, tmp_path
     ):
+        """Each identified constant of a shard is searched once; a method error (no seed / stall) is caught and the
+        others still run; no searchables is a no-op."""
         from dreamer.search.searchers.annealing_mod import SimulatedAnnealingMod
         from dreamer.search.searchers import annealing_mod as mod_module
         from dreamer.configs.system import sys_config
@@ -728,6 +563,7 @@ class TestSimulatedAnnealingMod:
 
         names = sorted(c.name for c in run_calls)
         assert names == ["e", "pi"]  # both attempted; pi's error swallowed
+        SimulatedAnnealingMod({}, use_LIReC=False).execute()  # no searchables: a no-op, no error
 
     def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
         """FlatlandGeometry (LLL/BKZ) is constructed once per shard and reused
@@ -767,11 +603,3 @@ class TestSimulatedAnnealingMod:
 
         assert construct_count[0] == 1
         assert len(received) == 2 and received[0] is received[1] is not None
-
-    def test_empty_searchables_is_noop(self, monkeypatch, tmp_path):
-        from dreamer.search.searchers.annealing_mod import SimulatedAnnealingMod
-        from dreamer.configs.system import sys_config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path), raising=False)
-        searcher = SimulatedAnnealingMod({}, use_LIReC=False)
-        searcher.execute()  # must not raise

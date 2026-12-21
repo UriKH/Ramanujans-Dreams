@@ -18,6 +18,7 @@ from dreamer.utils.storage.frequency_list import FrequencyList
 
 class TestLRUDict:
     def test_bounded_and_evicts_least_recent(self):
+        """LRUDict never exceeds maxsize, evicts the least recently used, lookups refresh; <=0 is unbounded."""
         d = LRUDict(3)
         for k in "abc":
             d[k] = k.upper()
@@ -25,14 +26,13 @@ class TestLRUDict:
         d["d"] = "D"                    # evicts "b" (least recently used)
         assert list(d) == ["c", "a", "d"] and len(d) == 3
         assert "b" not in d and d.get("b") is None and d.get("a") == "A"
-
-    def test_unbounded_when_nonpositive(self):
         d = LRUDict(0)
         for i in range(1000):
             d[i] = i
         assert len(d) == 1000
 
     def test_make_handler_cache_uses_config(self, monkeypatch):
+        """The handler cache follows search.HANDLER_CACHE_SIZE."""
         monkeypatch.setattr(config.search, "HANDLER_CACHE_SIZE", 5)
         cache = make_handler_cache()
         for i in range(20):
@@ -60,6 +60,7 @@ class _CountingList(list):
 
 class TestSharedLogSync:
     def test_fetches_only_the_new_tail(self):
+        """A sync fetches only the new tail of the shared log, never the whole list."""
         log = _CountingList()
         fl = FrequencyList(max_size=100, shared_log=log)
         for v in range(5):
@@ -75,6 +76,7 @@ class TestSharedLogSync:
 
     @pytest.mark.timeout(120)
     def test_real_manager_list(self):
+        """Values published by one FrequencyList are found by another through a real Manager list."""
         with mp.Manager() as manager:
             shared = manager.list()
             a = FrequencyList(max_size=100, shared_log=shared)

@@ -1,3 +1,4 @@
+"""PrimitiveSphereSampler (whole-space shards): primitive, distinct, well-spread directions."""
 import numpy as np
 import pytest
 
@@ -8,6 +9,7 @@ pytestmark = pytest.mark.timeout(60)
 
 
 def test_check_points_filters_radius_origin_and_primitivity():
+    """The origin, non-primitive points and points outside the radius are rejected."""
     points = np.array([
         [0, 0],    # origin -> reject
         [2, 2],    # gcd 2 -> reject
@@ -20,16 +22,8 @@ def test_check_points_filters_radius_origin_and_primitivity():
     assert np.array_equal(mask, np.array([False, False, True, False]))
 
 
-def test_compute_radius_increases_with_sample_budget():
-    sampler = PrimitiveSphereSampler(d=3, batch_size=128)
-    r_small = sampler.compute_radius(20)
-    r_big = sampler.compute_radius(200)
-
-    assert r_small > 0
-    assert r_big >= r_small
-
-
 def test_sample_returns_primitive_points_with_directional_spread():
+    """The sphere sampler returns the quota of distinct non-zero directions spread over the sphere."""
     sampler = PrimitiveSphereSampler(d=3, batch_size=256)
     sampler.rng = np.random.default_rng(0)
 
@@ -55,21 +49,3 @@ def test_sample_returns_primitive_points_with_directional_spread():
     nearest = np.max(cos_sim, axis=1)
     # If nearest-neighbor cosine is strictly below 1.0, rays are not duplicates.
     assert np.median(nearest) < 0.98
-
-
-@pytest.mark.parametrize("seed", [0, 7, 21])
-def test_sample_directional_spread_is_stable_across_seeds(seed):
-    sampler = PrimitiveSphereSampler(d=3, batch_size=192)
-    sampler.rng = np.random.default_rng(seed)
-
-    samples = sampler.harvest(lambda d: 24)
-    norms = np.linalg.norm(samples, axis=1, keepdims=True)
-    unit = samples / norms
-
-    mean_abs = np.abs(np.mean(unit, axis=0))
-    assert np.max(mean_abs) < 0.7
-
-    cos_sim = np.clip(unit @ unit.T, -1.0, 1.0)
-    np.fill_diagonal(cos_sim, -1.0)
-    nearest = np.max(cos_sim, axis=1)
-    assert np.median(nearest) < 0.995

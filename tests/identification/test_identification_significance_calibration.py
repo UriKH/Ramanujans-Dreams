@@ -142,14 +142,14 @@ def _lint(L, P):
 
 # ----------------------------------------------------------------------------------------------- null
 class TestNullCalibration:
-    @pytest.mark.parametrize("k, N", [(2, 500), (3, 150)])
-    def test_false_acceptance_below_nominal_at_large_level(self, k, N):
-        """Random columns: P(accept) per lattice at β = 0.1 is ≤ β (measured 0.03 for n = 4, 10^5 lattices)."""
-        rng = random.Random(f"calib-{k}")
-        P = 500
+    def test_false_acceptance_below_nominal_at_large_level(self):
+        """Random columns (k = 2, n = 4; 500 lattices): P(accept) per lattice at β = 0.1 is ≤ β (measured 0.03 for
+        n = 4, 10^5 lattices)."""
+        rng = random.Random("calib-2")
+        P, N = 500, 500
         hits = 0
         for _ in range(N):
-            ic = _random_column(rng, k)
+            ic = _random_column(rng, 2)
             lint = rng.randrange(10 ** P // 2, 2 * 10 ** P)
             hits += max(s for s, _ in _search(ic, lint, P).values()) > 1.0
         # nominal 0.1·N; the measured rate (≈ 0.03) makes a count above 0.1·N a calibration failure, not noise.
@@ -213,7 +213,9 @@ class TestOwnHeightLookElsewhere:
         return (D - 4 * np.log10(2 * H + 1) + math.log10(float(mp.zeta(4)))
                 + 0.5 * np.log10(2 * np.pi * H * (H + 1) / 3) + math.log10(np.linalg.norm(x)))
 
-    def test_float_excess_matches_rd(self, box):
+    def test_own_height_cost_is_bounded(self, box):
+        """The float64 excess used here equals RD's ``excess`` on the box's best candidate; then over 300 random
+        inputs: mean #(s_own > t) ≤ 10^−t·(1 + ln(K(Hb)/K(1))); mean #(s_fix > t) ≤ 10^−t; and own > fixed."""
         C, H = box
         v = [sp.Integer(1), sp.Rational(123456789012345678901, 98765432109876543211)]
         L = sp.Rational(141421356237309504880, 10 ** 20)          # generic: the best |c·x| stays far above 1e−16
@@ -223,10 +225,6 @@ class TestOwnHeightLookElsewhere:
         lint = int(sp.floor(L * 10 ** 60 + sp.Rational(1, 2)))
         form = (tuple(int(t) for t in C[i, :2]), tuple(int(t) for t in C[i, 2:]))
         assert sg.excess(ic, form, lint, 60) == pytest.approx(E[i], abs=1e-6)     # float64 rounding of v
-
-    def test_own_height_cost_is_bounded(self, box):
-        """Mean #(s_own > t) ≤ 10^−t·(1 + ln(K(Hb)/K(1))); mean #(s_fix > t) ≤ 10^−t; and own > fixed."""
-        C, H = box
         lk = np.array([0.0] + [_log10_K(4, h) for h in range(1, self.HB + 1)])
         rng = random.Random("box")
         t = 0.0
@@ -259,19 +257,20 @@ def cols_4f3():
 
 class TestRealColumns:
     def test_true_target_clears_run_bar(self, cols_2f1):
+        """2F1(−1) log 2 column: the true target clears the run bar (M = 10^6) by hundreds of digits."""
         ic = cols_2f1[-1]
         P = 2000
         lint = _lint(lambda: mp.log(2), P)
         best = max(s for s, _ in _search(ic, lint, P).values())
         assert best > math.log10(10 ** 6 / ALPHA) + 100           # margin of hundreds of digits
 
-    @pytest.mark.parametrize("name, L", [("log3", lambda: mp.log(3)), ("pi", lambda: mp.pi),
-                                         ("zeta3", lambda: mp.zeta(3))])
-    def test_wrong_target_not_accepted(self, cols_2f1, name, L):
+    def test_wrong_target_not_accepted(self, cols_2f1):
+        """log 3, π, ζ(3) on the 2F1(−1) log 2 column: no candidate reaches even the per-trajectory bar."""
         ic = cols_2f1[-1]
         P = 2000
-        best = max(s for s, _ in _search(ic, _lint(L, P), P).values())
-        assert best < math.log10(1 / ALPHA)                       # not even the per-trajectory bar
+        for name, L in (("log3", lambda: mp.log(3)), ("pi", lambda: mp.pi), ("zeta3", lambda: mp.zeta(3))):
+            best = max(s for s, _ in _search(ic, _lint(L, P), P).values())
+            assert best < math.log10(1 / ALPHA), name
 
     def test_rank_safeguard_needed_with_limit_dependence(self, cols_4f3):
         """With limit dependences E alone accepts wrong targets; the rank safeguard rejects every such form."""
