@@ -254,7 +254,9 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
 
 
 def start_rank(traj_matrix, walk_type: int) -> int:
-    """Rank of what a walk can read from its start: the exact prefix's rank, or the full size without bad steps.
+    """Rank of what a walk can read from its start: the exact prefix's rank through its bad steps, or, without bad
+    steps, the rank of the exact first factor (:func:`start_factor_rank`; a finite rank-1 ``M(0)`` freezes a type-2
+    walk although nothing breaks).
 
     :return: ``≥ 2`` informative, ``≤ 1`` frozen (``0`` when ``det M ≡ 0`` for type 1).
     """
@@ -265,7 +267,7 @@ def start_rank(traj_matrix, walk_type: int) -> int:
             return 0
         raise
     if got is None:
-        return sp.Matrix(traj_matrix).rows
+        return start_factor_rank(traj_matrix, walk_type)
     return got[1].rank()
 
 
