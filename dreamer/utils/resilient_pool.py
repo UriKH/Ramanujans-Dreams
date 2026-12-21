@@ -276,9 +276,18 @@ class ResilientPool:
             initializer=_guarded_init,
             initargs=(self._initializer, tuple(self._initargs or ()), worker_run_dir()),
         )
-        if self._max_tasks and kwargs["mp_context"].get_start_method() != "fork":
+        can_grow = kwargs["mp_context"].get_start_method() != "fork"
+        if self._max_tasks and can_grow:
             kwargs["max_tasks_per_child"] = self._max_tasks
-        return ProcessPoolExecutor(**kwargs)
+        if not can_grow:
+            return ProcessPoolExecutor(**kwargs)
+        # ProcessPoolExecutor sizes its call queue once, at construction (max_workers + 1). The limit is later raised
+        # in place (_check_memory), so a queue sized for the start-up count would feed one task fewer than the grown
+        # pool has workers. Size it for the ceiling, then lower the limit; processes still start lazily.
+        kwargs["max_workers"] = max(workers, self._requested)
+        ex = ProcessPoolExecutor(**kwargs)
+        ex._max_workers = workers
+        return ex
 
     def _submit(self, task: _Task) -> None:
         task.future = self._executor.submit(_measured_call, task.fn, task.args)
