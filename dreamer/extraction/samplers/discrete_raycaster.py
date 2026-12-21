@@ -91,6 +91,30 @@ def _gcd_abs(vec):
 
 
 @njit(cache=True)
+def _already_banked(harvest, count, v_int):
+    """Whether ``v_int`` is one of the first ``count`` rows of ``harvest``.
+
+    A linear scan (the harvest is at most a few thousand rows): every banked direction must be distinct, or a
+    re-visited direction takes a quota slot and the sampler returns fewer directions than asked.
+
+    :param harvest: ``(quota, d)`` int64 bank.
+    :param count: Rows filled so far.
+    :param v_int: Candidate direction.
+    :return: ``True`` when already banked.
+    """
+    d = v_int.shape[0]
+    for r in range(count):
+        same = True
+        for i in range(d):
+            if harvest[r, i] != v_int[i]:
+                same = False
+                break
+        if same:
+            return True
+    return False
+
+
+@njit(cache=True)
 def _scale_jump(current_max_stride):
     """Sample a symmetric scale-jump stride in ``[2, current_max_stride]``.
 
@@ -307,17 +331,7 @@ def _mcmc_walk(
                     v_int[i] = np.int64(np.round(v_prop[i]))
                 g = _gcd_abs(v_int)
                 if g == 1:
-                    # cheap dedup against the most recent harvest (repulsion covers the rest)
-                    is_new = True
-                    if harvest_count > 0:
-                        same = True
-                        for i in range(d_orig):
-                            if harvest[harvest_count - 1, i] != v_int[i]:
-                                same = False
-                                break
-                        if same:
-                            is_new = False
-                    if is_new:
+                    if not _already_banked(harvest, harvest_count, v_int):
                         for i in range(d_orig):
                             harvest[harvest_count, i] = v_int[i]
                             harvest_unit[harvest_count, i] = v_prop[i] / norm_prop
