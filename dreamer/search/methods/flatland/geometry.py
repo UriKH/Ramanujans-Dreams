@@ -13,6 +13,7 @@ Perturbation and length-doubling happen on ``z``; attribute computation
 happens on ``v``.
 """
 
+import math
 from typing import Iterator, List
 
 import numpy as np
@@ -74,13 +75,43 @@ class FlatlandGeometry:
     # Conversions
     # ------------------------------------------------------------------
 
+    def lift(self, z: np.ndarray) -> np.ndarray:
+        """
+        The exact real-space vector ``Z_reduced @ z``.
+
+        int64 while the product provably fits (``max|Z|·max|z|·d_flat < 2^62``); otherwise Python integers (object
+        dtype).  SA doubles a stuck direction up to ``ANNEAL_MAX_DOUBLINGS`` times, and on a shard with a large basis
+        the int64 product would wrap silently, giving a wrong ray and length.
+        :param z: Integer flatland vector.
+        :return: The real-space vector (int64 or object dtype).
+        """
+        z = np.asarray(z)
+        big = int(np.abs(self.Z_reduced).max(initial=0)) * int(np.abs(z).max(initial=0)) * max(self.d_flat, 1)
+        if big < 2 ** 62:
+            return self.Z_reduced.astype(np.int64) @ z.astype(np.int64)
+        zi = [int(x) for x in z]
+        return np.array([sum(int(a) * b for a, b in zip(row, zi)) for row in self.Z_reduced], dtype=object)
+
+    def lift_primitive(self, z: np.ndarray) -> np.ndarray:
+        """
+        The GCD-reduced (primitive) real ray of ``z``, exactly (see :meth:`lift`); int64 (the primitive ray of a
+        doubled direction is the undoubled one's).
+        :param z: Integer flatland vector.
+        :return: The primitive real-space vector.
+        """
+        v = self.lift(z)
+        if v.dtype != object:
+            return reduce_to_primitive(v)
+        g = math.gcd(*[int(x) for x in v])
+        return np.array([int(x) // g for x in v] if g > 1 else list(v), dtype=object).astype(np.int64)
+
     def to_real(self, z: np.ndarray) -> Position:
         """
         Map a flatland direction ``z`` to a real-space trajectory ``Position``.
         :param z: Integer flatland coordinate vector (length ``d_flat``).
         :return: Position over the shard's symbols (sympy Integers).
         """
-        v = self.Z_reduced @ np.asarray(z, dtype=np.int64)
+        v = self.lift(z)
         return Position({sym: sp.Integer(int(val)) for sym, val in zip(self.symbols, v)})
 
     def to_real_primitive(self, z: np.ndarray) -> Position:
@@ -96,8 +127,7 @@ class FlatlandGeometry:
         :param z: Integer flatland coordinate vector (length ``d_flat``).
         :return: Position over the shard's symbols for the primitive real ray.
         """
-        v = self.Z_reduced @ np.asarray(z, dtype=np.int64)
-        v = reduce_to_primitive(v)
+        v = self.lift_primitive(z)
         return Position({sym: sp.Integer(int(val)) for sym, val in zip(self.symbols, v)})
 
     def to_flatland(self, v: Position) -> np.ndarray:
@@ -136,8 +166,7 @@ class FlatlandGeometry:
             ``'l2'``  — Euclidean norm (used by ``depth_from_len``).
         :return: Non-negative float.
         """
-        v = self.Z_reduced @ np.asarray(z, dtype=np.int64)
-        v = reduce_to_primitive(v).astype(np.float64)
+        v = self.lift_primitive(z).astype(np.float64)
         if norm == "linf":
             return float(np.max(np.abs(v)))
         if norm == "l1":
@@ -160,10 +189,14 @@ class FlatlandGeometry:
         :return: Float array of length ``k`` with the shard-space lengths.
         """
         Z = np.asarray(Z, dtype=np.int64)
-        V = (self.Z_reduced.astype(np.int64) @ Z.T).T  # (k, d_orig)
-        g = np.gcd.reduce(np.abs(V), axis=1)
-        g[g == 0] = 1
-        V = (V // g[:, None]).astype(np.float64)
+        big = int(np.abs(self.Z_reduced).max(initial=0)) * int(np.abs(Z).max(initial=0)) * max(self.d_flat, 1)
+        if big >= 2 ** 62:                                  # exact, row by row (see :meth:`lift`)
+            V = np.array([self.lift_primitive(z) for z in Z], dtype=np.float64).reshape(len(Z), -1)
+        else:
+            V = (self.Z_reduced.astype(np.int64) @ Z.T).T  # (k, d_orig)
+            g = np.gcd.reduce(np.abs(V), axis=1)
+            g[g == 0] = 1
+            V = (V // g[:, None]).astype(np.float64)
         if norm == "linf":
             return np.max(np.abs(V), axis=1)
         if norm == "l1":
