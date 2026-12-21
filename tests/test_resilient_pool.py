@@ -298,10 +298,6 @@ class TestWorkerStartAfterGrow:
             pool.close()
             pool.join()
 
-    @pytest.mark.xfail(strict=False, reason=(
-        "known bug (R67 audit, 2026-12-20): an in-place grow raises the executor's _max_workers but its "
-        "call queue keeps the construction size (2 + 1), so with 6 processes only 5 tasks start until "
-        "one finishes"))
     def test_grown_pool_runs_requested_tasks_at_once(self, monkeypatch, tmp_path):
         """A batch as large as the grown pool runs fully in parallel (all ``requested`` tasks at once)."""
         requested = 6
