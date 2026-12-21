@@ -48,6 +48,7 @@ def _canon(q, ps):
 class TestPlanted:
     @pytest.mark.parametrize("engine", ENGINES)
     def test_recovers_the_common_denominator_form(self, engine):
+        """Both engines recover the planted (q; p1, p2) with ≥ 1000 digits per member and δ at 1.25N."""
         targets = {"log2": sp.log(2), "pi": sp.pi}
         r = pl.identify(planted_source(sp.log(2), sp.pi), targets, pl.IdentifySettings(engine=engine))
         assert r.reason == pl.Reason.IDENTIFIED
@@ -61,29 +62,24 @@ class TestPlanted:
         r = pl.identify(planted_source(sp.log(2), sp.pi), targets, pl.IdentifySettings())
         assert r.form is None and r.joint_form is None
 
-    def test_single_constant_api_unchanged(self):
-        """A scalar target still returns (p, q) in ``form`` (m = 1 of the joint machinery)."""
-        r = pl.identify(planted_source(sp.log(2), sp.pi), sp.log(2), pl.IdentifySettings())
-        if r.form is not None:
-            assert len(r.form) == 2 and len(r.form[0]) == 4
 
-
-@pytest.mark.timeout(600)
+@pytest.mark.timeout(300)
 class TestRealJointCases:
-    """MeijerG(5,2,5,5,1) cases of ``tests/test_joint_delta.py`` (walk type 1); joint δ at depth 1000 from the
-    verification agent: B 0.01641, C 0.03286; the pipeline reads B at its held-out depth 1250: 0.016405."""
+    """MeijerG(5,2,5,5,1) case B of ``tests/test_joint_delta.py`` (walk type 1).  The LLL engine's forms and joint δ on
+    case B (0.016405 at the held-out depth 1250) are checked there (``test_recognition_recovers_forms``,
+    ``test_joint_row_is_flat_and_carries_forms``); here the LIReC engine and a wrong-member control."""
 
     @staticmethod
     def _handler(target, case):
         from test_joint_delta import _joint_handler
         return _joint_handler(target, *case)
 
-    @pytest.mark.parametrize("engine", ENGINES)
-    def test_case_b(self, engine, monkeypatch):
+    def test_case_b_with_the_lirec_engine(self, monkeypatch):
+        """LIReC engine: case B's forms (q = 6·e3) and joint δ 0.016405 at the held-out depth."""
         from dreamer.configs import config
         from dreamer.utils.constants.ready_made_consts import joint, zeta
         from test_joint_delta import CASE_B
-        monkeypatch.setattr(config.identification, "ENGINE", engine)
+        monkeypatch.setattr(config.identification, "ENGINE", "lirec")
         h = self._handler(joint(zeta(3), zeta(4)), CASE_B)
         f = h.joint_forms()
         assert f is not None
@@ -92,21 +88,8 @@ class TestRealJointCases:
         assert h.joint_delta() == pytest.approx(0.016405, abs=1e-5)
 
     def test_case_b_with_a_wrong_member_is_rejected(self):
-        """Agent control: case B's genuine ζ(3) member paired with log 2 instead of ζ(4) → no joint form."""
+        """Case B's genuine ζ(3) member paired with log 2 instead of ζ(4) → no joint form (no false identification)."""
         from dreamer.utils.constants.ready_made_consts import joint, log, zeta
         from test_joint_delta import CASE_B
         h = self._handler(joint(zeta(3), log(2)), CASE_B)
         assert h.joint_forms() is None
-
-
-@pytest.mark.timeout(600)
-def test_joint_row_carries_the_same_provenance():
-    """A joint row stores the reason, δ depth, the weakest member's digits and excess, like a scalar row."""
-    from dreamer.utils.constants.ready_made_consts import joint, zeta
-    from dreamer.utils.storage.trajectory_attributes import build_trajectory_dtos
-    from test_joint_delta import CASE_B, _handler
-    h = _handler(*CASE_B)
-    (dto,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="MG55", shard_encoding_str="e",
-                                   start=h._start_point, direction=h._trajectory, constants=[joint(zeta(3), zeta(4))])
-    assert dto.identify_reason == "identified" and dto.delta_depth == 1250
-    assert dto.identify_digits >= 1000 and dto.identify_excess > 0

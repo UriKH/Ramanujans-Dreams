@@ -16,22 +16,14 @@ def _search():
     return s
 
 
-def test_rungs_skip_weights_already_run():
+def test_rungs_skip_weights_already_run_and_every_call_is_recorded():
+    """A rung on a weight already run is skipped (only with ``skip_run``); every LLL weight is recorded."""
     s = _search()
     s.lll(100)
     s.ladder([100, 200, 300], skip_run=True)
     assert s.lattices == 3                       # 100 (before), 200, 300 — not 100 twice
-
-
-def test_every_lll_call_is_recorded():
-    s = _search()
-    s.ladder([10, 20])
-    s.lll(30)
-    assert s.weights_run == {10, 20, 30}
-
-
-def test_ladder_without_skip_still_runs_every_weight():
+    assert s.weights_run == {100, 200, 300}
     s = _search()
     s.lll(100)
     s.ladder([100, 200])
-    assert s.lattices == 3
+    assert s.lattices == 3                       # without skip_run every weight runs

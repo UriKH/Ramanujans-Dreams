@@ -84,12 +84,14 @@ def test_frozen_chosen_side_stops_an_only_selected_run(logs):
 
 
 def test_walkable_chosen_side_gives_no_warning(logs):
+    """The walkable side of the same wall gives one shard and no warning (control)."""
     data, shards = _wall_shards((0, -1, 0, 0, 0), only_selected=True)  # the x1 < 0 side
     assert len(shards) == 1
     assert not [r for r in logs if r[0] in ("shard_side_frozen", "user_start_frozen")]
 
 
 def test_check_user_start_off_skips_every_check(monkeypatch, logs):
+    """CHECK_USER_START = False skips the start checks (no event)."""
     monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)
     _wall_shards((0, 1, 0, 0, 0), only_selected=True)                 # would stop if checked
     assert not [r for r in logs if r[0] == "shard_side_frozen"]

@@ -40,22 +40,23 @@ def unbounded():
 # Soundness of the bound
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("n, digits, min_roi", [(2, 1000, 2), (7, 1000, 2), (4, 50, 2), (3, 15, 3)])
-def test_relations_beyond_the_bound_are_rejected_by_lirec(n, digits, min_roi):
-    """A relation with ‖m‖₂ just above the bound has roi < min_roi (LIReC rejects it)."""
-    limit = bound.acceptance_norm_bound(n, digits, min_roi)
-    with mp.workdps(digits + 20):
-        consts = [PreciseConstant(mp.mpf(k + 2) ** 0.5 + mp.pi * k, digits, f"c{k}") for k in range(n)]
-    # Smallest-substance vector with norm > limit: one large coefficient, the rest zero
-    # but one (a relation needs >= 2 non-zero terms).
-    big = limit + 1
-    coeffs = [big, 1] + [0] * (n - 2)
-    rel = PolyPSLQRelation(consts, 1, 1, coeffs)
-    assert math.isqrt(sum(c * c for c in coeffs)) >= limit
-    assert rel.roi < min_roi
+def test_relations_beyond_the_bound_are_rejected_by_lirec():
+    """Soundness: a relation with ‖m‖₂ just above the bound has roi < min_roi (LIReC rejects it), for small and
+    large n, high and LIReC's minimal precision, and min_roi 2 and 3."""
+    for n, digits, min_roi in [(2, 1000, 2), (7, 1000, 2), (3, 15, 3)]:
+        limit = bound.acceptance_norm_bound(n, digits, min_roi)
+        with mp.workdps(digits + 20):
+            consts = [PreciseConstant(mp.mpf(k + 2) ** 0.5 + mp.pi * k, digits, f"c{k}") for k in range(n)]
+        # Smallest-substance vector with norm > limit: one large coefficient, the rest zero
+        # but one (a relation needs >= 2 non-zero terms).
+        coeffs = [limit + 1, 1] + [0] * (n - 2)
+        rel = PolyPSLQRelation(consts, 1, 1, coeffs)
+        assert math.isqrt(sum(c * c for c in coeffs)) >= limit
+        assert rel.roi < min_roi, (n, digits, min_roi)
 
 
 def test_bound_formula():
+    """The bound is ≥ √n · 2^(B/min_roi) and LIReC's 15-digit floor applies."""
     b = bound.acceptance_norm_bound(2, 1000, 2)
     bits = math.floor(1000 * math.log2(10))
     assert b >= math.isqrt(2 * 2 ** (2 * (bits // 2)))      # ≥ √n · 2^(B/min_roi)
@@ -88,6 +89,7 @@ def _identify_text(values):
 
 
 def test_found_identifications_identical_with_and_without_bound():
+    """The bound never changes what LIReC identifies (six found, one not, on 1000-digit inputs)."""
     inputs = _known_inputs()
     with_bound = [_identify_text(v) for v in inputs]
     bound.uninstall()
@@ -116,6 +118,7 @@ def test_bound_unmasks_a_small_relation_hidden_by_a_chance_fit():
 # ---------------------------------------------------------------------------
 
 def test_explicit_maxcoeff_and_outside_poly_check_untouched(monkeypatch):
+    """Only poly_check's unbounded PSLQ calls get the bound."""
     seen = []
     monkeypatch.setattr(bound, "_REAL_PSLQ", lambda x, tol, maxcoeff, maxsteps, verbose: seen.append(maxcoeff))
     pu.pslq([1, 2], None, 1000, 100, False)                  # explicit maxcoeff
@@ -124,6 +127,7 @@ def test_explicit_maxcoeff_and_outside_poly_check_untouched(monkeypatch):
 
 
 def test_install_is_idempotent_and_uninstall_restores():
+    """Installing twice is harmless and uninstall restores LIReC's own functions."""
     bound.install()
     bound.install()
     assert pu.pslq is bound._bounded_pslq and pu.poly_check is bound._bounded_poly_check

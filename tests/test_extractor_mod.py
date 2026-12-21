@@ -1,5 +1,3 @@
-from contextlib import contextmanager
-
 import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq

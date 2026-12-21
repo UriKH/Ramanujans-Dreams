@@ -12,7 +12,7 @@ What must hold (and why):
     face-aligned phases, with and without symmetry). Each batch / face subset is
     a pure function of ``(seed, phase, index)`` and merging is in index order.
   - Seeding: same seed ⇒ same result; different seeds ⇒ different ray streams;
-    ``None`` runs (nondeterministic) without error.
+    ``None`` (nondeterministic) still finds every 3D cell.
   - ``_resolve_workers`` maps ``None``/``0`` to the core budget.
   - Coverage sanity against exact ground truth (3D complete; 5D within the
     known exact count and ≥ 93 % of it, like the pre-change heuristic).
@@ -20,7 +20,6 @@ What must hold (and why):
 
 import numpy as np
 import pytest
-import sympy as sp
 
 from dreamer import log, zeta
 from dreamer.configs.system import sys_config
@@ -90,25 +89,28 @@ def _same_map(a, b):
 # ---------------------------------------------------------------------------
 
 class TestCollectEquivalence:
-    @pytest.mark.parametrize("use_symmetry", [False, True])
-    def test_matches_old_per_point_loop(self, arr5, use_symmetry):
+    def test_matches_old_per_point_loop(self, arr5):
+        """Vectorised collection = the old per-point loop: min-L1 witness (earliest on ties), sign-0 points dropped,
+        identical Good-Turing f1/n — with and without symmetry, across batches."""
         hps, sym = arr5
-        ex = RayShootingExtractor(symmetry=sym if use_symmetry else None)
-        A, c = ex.hyperplanes_to_matrix(hps)
-        rng = np.random.default_rng(0)
-        new_out, new_counts, new_stats = {}, {}, _GTStats()
-        old_out, old_counts, old_stats = {}, {}, _GTStats()
-        for _ in range(4):  # several batches: cross-batch merge semantics
-            # Small coordinates ⇒ many ties in L1 and many repeated cells; some
-            # points land on hyperplanes (sign 0) and must be dropped.
-            pts = rng.integers(-3, 4, size=(3000, A.shape[1]), dtype=np.int64)
-            ex._collect_unique_cells_into(pts, A, c, new_out, new_counts, new_stats)
-            _old_collect(ex, pts, A, c, old_out, old_counts, old_stats)
-        assert _same_map(new_out, old_out)
-        assert new_counts == old_counts
-        assert (new_stats.f1, new_stats.n) == (old_stats.f1, old_stats.n)
+        for symmetry in (None, sym):
+            ex = RayShootingExtractor(symmetry=symmetry)
+            A, c = ex.hyperplanes_to_matrix(hps)
+            rng = np.random.default_rng(0)
+            new_out, new_counts, new_stats = {}, {}, _GTStats()
+            old_out, old_counts, old_stats = {}, {}, _GTStats()
+            for _ in range(4):  # several batches: cross-batch merge semantics
+                # Small coordinates ⇒ many ties in L1 and many repeated cells; some
+                # points land on hyperplanes (sign 0) and must be dropped.
+                pts = rng.integers(-3, 4, size=(3000, A.shape[1]), dtype=np.int64)
+                ex._collect_unique_cells_into(pts, A, c, new_out, new_counts, new_stats)
+                _old_collect(ex, pts, A, c, old_out, old_counts, old_stats)
+            assert _same_map(new_out, old_out)
+            assert new_counts == old_counts
+            assert (new_stats.f1, new_stats.n) == (old_stats.f1, old_stats.n)
 
     def test_empty_and_all_on_hyperplane(self, arr3):
+        """No points, or only points on hyperplanes, collect no cell."""
         hps, _ = arr3
         ex = RayShootingExtractor()
         A, c = ex.hyperplanes_to_matrix(hps)
@@ -122,20 +124,20 @@ class TestCollectEquivalence:
 # 2. Worker-count invariance
 # ---------------------------------------------------------------------------
 
-@pytest.mark.timeout(300)
 class TestWorkerInvariance:
-    @pytest.mark.parametrize("use_symmetry", [False, True])
-    def test_one_vs_many_workers(self, arr5, use_symmetry):
+    def test_one_vs_many_workers(self, arr5):
+        """1 worker and 3 workers return the identical {cell: witness} map (generic + face-aligned phases, with and
+        without symmetry)."""
         hps, sym = arr5
-        kw = dict(seed=11, face_aligned=True, face_subsets=40, batch_size=4000,
-                  symmetry=sym if use_symmetry else None)
-        serial = RayShootingExtractor(workers=1, **kw).extract(hps)
-        pooled = RayShootingExtractor(workers=3, parallel_after_seconds=0.0, **kw).extract(hps)
-        assert len(serial) > 10
-        assert _same_map(serial, pooled)
+        for symmetry in (None, sym):
+            kw = dict(seed=11, face_aligned=True, face_subsets=40, batch_size=4000, symmetry=symmetry)
+            serial = RayShootingExtractor(workers=1, **kw).extract(hps)
+            pooled = RayShootingExtractor(workers=3, parallel_after_seconds=0.0, **kw).extract(hps)
+            assert len(serial) > 10
+            assert _same_map(serial, pooled)
 
     def test_pool_starting_mid_phase(self, arr5, monkeypatch):
-        """Start in-process, switch to the pool after the first few batches."""
+        """Starting in-process and switching to the pool after a few batches gives the serial map."""
         hps, sym = arr5
         import dreamer.extraction.v2.ray_extractor as rx
         clock = {"t": 0.0}
@@ -157,6 +159,7 @@ class TestWorkerInvariance:
         assert _same_map(serial, switched)
 
     def test_ray_cap_respected_in_parallel(self, arr5):
+        """A ray budget gives the same map serially and in parallel."""
         hps, _ = arr5
         kw = dict(seed=3, num_rays=9000, batch_size=2000, missing_mass=0.0)
         a = RayShootingExtractor(workers=1, **kw).extract(hps)
@@ -170,6 +173,7 @@ class TestWorkerInvariance:
 
 class TestSeedAndWorkers:
     def test_same_seed_same_result_different_seed_different_rays(self, arr5):
+        """Same seed ⇒ same map; another seed ⇒ another ray stream."""
         hps, _ = arr5
         kw = dict(num_rays=4000, batch_size=2000, missing_mass=0.0)
         a1 = RayShootingExtractor(seed=1, **kw).extract(hps)
@@ -178,22 +182,11 @@ class TestSeedAndWorkers:
         assert _same_map(a1, a2)
         assert not _same_map(a1, b)
 
-    def test_none_seed_runs(self, arr3):
-        """``seed=None`` (nondeterministic) still finds every 3D cell."""
-        from dreamer.extraction.v2.lrs_extractor import LrslibExtractor
-        hps, _ = arr3
-        assert set(RayShootingExtractor(seed=None).extract(hps)) == set(LrslibExtractor().extract(hps))
-
-    @pytest.mark.parametrize("value, expected", [(1, 1), (5, 5)])
-    def test_resolve_explicit(self, value, expected):
-        assert _resolve_workers(value) == expected
-
-    @pytest.mark.parametrize("value", [None, 0])
-    def test_resolve_all_cores(self, value, monkeypatch):
+    def test_resolve_workers(self, monkeypatch):
+        """An explicit worker count is kept; None / 0 mean the core budget; a negative switch-over time is refused."""
+        assert _resolve_workers(1) == 1 and _resolve_workers(5) == 5
         monkeypatch.setattr(sys_config, "TOTAL_CORES", 6)
-        assert _resolve_workers(value) == 6
-
-    def test_negative_parallel_after_rejected(self):
+        assert _resolve_workers(None) == 6 and _resolve_workers(0) == 6
         with pytest.raises(ValueError):
             RayShootingExtractor(parallel_after_seconds=-1)
 
@@ -202,14 +195,14 @@ class TestSeedAndWorkers:
 # 4. Coverage sanity vs exact ground truth
 # ---------------------------------------------------------------------------
 
-@pytest.mark.timeout(300)
 class TestCoverage:
     def test_3d_complete(self, arr3):
+        """The heuristic finds every 3D cell of the exact extractor, seeded and with seed=None."""
         from dreamer.extraction.v2.lrs_extractor import LrslibExtractor
         hps, _ = arr3
-        exact = LrslibExtractor().extract(hps)
-        heur = RayShootingExtractor(seed=0).extract(hps)
-        assert set(heur) == set(exact)
+        exact = set(LrslibExtractor().extract(hps))
+        assert set(RayShootingExtractor(seed=0).extract(hps)) == exact
+        assert set(RayShootingExtractor(seed=None).extract(hps)) == exact
 
     def test_5d_coverage_vs_known_exact_count(self, arr5):
         """Symmetry off: the exact extractor finds 490 cells for 3F2(z=1)

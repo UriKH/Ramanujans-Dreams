@@ -26,20 +26,6 @@ def isolated_run_monitor(tmp_path, monkeypatch):
     monitoring.end_run("test-teardown")
 
 
-@pytest.fixture
-def reference_constants():
-    """High-precision reference values for fundamental constants."""
-    mpmath.mp.dps = 500
-    return {
-        "e": mpmath.e,
-        "pi": mpmath.pi,
-        "ln2": mpmath.log(2),
-        "zeta3": mpmath.zeta(3),
-        "sqrt2": mpmath.sqrt(2),
-        "phi": (1 + mpmath.sqrt(5)) / 2,  # golden ratio
-    }
-
-
 def pytest_addoption(parser):
     parser.addoption(
         "--test-timeout",

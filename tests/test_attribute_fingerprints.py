@@ -163,37 +163,38 @@ class TestDependencyDeclarations:
             for d in meta.deps:
                 assert d in ATTRIBUTE_META, f"{name} depends on unknown {d!r}"
 
-    @pytest.mark.parametrize("name", sorted(REGISTRY))
-    def test_code_reads_are_declared(self, name):
-        """Every knob / depth / walk-type read reachable from the attribute is
-        declared by it or one of its dependencies (minus justified exemptions)."""
-        code_knobs, _ = _closure(REGISTRY[name])
-        declared, _ = _declared(name)
-        undeclared = sorted(k for k in code_knobs - declared if k not in EXEMPT_KNOBS)
-        assert not undeclared, (
-            f"{name!r} reads {undeclared} but does not declare them (directly or via deps) "
-            f"in attribute_fingerprints.ATTRIBUTE_META — a stale value would be reused"
+    def test_code_reads_are_declared(self):
+        """Every knob / depth / walk-type read reachable from an attribute is declared by it or one of its dependencies
+        (minus justified exemptions); else a stale value is reused.  One loop over all attributes, all offenders listed."""
+        problems = {}
+        for name in sorted(REGISTRY):
+            code_knobs, _ = _closure(REGISTRY[name])
+            declared, _ = _declared(name)
+            undeclared = sorted(k for k in code_knobs - declared if k not in EXEMPT_KNOBS)
+            if undeclared:
+                problems[name] = undeclared
+        assert not problems, (
+            f"attributes read knobs they do not declare (directly or via deps) in "
+            f"attribute_fingerprints.ATTRIBUTE_META — a stale value would be reused: {problems}"
         )
 
-    @pytest.mark.parametrize("name", sorted(REGISTRY))
-    def test_attribute_calls_are_declared_dependencies(self, name):
-        """If the attribute's code calls another registered attribute's method,
-        that attribute must be a declared (transitive) dependency — unless the
-        method is shared machinery that a declared dependency's own code already
-        runs (e.g. ``delta()`` is implemented with the ``delta_sequence()``
-        method, so Tier-1-based attributes reach it through ``tier1``)."""
-        _, reached = _closure(REGISTRY[name])
-        _, declared_attrs = _declared(name)
-        covered = set()
-        for dep in declared_attrs - {name}:
-            covered |= _closure(REGISTRY.get(dep, set()))[1]
-        own = PRIMARY_METHOD.get(name)
-        for other, method in PRIMARY_METHOD.items():
-            if other == name or method == own or method not in reached or method in covered:
-                continue
-            assert other in declared_attrs, (
-                f"{name!r} uses {other!r} (via {method}()) but does not depend on it"
-            )
+    def test_attribute_calls_are_declared_dependencies(self):
+        """An attribute whose code calls another registered attribute's method declares it as a (transitive) dependency,
+        unless a declared dependency's own code already runs that method (e.g. ``delta()`` via ``tier1``)."""
+        problems = []
+        for name in sorted(REGISTRY):
+            _, reached = _closure(REGISTRY[name])
+            _, declared_attrs = _declared(name)
+            covered = set()
+            for dep in declared_attrs - {name}:
+                covered |= _closure(REGISTRY.get(dep, set()))[1]
+            own = PRIMARY_METHOD.get(name)
+            for other, method in PRIMARY_METHOD.items():
+                if other == name or method == own or method not in reached or method in covered:
+                    continue
+                if other not in declared_attrs:
+                    problems.append(f"{name!r} uses {other!r} (via {method}()) but does not depend on it")
+        assert not problems, problems
 
     def test_exemptions_are_justified(self):
         for knob, why in EXEMPT_KNOBS.items():
@@ -229,16 +230,18 @@ def _bump(monkeypatch, knob):
 
 
 class TestFingerprints:
-    @pytest.mark.parametrize("knob", ATTRIBUTE_META[TIER1].config)
-    def test_tier1_knob_invalidates_tier1_and_dependents_only(self, monkeypatch, knob):
-        before = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
-        _bump(monkeypatch, knob)
-        after = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
-        changed = {n for n in before if before[n] != after[n]}
-        assert TIER1 in changed and "delta_prediction" in changed
-        if knob != af.WALK_TYPE_KNOB:
-            # Spectral / recurrence attributes do not depend on identification knobs.
-            assert "eigenvalues" not in changed and "order" not in changed
+    def test_tier1_knob_invalidates_tier1_and_dependents_only(self, monkeypatch):
+        """Each Tier-1 knob changes the fingerprint of tier1 and its dependents, and (except walk type) leaves the
+        spectral / recurrence attributes untouched.  One loop over all Tier-1 knobs, each bumped in isolation."""
+        base = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
+        for knob in ATTRIBUTE_META[TIER1].config:
+            with monkeypatch.context() as m:
+                _bump(m, knob)
+                after = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
+            changed = {n for n in base if base[n] != after[n]}
+            assert TIER1 in changed and "delta_prediction" in changed, knob
+            if knob != af.WALK_TYPE_KNOB:
+                assert "eigenvalues" not in changed and "order" not in changed, knob
 
     def test_dependency_change_propagates_through_a_chain(self, monkeypatch):
         """If (b)'s inputs change while (a)'s own inputs do not, (a) is still

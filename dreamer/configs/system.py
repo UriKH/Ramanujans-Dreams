@@ -239,17 +239,6 @@ class SystemConfig(Configurable):
             )
         },
     )
-    STAGE_POOL_CHUNKSIZE: int = field(
-        default=1,
-        metadata={
-            "description": (
-                "Tasks handed to a stage-pool worker at a time (analysis, hedgehog "
-                "search, Tier-3 post-process). 1 gives full dynamic load balancing: "
-                "an idle worker pulls the next trajectory immediately. Raise it only "
-                "when single tasks are so cheap that dispatch overhead dominates."
-            )
-        },
-    )
     WRITER_BATCH_SIZE: int = field(
         default=50,
         metadata={

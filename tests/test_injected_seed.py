@@ -23,7 +23,6 @@ from ramanujantools.cmf import pFq as rt_pFq
 
 from dreamer import e
 from dreamer.configs import config
-from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.extraction.samplers import ShardSamplingOrchestrator
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
@@ -66,24 +65,16 @@ def _traj(symbols, coords):
 # 1. trajectory_to_seed
 # ---------------------------------------------------------------------------
 
-class TestTrajectoryToSeed:
-    def test_valid_direction_maps_to_flatland_z(self, whole_space_shard, symbols):
-        geom = FlatlandGeometry(whole_space_shard)
-        traj = _traj(symbols, [2, 0])
-        z = trajectory_to_seed(geom, traj)
-        assert z is not None
-        assert list(z) == list(geom.to_flatland(traj))
-
-    def test_zero_direction_is_invalid(self, whole_space_shard, symbols):
-        geom = FlatlandGeometry(whole_space_shard)
-        assert trajectory_to_seed(geom, _traj(symbols, [0, 0])) is None
-
-    def test_out_of_cone_direction_is_invalid(self, whole_space_shard, symbols, monkeypatch):
-        geom = FlatlandGeometry(whole_space_shard)
-        # Force the cone test to reject — emulates an out-of-cone direction on a
-        # bounded shard regardless of the (here trivial) whole-space geometry.
-        monkeypatch.setattr(geom, "is_inside", lambda z: False)
-        assert trajectory_to_seed(geom, _traj(symbols, [2, 0])) is None
+def test_trajectory_to_seed(whole_space_shard, symbols, monkeypatch):
+    """A valid direction maps to its flatland z; a zero or out-of-cone direction is invalid (None)."""
+    geom = FlatlandGeometry(whole_space_shard)
+    traj = _traj(symbols, [2, 0])
+    assert list(trajectory_to_seed(geom, traj)) == list(geom.to_flatland(traj))
+    assert trajectory_to_seed(geom, _traj(symbols, [0, 0])) is None
+    # Force the cone test to reject — emulates an out-of-cone direction on a
+    # bounded shard regardless of the (here trivial) whole-space geometry.
+    monkeypatch.setattr(geom, "is_inside", lambda z: False)
+    assert trajectory_to_seed(geom, traj) is None
 
 
 # ---------------------------------------------------------------------------
@@ -109,31 +100,24 @@ def capture_logs(monkeypatch):
 
 
 class TestResolveInjectedSeed:
-    def test_none_trajectory_returns_none_silently(self, whole_space_shard, capture_logs):
+    def test_silent_cases(self, whole_space_shard, symbols, capture_logs):
+        """No injected trajectory → None; a valid identifying one is used — both without a warning."""
         geom = FlatlandGeometry(whole_space_shard)
         assert resolve_injected_seed(geom, None, "sid", e) is None
-        assert capture_logs == []
-
-    def test_valid_identifying_seed_used_no_warning(self, whole_space_shard, symbols, capture_logs):
-        geom = FlatlandGeometry(whole_space_shard)
         traj = _traj(symbols, [2, 0])
         z = resolve_injected_seed(geom, traj, "sid", e, identify_fn=lambda z: True)
         assert list(z) == list(geom.to_flatland(traj))
         assert capture_logs == []
 
-    def test_valid_non_identifying_seed_used_with_warning(self, whole_space_shard, symbols, capture_logs):
+    def test_warning_cases(self, whole_space_shard, symbols, capture_logs):
+        """A valid non-identifying seed is still used, with a warning; an invalid one falls back (None) with a warning."""
         geom = FlatlandGeometry(whole_space_shard)
         traj = _traj(symbols, [2, 0])
         z = resolve_injected_seed(geom, traj, "sid", e, identify_fn=lambda z: False)
         assert list(z) == list(geom.to_flatland(traj))
         assert any("does not identify" in msg for msg, _ in capture_logs)
         assert all(lvl == Logger.Levels.warning for _, lvl in capture_logs)
-
-    def test_invalid_seed_falls_back_with_warning(self, whole_space_shard, symbols, capture_logs):
-        geom = FlatlandGeometry(whole_space_shard)
-        # Zero direction is geometrically invalid → None + a fallback warning.
-        out = resolve_injected_seed(geom, _traj(symbols, [0, 0]), "sid", e, identify_fn=lambda z: True)
-        assert out is None
+        assert resolve_injected_seed(geom, _traj(symbols, [0, 0]), "sid", e, identify_fn=lambda z: True) is None
         assert any("not a valid recession direction" in msg for msg, _ in capture_logs)
 
 
@@ -147,6 +131,7 @@ class TestGradientAscentSeed:
         return GradientAscentSearch(shard, e, use_LIReC=False)
 
     def test_uses_injected_seed_and_skips_reservoir(self, whole_space_shard, symbols, monkeypatch):
+        """The injected trajectory is the first evaluated position and the reservoir is never sampled."""
         import dreamer.search.methods.gradient_ascent.grad_ascent_scan as gs
         import dreamer.search.methods.flatland.discrete_local_max as dlm
 
@@ -172,6 +157,7 @@ class TestGradientAscentSeed:
         assert sampled[0] == 0  # reservoir seeding never invoked
 
     def test_invalid_injected_seed_falls_back_to_reservoir(self, whole_space_shard, symbols, monkeypatch):
+        """An invalid (zero) injected trajectory falls back to reservoir seeding."""
         import dreamer.search.methods.gradient_ascent.grad_ascent_scan as gs
         import dreamer.search.methods.flatland.discrete_local_max as dlm
 
@@ -193,6 +179,7 @@ class TestGradientAscentSeed:
 
 class TestSPSASeed:
     def test_uses_injected_seed_and_skips_reservoir(self, whole_space_shard, symbols, monkeypatch):
+        """The injected trajectory is the first evaluated position and the reservoir is never sampled."""
         import dreamer.search.methods.gradient_ascent.spsa_adam_ascent as spsa
         import dreamer.search.methods.flatland.discrete_local_max as dlm
         from dreamer.search.methods.gradient_ascent.spsa_adam_ascent import HybridSPSASearch
@@ -221,6 +208,7 @@ class TestSPSASeed:
 
 class TestSmallAngleSeed:
     def test_uses_injected_seed_and_skips_reservoir(self, whole_space_shard, symbols, monkeypatch):
+        """The injected trajectory is the first evaluated position and the reservoir is never sampled."""
         from dreamer.search.methods.small_angle.small_angle_scan import SmallAngleSearch
 
         method = SmallAngleSearch(whole_space_shard, e, use_LIReC=False)
@@ -247,6 +235,7 @@ class TestSmallAngleSeed:
 
 class TestAnnealingSeed:
     def test_uses_injected_seed_and_skips_reservoir(self, whole_space_shard, symbols, monkeypatch):
+        """The injected trajectory is the first evaluated position and the reservoir is never sampled."""
         import dreamer.search.methods.annealing.annealing_scan as ann
 
         from dreamer.search.methods.annealing.annealing_scan import SimulatedAnnealingSearch
@@ -282,6 +271,7 @@ class TestAnnealingSeed:
 
 class TestGeneticSeed:
     def test_init_population_includes_injected_seed(self, whole_space_shard, symbols, monkeypatch):
+        """The injected trajectory is the first genome of the initial population."""
         from dreamer.search.methods.genetic_search.genetic_scan import GeneticSearch
         from dreamer.utils.rand import derive_py_random
 

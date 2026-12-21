@@ -1,6 +1,6 @@
 """Recession-cone invariants for the MCMC trajectory samplers.
 
-After the strict->closed change, every MCMC sampler (Linear PT / Discrete / Raw-space)
+After the strict->closed change, every production MCMC sampler (Parallel tempering / Discrete)
 must harvest directions that are
   * **non-zero** — the origin is never a trajectory, and
   * inside the **closed** recession cone ``A_prime v <= 0`` (non-strict: a ray with
@@ -14,14 +14,14 @@ import pytest
 
 from dreamer.extraction.samplers.parallel_tempering_raycaster import ParallelTemperingSampler
 from dreamer.extraction.samplers.discrete_raycaster import DiscreteMCMCSampler
-from dreamer.extraction.samplers.raw_space_raycaster import RawSpaceMCMCSampler
 
 # Cone = { v : A_prime v <= 0 }.  Rows e0,e1,e2 -> the negative orthant (full-dimensional,
 # strict interior at e.g. (-1,-1,-1)); its faces are the coordinate planes, so short
 # axis-aligned rays such as (-1, 0, 0) are *face-parallel* recession directions.
 A_PRIME = np.eye(3, dtype=np.int64)
 
-SAMPLERS = [ParallelTemperingSampler, DiscreteMCMCSampler, RawSpaceMCMCSampler]
+#: The production samplers ('pt' default, 'discrete'); RawSpaceMCMCSampler is an unconditioned benchmark control.
+SAMPLERS = [ParallelTemperingSampler, DiscreteMCMCSampler]
 
 
 def _gcd(v):
@@ -35,6 +35,7 @@ def _gcd(v):
 
 @pytest.mark.parametrize("sampler_cls", SAMPLERS, ids=lambda c: c.__name__)
 def test_harvest_is_nonzero_primitive_and_in_closed_cone(sampler_cls):
+    """Every harvested direction is non-zero, primitive and inside the closed cone A' v <= 0."""
     sampler = sampler_cls(A_PRIME, rng_seed=12345)
     rays = np.asarray(sampler.harvest(40), dtype=np.int64)
 

@@ -66,6 +66,7 @@ class TestSlimLoad:
         assert rec["p_vector"][0] == 10 ** 1000 and rec["delta"] == 0.25
 
     def test_default_load_is_full(self, tmp_path):
+        """Without ``omit_values_over`` large values are loaded in full."""
         f = tmp_path / "s.jsonl"
         _write(f, [_base(relation=BIG)])
         assert load_seen_trajectories(str(f))["t1"]["c"]["relation"] == BIG
@@ -97,6 +98,7 @@ class TestSlimLoad:
         assert stale_attributes(slim, names, 1000) == stale_attributes(full, names, 1000) == ["eigenvalues"]
 
     def test_omitted_cannot_be_written_back(self):
+        """An ``Omitted`` placeholder cannot be serialised, so a slim row can never overwrite real data."""
         with pytest.raises(TypeError):
             json.dumps({"relation": Omitted(10)})
 

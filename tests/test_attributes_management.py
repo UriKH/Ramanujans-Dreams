@@ -1,17 +1,8 @@
 """
-Tests for the attributes-management pipeline (Task 3 and follow-ups).
-
-Coverage:
-  - ShardDTO field-order fix and all-DTO serialization round-trips
-  - Stable id helpers (_stable_id, _position_to_tuple, _serialize_encoding,
-    derive_cmf_and_shard_ids)
-  - TrajectoryAttributesHandler stub methods (p_vector, q_vector, identified)
-  - build_trajectory_dto factory
-  - SerialSearcher.sample_pairs()
-  - load_seen_trajectory_ids / cross-run deduplication
-  - JSONL Exporter / Importer round-trip
-  - Central attribute registry: known names, errors, custom registration
-  - System.__best_trajectory_record scanning JSONL outputs
+Tests for the attributes-management pipeline: DTOs and their JSONL storage, stable ids, the trajectory-attributes
+handler and its registry / predicates, merge-on-read of patch rows, the search producer's and the analyzer's reuse of
+stored rows, the Tier-3 post-process, the atlas (CMF / shard) writer, the run summary, and the kamidelta / gcd-slope
+consistency of the spectral attributes.
 """
 
 import json
@@ -32,7 +23,6 @@ from dreamer.extraction.shard import Shard
 from dreamer.utils.storage.dtos import CmfDTO, CmfFamilyDTO, ShardDTO, TrajectoryDTO
 from dreamer.utils.storage.trajectory_attributes import (
     TrajectoryAttributesHandler,
-    _position_to_tuple,
     _serialize_encoding,
     _stable_id,
     build_trajectory_dtos,
@@ -95,12 +85,7 @@ def whole_space_shard(simple_cmf, symbols, zero_shift):
 
 @pytest.fixture
 def minimal_handler(simple_cmf, simple_shard, symbols):
-    """TrajectoryAttributesHandler for a concrete (traj, start) pair.
-
-    Built with ``constant=e.value_sympy`` and ``searchable=simple_shard`` so
-    Tier-1 attributes (delta, limit, p/q vectors, identified) are computable
-    and the shard's p/q cache is exercised — matching real producer usage.
-    """
+    """Handler for the (1,1) ray from (1,1) of 1F1, with constant e and the shard (as the producer builds it)."""
     traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
     start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
     return TrajectoryAttributesHandler.from_cmf(
@@ -110,500 +95,213 @@ def minimal_handler(simple_cmf, simple_shard, symbols):
     )
 
 
+KAMI_DEPTH = 300
+
+
+@pytest.fixture(scope="module")
+def kami_handler():
+    """2F1(-1) → log 2 on the ray (-4, 8, 5) from (-1, 2, 1), walked to depth 300 (identifies log 2)."""
+    cmf = rt_pFq(2, 1, -1)
+    syms = list(cmf.matrices.keys())
+    start = Position({s: sp.Rational(v) for s, v in zip(syms, (-1, 2, 1))})
+    direction = Position({s: sp.Rational(v) for s, v in zip(syms, (-4, 8, 5))})
+    h = TrajectoryAttributesHandler.from_cmf(cmf, direction, start, sp.log(2), walk_depth=KAMI_DEPTH, walk_type=1)
+    assert h.delta(KAMI_DEPTH) > -1
+    return h
+
+
+def _jsonl_lines(path):
+    """Parsed non-blank JSON lines of *path*."""
+    return [json.loads(ln) for ln in open(path).read().splitlines() if ln.strip()]
+
+
 # ---------------------------------------------------------------------------
-# 1. DTO field-order fix and serialization round-trips
+# 1. DTO serialization round-trips
 # ---------------------------------------------------------------------------
 
-class TestDTOFieldOrdering:
+class TestDTOSerialization:
 
     def test_shard_dto_required_fields_before_optional(self):
-        """ShardDTO can be instantiated with only required fields — no TypeError."""
-        dto = ShardDTO(
-            shard_id="s1",
-            cmf_id="c1",
-            shard_encoding=(1, -1),
-            dimensionality=2,
-            dimension=2,
-            found_constants=["pi"],
-        )
-        assert dto.shard_id == "s1"
-        assert dto.orthogonality_defect is None
-        assert dto.interior_point is None
-
-    def test_shard_dto_optional_fields_can_be_set(self):
-        dto = ShardDTO(
-            shard_id="s2",
-            cmf_id="c2",
-            shard_encoding=(1,),
-            dimensionality=1,
-            dimension=1,
-            found_constants=[],
-            interior_point=(3, 4),
-            orthogonality_defect=0.1,
-        )
-        assert dto.interior_point == (3, 4)
-        assert dto.orthogonality_defect == 0.1
-
-
-class TestDTOSerializationRoundTrips:
+        """ShardDTO builds from its required fields only (field-order fix); optional fields default to None."""
+        dto = ShardDTO(shard_id="s1", cmf_id="c1", shard_encoding=(1, -1), dimensionality=2, dimension=2,
+                       found_constants=["pi"])
+        assert dto.orthogonality_defect is None and dto.interior_point is None
 
     def test_trajectory_dto_round_trip(self):
-        """JSON serialise → deserialise → fields are equal (flat per-constant row)."""
+        """A TrajectoryDTO survives JSON with tuple fields restored and ``extra`` metrics stored as flat columns."""
         dto = TrajectoryDTO(
-            trajectory_id="abc123",
-            cmf_id="4F3",
-            shard_id="sh1",
-            constant="e",
-            start_point=(1, 2),
-            direction=(0, 1),
-            recurrence_relation="a(n)*f(n) + b(n)*f(n-1) = 0",
-            recurrence_order=1,
-            identified=True,
-            delta=1.5,
-            p_vector=(1, 0),
-            q_vector=(0, 1),
-            walk_type=2,
-        )
-        restored = TrajectoryDTO.from_dict(json.loads(dto.to_json_line()))
-
-        assert restored == dto
-        assert isinstance(restored.start_point, tuple)
-        assert isinstance(restored.direction, tuple)
-        assert restored.constant == "e"
-        assert restored.delta == 1.5
-        assert isinstance(restored.p_vector, tuple)
-        assert restored.walk_type == 2
-
-    def test_trajectory_dto_walk_type_default(self):
-        """A flat record missing ``walk_type`` deserialises with default 1."""
-        d = {
-            "trajectory_id": "old",
-            "cmf_id": "c",
-            "shard_id": "s",
-            "constant": "e",
-            "start_point": [1],
-            "direction": [0],
-            "delta": 1.0,
-            "identified": True,
-        }
-        restored = TrajectoryDTO.from_dict(d)
-        assert restored.walk_type == 1
-
-    def test_trajectory_dto_round_trip_flat_metrics(self):
-        """Flat ``extra`` metric columns survive the round-trip at top level."""
-        dto = TrajectoryDTO(
-            trajectory_id="xyz",
-            cmf_id="c",
-            shard_id="s",
-            constant="e",
-            start_point=(0,),
-            direction=(1,),
-            delta=1.1,
+            trajectory_id="abc123", cmf_id="4F3", shard_id="sh1", constant="e",
+            start_point=(1, 2), direction=(0, 1),
+            recurrence_relation="a(n)*f(n) + b(n)*f(n-1) = 0", recurrence_order=1,
+            identified=True, delta=1.5, p_vector=(1, 0), q_vector=(0, 1), walk_type=2,
             extra={"eigenvalues": ["1+0j", "0.5"], "spectral_gap": 0.5},
         )
         line = json.loads(dto.to_json_line())
-        # Metrics are serialised at top level (flat), not nested.
-        assert line["spectral_gap"] == 0.5
-        assert "extra" not in line
+        assert line["spectral_gap"] == 0.5 and "extra" not in line   # flat, not nested
         restored = TrajectoryDTO.from_dict(line)
-        assert restored.extra["spectral_gap"] == 0.5
+        assert restored == dto
+        assert isinstance(restored.start_point, tuple) and isinstance(restored.direction, tuple)
+        assert isinstance(restored.p_vector, tuple)
         assert restored.extra["eigenvalues"] == ["1+0j", "0.5"]
 
-    def test_shard_dto_round_trip(self):
-        dto = ShardDTO(
-            shard_id="sh",
-            cmf_id="cf",
-            shard_encoding=(1, -1, 1),
-            dimensionality=3,
-            dimension=2,
-            found_constants=["e"],
-            interior_point=(2, 3, 4),
-        )
-        restored = ShardDTO.from_dict(json.loads(dto.to_json_line()))
-        assert restored == dto
-        assert isinstance(restored.shard_encoding, tuple)
-        assert isinstance(restored.interior_point, tuple)
+    def test_trajectory_dto_minimal_row_defaults(self):
+        """A row without ``walk_type`` / p / q / metric columns parses as walk type 1, p = q = None, empty extra."""
+        d = {"trajectory_id": "old", "cmf_id": "c", "shard_id": "s", "constant": "e",
+             "start_point": [1], "direction": [0], "delta": 1.0, "identified": True}
+        restored = TrajectoryDTO.from_dict(d)
+        assert restored.walk_type == 1
+        assert restored.p_vector is None and restored.q_vector is None
+        assert restored.extra == {}
 
-    def test_cmf_dto_round_trip(self):
-        dto = CmfDTO(
-            cmf_id="4F3_shift1",
-            family_id="4F3",
-            cmf_hyperplanes=["x=0", "y+z=1"],
-            coordinate_shift=(1, 0, -1),
-            found_constants=["zeta3"],
-        )
-        restored = CmfDTO.from_dict(json.loads(dto.to_json_line()))
-        assert restored == dto
-        assert isinstance(restored.coordinate_shift, tuple)
+    def test_frozen_dto_extra_is_mutable(self):
+        """Fields of the frozen DTO cannot be reassigned, but metrics can still be added to ``extra`` in place."""
+        dto = TrajectoryDTO(trajectory_id="t", cmf_id="c", shard_id="s", constant="e",
+                            start_point=(0,), direction=(1,), delta=1.0)
+        dto.extra["eigenvalues"] = ["1+0j"]
+        assert dto.extra["eigenvalues"] == ["1+0j"]
+        with pytest.raises(Exception):  # dataclasses.FrozenInstanceError
+            dto.trajectory_id = "new_id"
 
-    def test_cmf_family_dto_round_trip(self):
-        dto = CmfFamilyDTO(
-            family_id="4F3",
-            global_family_id="pFq",
-            matrix_definitions={"x": "[[1, n], [0, 1]]", "y": "[[1, 0], [n, 1]]"},
-            dimensions=2,
-        )
-        restored = CmfFamilyDTO.from_dict(json.loads(dto.to_json_line()))
-        assert restored == dto
-
-    def test_trajectory_dto_missing_p_q_vectors(self):
-        """Omitting p_vector / q_vector in the dict produces None."""
-        d = {
-            "trajectory_id": "t",
-            "cmf_id": "c",
-            "shard_id": "s",
-            "constant": "e",
-            "start_point": [1],
-            "direction": [0],
-            "delta": 1.0,
-            "identified": True,
-        }
-        dto = TrajectoryDTO.from_dict(d)
-        assert dto.p_vector is None
-        assert dto.q_vector is None
-        assert dto.extra == {}
+    @pytest.mark.parametrize("dto", [
+        ShardDTO(shard_id="sh", cmf_id="cf", shard_encoding=(1, -1, 1), dimensionality=3, dimension=2,
+                 found_constants=["e"], interior_point=(2, 3, 4)),
+        CmfDTO(cmf_id="4F3_shift1", family_id="4F3", cmf_hyperplanes=["x=0", "y+z=1"],
+               coordinate_shift=(1, 0, -1), found_constants=["zeta3"]),
+        CmfFamilyDTO(family_id="4F3", global_family_id="pFq",
+                     matrix_definitions={"x": "[[1, n], [0, 1]]", "y": "[[1, 0], [n, 1]]"}, dimensions=2),
+    ], ids=["shard", "cmf", "family"])
+    def test_atlas_dto_round_trip(self, dto):
+        """Shard / CMF / family DTOs survive JSON unchanged (tuple fields stay tuples, so equality holds)."""
+        assert type(dto).from_dict(json.loads(dto.to_json_line())) == dto
 
 
 # ---------------------------------------------------------------------------
 # 2. Stable-id helpers
 # ---------------------------------------------------------------------------
 
-class TestStableId:
+class TestStableIds:
 
-    def test_same_inputs_same_output(self):
+    def test_stable_id(self):
+        """``_stable_id`` is deterministic, order-sensitive, hex, and honours ``length`` (default 16)."""
         assert _stable_id("a", "b", "c") == _stable_id("a", "b", "c")
-
-    def test_different_inputs_different_output(self):
         assert _stable_id("a", "b") != _stable_id("b", "a")
-
-    def test_length_is_respected(self):
-        assert len(_stable_id("x", length=8)) == 8
-        assert len(_stable_id("x", length=32)) == 32
-
-    def test_hex_characters_only(self):
-        result = _stable_id("hello", "world")
-        assert all(c in "0123456789abcdef" for c in result)
-
-    def test_empty_parts(self):
-        # Empty string is a valid input; result should still be hex
+        assert len(_stable_id("x", length=8)) == 8 and len(_stable_id("x", length=32)) == 32
+        assert all(c in "0123456789abcdef" for c in _stable_id("hello", "world"))
         assert len(_stable_id("")) == 16
 
-
-class TestPositionToTuple:
-
-    def test_sympy_integers_become_python_ints(self, symbols):
-        pos = Position({symbols[0]: sp.Integer(3), symbols[1]: sp.Integer(-1)})
-        result = _position_to_tuple(pos)
-        assert result == (3, -1)
-        assert all(isinstance(v, int) for v in result)
-
-    def test_python_ints_pass_through(self, symbols):
-        pos = Position({symbols[0]: 5, symbols[1]: 7})
-        assert _position_to_tuple(pos) == (5, 7)
-
-    def test_symbolic_value_falls_back_to_str(self, symbols):
-        n = sp.Symbol("n")
-        pos = Position({symbols[0]: n, symbols[1]: sp.Integer(2)})
-        result = _position_to_tuple(pos)
-        assert isinstance(result[0], str)   # symbolic → str
-        assert result[1] == 2
-
-
-class TestSerializeEncoding:
-    """Encoding-based serialisation (replaces the old inequality-blob path)."""
-
-    def test_bounded_shard_produces_stable_string(self, simple_shard):
-        s1 = _serialize_encoding(simple_shard)
-        s2 = _serialize_encoding(simple_shard)
-        assert s1 == s2
-        assert s1 != "whole_space"
-
-    def test_whole_space_shard_produces_placeholder(self, whole_space_shard):
-        assert _serialize_encoding(whole_space_shard) == "whole_space"
-
-    def test_encoding_matches_sign_vector(self, simple_shard):
-        """The serialised string is the comma-joined ±1 encoding."""
+    def test_serialize_encoding(self, simple_cmf, symbols, zero_shift, simple_shard, whole_space_shard):
+        """The shard encoding serialises to its comma-joined ±1 vector ("whole_space" when unconstrained), and
+        different shards serialise differently."""
         s = _serialize_encoding(simple_shard)
-        assert s == ",".join(str(int(v)) for v in simple_shard.encoding)
-
-    def test_different_shards_produce_different_strings(self, simple_cmf, symbols, zero_shift):
-        hps_a = [Hyperplane(symbols[0], symbols), Hyperplane(symbols[1], symbols)]
-        hps_b = [
-            Hyperplane(symbols[0], symbols),
-            Hyperplane(symbols[1], symbols),
-            Hyperplane(symbols[0] + symbols[1] - 10, symbols),
-        ]
-        interior = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        shard_a = Shard(simple_cmf, e, hps_a, [1, 1], zero_shift, interior)
-
+        assert s == ",".join(str(int(v)) for v in simple_shard.encoding) == _serialize_encoding(simple_shard)
+        assert _serialize_encoding(whole_space_shard) == "whole_space"
+        hps_b = [Hyperplane(symbols[0], symbols), Hyperplane(symbols[1], symbols),
+                 Hyperplane(symbols[0] + symbols[1] - 10, symbols)]
         interior_b = Position({symbols[0]: sp.Integer(3), symbols[1]: sp.Integer(3)})
         shard_b = Shard(simple_cmf, e, hps_b, [1, 1, -1], zero_shift, interior_b)
+        assert _serialize_encoding(shard_b) != s
 
-        assert _serialize_encoding(shard_a) != _serialize_encoding(shard_b)
-
-
-class TestDeriveCmfAndShardIds:
-
-    def test_returns_three_strings(self, simple_shard):
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-        assert isinstance(cmf_id, str)
-        assert isinstance(shard_id, str)
-        assert isinstance(enc_str, str)
-
-    def test_cmf_id_equals_cmf_name(self, simple_shard):
-        cmf_id, _, _ = derive_cmf_and_shard_ids(simple_shard)
+    def test_derive_cmf_and_shard_ids(self, simple_shard, whole_space_shard):
+        """cmf_id is the CMF name; shard_id is ``"<cmf_id>__<16-hex hash>"``, deterministic, also for the whole space."""
+        cmf_id, shard_id, enc = derive_cmf_and_shard_ids(simple_shard)
         assert cmf_id == simple_shard.cmf_name
-
-    def test_shard_id_is_deterministic(self, simple_shard):
-        _, id1, _ = derive_cmf_and_shard_ids(simple_shard)
-        _, id2, _ = derive_cmf_and_shard_ids(simple_shard)
-        assert id1 == id2
-
-    def test_whole_space_shard_works(self, whole_space_shard):
-        cmf_id, shard_id, enc = derive_cmf_and_shard_ids(whole_space_shard)
-        assert enc == "whole_space"
-        # Structural format: ``"{cmf_id}__{16-char hash}"``.
         assert shard_id.startswith(f"{cmf_id}__")
-        assert len(shard_id.rsplit("__", 1)[1]) == 16
-
-    def test_shard_id_embeds_cmf_id(self, simple_shard):
-        """shard_id must literally start with cmf_id so any record's shard id
-        discloses its parent CMF without a separate lookup."""
-        cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        assert shard_id.startswith(f"{cmf_id}__"), (
-            f"shard_id={shard_id!r} should start with '{cmf_id}__'"
-        )
+        assert derive_cmf_and_shard_ids(simple_shard)[1] == shard_id
+        cmf_w, shard_w, enc_w = derive_cmf_and_shard_ids(whole_space_shard)
+        assert enc_w == "whole_space"
+        assert shard_w.startswith(f"{cmf_w}__") and len(shard_w.rsplit("__", 1)[1]) == 16
+        assert shard_w != shard_id
 
 
 # ---------------------------------------------------------------------------
-# 3. Handler stub methods
+# 3. Handler invariants
 # ---------------------------------------------------------------------------
 
-class TestHandlerStubs:
+class TestHandlerInvariants:
 
-    def test_p_vector_shape_or_none(self, minimal_handler):
-        """``p_vector()`` is either ``None`` (LIReC couldn't identify) or a
-        list of length ``traj_size`` — the handler no longer fabricates a
-        canonical-axis fallback."""
-        result = minimal_handler.p_vector()
-        if result is None:
-            assert minimal_handler.identified() is False
+    def test_identification_invariants(self, minimal_handler):
+        """identified ⇔ finite δ; identified ⇒ p/q vectors of length traj_size and a finite limit; unidentified ⇒
+        no p/q and a NaN limit (Limit values are never computed without p/q — that caused the zoo crashes)."""
+        ident = minimal_handler.identified()
+        delta = minimal_handler.delta()
+        assert isinstance(ident, bool) and isinstance(delta, float) and delta == delta   # not NaN
+        assert ident == math.isfinite(delta)
+        assert abs(delta) < 1e9 or delta == float("-inf")
+        p, q, limit = minimal_handler.p_vector(), minimal_handler.q_vector(), minimal_handler.limit()
+        if ident:
+            assert len(p) == len(q) == minimal_handler.traj_size()
+            assert abs(float(limit)) < 1e15
         else:
-            assert isinstance(result, list)
-            assert len(result) == minimal_handler.traj_size()
+            assert p is None and q is None
+            assert math.isnan(float(limit))
 
-    def test_q_vector_shape_or_none(self, minimal_handler):
-        """``q_vector()`` mirrors ``p_vector()``."""
-        result = minimal_handler.q_vector()
-        if result is None:
-            assert minimal_handler.identified() is False
-        else:
-            assert isinstance(result, list)
-            assert len(result) == minimal_handler.traj_size()
-
-    def test_identified_returns_bool(self, minimal_handler):
-        """``identified()`` is a Python bool.
-
-        The exact value depends on whether LIReC can identify ``e`` from
-        the small ``1F1`` trajectory and whether the path converges, which
-        is environment-dependent — so we only assert the type.  Calling
-        ``identified()`` before any other attribute must work because it
-        drives ``delta()`` (and hence ``_pq_vector`` and the convergence
-        check) itself.
-        """
-        assert isinstance(minimal_handler.identified(), bool)
-
-    def test_identified_iff_finite_delta(self, minimal_handler):
-        """``identified()`` ↔ ``math.isfinite(delta())`` — the design invariant.
-
-        A trajectory is identified iff it (a) found p/q, (b) converges to
-        the constant, and (c) yields a well-defined delta.  All three
-        collapse to ``delta != -inf``.
-        """
-        import math
-        assert minimal_handler.identified() == math.isfinite(minimal_handler.delta())
-
-    def test_identified_implies_pq_exists(self, minimal_handler):
-        """When ``identified`` is True, ``p_vector`` and ``q_vector`` are populated."""
-        if minimal_handler.identified():
-            assert minimal_handler.p_vector() is not None
-            assert minimal_handler.q_vector() is not None
+    def test_identified_ray_invariants(self, kami_handler):
+        """On an identified log 2 ray: finite δ, p/q of length traj_size, and a limit equal to log 2 to 1e-10."""
+        assert kami_handler.identified() is True and math.isfinite(kami_handler.delta(KAMI_DEPTH))
+        p, q = kami_handler.p_vector(), kami_handler.q_vector()
+        assert len(p) == len(q) == kami_handler.traj_size()
+        assert abs(float(kami_handler.limit()) - math.log(2)) < 1e-10
 
     def test_identified_false_without_constant(self, simple_cmf, symbols):
         """A handler built without a constant cannot identify — returns False."""
         traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        handler = TrajectoryAttributesHandler.from_cmf(
-            simple_cmf, traj, start, constant=None,
-        )
+        handler = TrajectoryAttributesHandler.from_cmf(simple_cmf, traj, traj, constant=None)
         assert handler.identified() is False
 
-    def test_from_cmf_produces_handler(self, simple_cmf, symbols):
-        traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        handler = TrajectoryAttributesHandler.from_cmf(
-            simple_cmf, traj, start, constant=e.value_sympy,
-        )
-        assert isinstance(handler, TrajectoryAttributesHandler)
-
-    def test_delta_is_finite(self, minimal_handler):
-        """Handler built from a real CMF returns either a finite delta or
-        ``-inf`` (the documented non-convergence sentinel when the LIReC
-        fallback p/q vectors don't reconstruct the target constant)."""
-        delta = minimal_handler.delta()
-        assert delta is not None
-        assert isinstance(delta, float)
-        assert not (delta != delta)  # NaN check
-        # Either finite, or the documented -inf sentinel.
-        assert abs(delta) < 1e9 or delta == float("-inf")
-
-    def test_order_is_positive_int(self, minimal_handler):
-        order = minimal_handler.order()
-        assert isinstance(order, int)
-        assert order >= 1
-
-    def test_formula_str_is_string(self, minimal_handler):
-        assert isinstance(minimal_handler.formula_str(), str)
-
-    def test_limit_is_finite(self, minimal_handler):
-        # ``limit`` is only computed for an *identified* trajectory (p/q vectors
-        # found).  An unidentified trajectory returns NaN — we deliberately do not
-        # compute Limit-based values without p/q (feeding absent p/q as
-        # ``initial_values`` is what caused the matrix-size / zoo crashes).
-        limit = minimal_handler.limit()
-        if minimal_handler.identified():
-            assert limit is not None
-            assert abs(float(limit)) < 1e15
-        else:
-            assert math.isnan(float(limit))
-
 
 # ---------------------------------------------------------------------------
-# 4. build_trajectory_dto factory
+# 4. build_trajectory_dtos factory
 # ---------------------------------------------------------------------------
 
-class TestBuildTrajectoryDto:
+def _build(handler, symbols, start=(1, 1), **kw):
+    """``build_trajectory_dtos`` on the (1,1) direction from *start*, placeholder ids."""
+    start_p = Position({symbols[0]: sp.Integer(start[0]), symbols[1]: sp.Integer(start[1])})
+    direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
+    kwargs = dict(cmf_id="c", shard_id="s", cmf_name="c", shard_encoding_str="enc")
+    kwargs.update(kw)
+    return build_trajectory_dtos(handler, start=start_p, direction=direction, **kwargs)
 
-    def test_produces_one_dto_per_constant(self, minimal_handler, symbols):
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dtos = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="1F1",
-            shard_id="sh1",
-            cmf_name="1F1",
-            shard_encoding_str="test_encoding",
-            start=start,
-            direction=direction,
-        )
-        # minimal_handler has a single constant → exactly one flat row.
+
+class TestBuildTrajectoryDtos:
+
+    def test_one_row_per_constant_with_tier1_fields(self, minimal_handler, symbols):
+        """One flat row per constant with δ and p/q set; recurrence and extra metrics stay empty by default."""
+        dtos = _build(minimal_handler, symbols)
         assert len(dtos) == 1
-        assert isinstance(dtos[0], TrajectoryDTO)
-        assert dtos[0].constant == str(e.value_sympy)
-
-    def test_trajectory_id_is_deterministic(self, minimal_handler, symbols):
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        kwargs = dict(
-            cmf_id="1F1", shard_id="sh", cmf_name="1F1",
-            shard_encoding_str="enc", start=start, direction=direction,
-        )
-        dto_a = build_trajectory_dtos(minimal_handler, **kwargs)[0]
-        dto_b = build_trajectory_dtos(minimal_handler, **kwargs)[0]
-        assert dto_a.trajectory_id == dto_b.trajectory_id
-
-    def test_different_starts_give_different_ids(self, minimal_handler, symbols, simple_cmf):
-        start_a = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        start_b = Position({symbols[0]: sp.Integer(2), symbols[1]: sp.Integer(3)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        handler_b = TrajectoryAttributesHandler.from_cmf(
-            simple_cmf, direction, start_b, constant=e.value_sympy,
-        )
-        kwargs_base = dict(cmf_id="c", shard_id="s", cmf_name="c", shard_encoding_str="e")
-        dto_a = build_trajectory_dtos(minimal_handler, **kwargs_base, start=start_a, direction=direction)[0]
-        dto_b = build_trajectory_dtos(handler_b, **kwargs_base, start=start_b, direction=direction)[0]
-        assert dto_a.trajectory_id != dto_b.trajectory_id
-
-    def test_base_tier1_fields_populated(self, minimal_handler, symbols):
-        """The flat row carries the cheap Tier-1 scalars.
-
-        ``delta`` is Tier-1.  The recurrence stays ``None`` unless
-        ``compute_recurrence=True`` (it builds the expensive symbolic
-        ``LinearRecurrence``).  ``extra`` stays empty for the default δ objective
-        (no synchronous non-core metric is required).
-        """
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dto = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="c", shard_id="s", cmf_name="c",
-            shard_encoding_str="enc", start=start, direction=direction,
-        )[0]
-        assert dto.recurrence_relation is None
-        assert dto.recurrence_order is None
-        assert isinstance(dto.delta, float)
-        assert abs(dto.delta) < 1e9 or dto.delta == float("-inf")
+        dto = dtos[0]
+        assert dto.constant == str(e.value_sympy)
+        assert isinstance(dto.delta, float) and (abs(dto.delta) < 1e9 or dto.delta == float("-inf"))
+        assert dto.recurrence_relation is None and dto.recurrence_order is None
         assert dto.extra == {}   # δ objective needs no extra metric
+        if dto.p_vector is None:
+            assert dto.q_vector is None
+        else:
+            assert isinstance(dto.p_vector, tuple) and len(dto.p_vector) == minimal_handler.traj_size()
 
-    def test_objective_default_delta_no_extra(self, minimal_handler, symbols):
-        """The default ``delta`` objective is the core column — no extra metric."""
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
+    def test_trajectory_id_depends_on_start_only_deterministically(self, minimal_handler, symbols, simple_cmf):
+        """The same (start, direction) always gives the same id; a different start gives a different id."""
+        a1 = _build(minimal_handler, symbols)[0].trajectory_id
+        a2 = _build(minimal_handler, symbols)[0].trajectory_id
         direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dto = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="c", shard_id="s", cmf_name="c",
-            shard_encoding_str="enc", start=start, direction=direction,
-        )[0]
-        assert "convergence_rate" not in dto.extra
+        start_b = Position({symbols[0]: sp.Integer(2), symbols[1]: sp.Integer(3)})
+        handler_b = TrajectoryAttributesHandler.from_cmf(simple_cmf, direction, start_b, constant=e.value_sympy)
+        b = _build(handler_b, symbols, start=(2, 3))[0].trajectory_id
+        assert a1 == a2 != b
 
-    def test_objective_override_stores_as_flat_column(
-        self, minimal_handler, symbols, monkeypatch
-    ):
-        """A non-δ objective is computed within the constant scope and stored as a
-        flat ``extra`` column under its own name (δ still in the ``delta`` field)."""
+    def test_objective_override_stores_as_flat_column(self, minimal_handler, symbols, monkeypatch):
+        """A non-δ objective is computed per constant and stored as a flat column under its own name."""
         from dreamer.configs import config
         monkeypatch.setattr(config.system, "OPTIMIZATION_OBJECTIVE", "convergence_rate")
         monkeypatch.setattr(minimal_handler, "convergence_rate", lambda *a, **k: 0.375)
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dto = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="c", shard_id="s", cmf_name="c",
-            shard_encoding_str="enc", start=start, direction=direction,
-        )[0]
+        dto = _build(minimal_handler, symbols)[0]
         assert dto.extra.get("convergence_rate") == 0.375
-        # Serialised flat: the metric is a top-level column.
         assert json.loads(dto.to_json_line())["convergence_rate"] == 0.375
 
     def test_compute_recurrence_opt_in_populates_recurrence(self, minimal_handler, symbols):
         """``compute_recurrence=True`` populates the recurrence fields."""
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dto = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="c", shard_id="s", cmf_name="c",
-            shard_encoding_str="enc", start=start, direction=direction,
-            compute_recurrence=True,
-        )[0]
-        assert isinstance(dto.recurrence_relation, str)
-        assert dto.recurrence_relation != ""
+        dto = _build(minimal_handler, symbols, compute_recurrence=True)[0]
+        assert isinstance(dto.recurrence_relation, str) and dto.recurrence_relation
         assert dto.recurrence_order >= 1
-
-    def test_p_and_q_vectors_are_tuples_or_none(self, minimal_handler, symbols):
-        """p/q are per-row tuples (or ``None`` when unidentified)."""
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        direction = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        dto = build_trajectory_dtos(
-            minimal_handler,
-            cmf_id="c", shard_id="s", cmf_name="c",
-            shard_encoding_str="enc", start=start, direction=direction,
-        )[0]
-        if dto.p_vector is None:
-            assert dto.q_vector is None
-        else:
-            assert isinstance(dto.p_vector, tuple)
-            assert isinstance(dto.q_vector, tuple)
-            assert len(dto.p_vector) == minimal_handler.traj_size()
 
 
 # ---------------------------------------------------------------------------
@@ -612,206 +310,152 @@ class TestBuildTrajectoryDto:
 
 class TestSamplePairs:
 
-    def test_returns_list_of_pairs(self, simple_shard):
+    def test_pairs_start_inside_the_shard(self, simple_shard):
+        """Sampled (trajectory, start) pairs exist and every start lies in the shard."""
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
-        searcher = SerialSearcher(simple_shard, e, use_LIReC=False)
-        pairs = searcher.sample_pairs()
-        assert isinstance(pairs, list)
-        assert len(pairs) > 0
-        traj, start = pairs[0]
-        assert isinstance(traj, Position)
-        assert isinstance(start, Position)
+        pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs()
+        assert pairs
+        for traj, start in pairs:
+            assert isinstance(traj, Position) and simple_shard.in_space(start)
 
     def test_falls_back_to_origin_without_interior_point(self, simple_cmf, symbols, zero_shift):
-        """When interior_point=None, get_interior_point() returns the origin — sample_pairs uses it."""
+        """Without an interior point the shard's origin is used as the start of every pair."""
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
-        hps = [Hyperplane(symbols[0], symbols)]
-        shard_no_point = Shard(simple_cmf, e, hps, [1], zero_shift, interior_point=None)
-        # Shard.get_interior_point() falls back to origin (all-zero Position), not None.
-        # sample_pairs must succeed and use that origin as the start.
-        searcher = SerialSearcher(shard_no_point, e, use_LIReC=False)
-        pairs = searcher.sample_pairs()
-        assert len(pairs) > 0
-        origin_values = {s: sp.Integer(0) for s in symbols}
-        for _, start in pairs:
-            assert start == Position(origin_values)
-
-    def test_trajectory_pairs_are_within_shard(self, simple_shard):
-        """Every start in the returned pairs should be inside the shard."""
-        from dreamer.search.methods.hedgehog_scan import SerialSearcher
-        searcher = SerialSearcher(simple_shard, e, use_LIReC=False)
-        pairs = searcher.sample_pairs()
-        for _, start in pairs:
-            assert simple_shard.in_space(start)
+        shard_no_point = Shard(simple_cmf, e, [Hyperplane(symbols[0], symbols)], [1], zero_shift, interior_point=None)
+        pairs = SerialSearcher(shard_no_point, e, use_LIReC=False).sample_pairs()
+        assert pairs
+        origin = Position({s: sp.Integer(0) for s in symbols})
+        assert all(start == origin for _, start in pairs)
 
     def test_custom_start_is_used(self, simple_shard, symbols):
-        """Providing an explicit start returns that start in every pair."""
+        """An explicit start is the start of every returned pair."""
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
         custom_start = Position({symbols[0]: sp.Integer(2), symbols[1]: sp.Integer(2)})
-        searcher = SerialSearcher(simple_shard, e, use_LIReC=False)
-        pairs = searcher.sample_pairs(starts=custom_start)
-        starts_in_pairs = [s for _, s in pairs]
-        assert all(s == custom_start for s in starts_in_pairs)
+        pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs(starts=custom_start)
+        assert all(s == custom_start for _, s in pairs)
 
 
 # ---------------------------------------------------------------------------
-# 6. load_seen_trajectory_ids
-# ---------------------------------------------------------------------------
-
-class TestLoadSeenTrajectoryIds:
-
-    def test_returns_empty_set_for_nonexistent_file(self, tmp_path):
-        path = str(tmp_path / "nonexistent.jsonl")
-        result = load_seen_trajectory_ids(path)
-        assert result == set()
-
-    def test_reads_ids_from_existing_file(self, tmp_path):
-        path = tmp_path / "trajectories.jsonl"
-        lines = [
-            json.dumps({"trajectory_id": "aaa", "delta_estimate": 1.0}),
-            json.dumps({"trajectory_id": "bbb", "delta_estimate": 2.0}),
-            json.dumps({"trajectory_id": "ccc", "delta_estimate": 3.0}),
-        ]
-        path.write_text("\n".join(lines) + "\n")
-        ids = load_seen_trajectory_ids(str(path))
-        assert ids == {"aaa", "bbb", "ccc"}
-
-    def test_skips_malformed_lines_gracefully(self, tmp_path):
-        path = tmp_path / "partial.jsonl"
-        path.write_text(
-            json.dumps({"trajectory_id": "good"}) + "\n"
-            "NOT JSON AT ALL\n"
-            + json.dumps({"no_id_field": "x"}) + "\n"
-        )
-        ids = load_seen_trajectory_ids(str(path))
-        assert ids == {"good"}
-
-    def test_returns_set_not_list(self, tmp_path):
-        path = tmp_path / "ids.jsonl"
-        path.write_text(json.dumps({"trajectory_id": "x"}) + "\n")
-        result = load_seen_trajectory_ids(str(path))
-        assert isinstance(result, set)
-
-    def test_dedup_within_file(self, tmp_path):
-        """Duplicate ids in the file collapse to a single set entry."""
-        path = tmp_path / "dup.jsonl"
-        path.write_text(
-            json.dumps({"trajectory_id": "dup"}) + "\n"
-            + json.dumps({"trajectory_id": "dup"}) + "\n"
-        )
-        assert load_seen_trajectory_ids(str(path)) == {"dup"}
-
-
-# ---------------------------------------------------------------------------
-# 7. extended_metrics mutation on frozen TrajectoryDTO
-# ---------------------------------------------------------------------------
-
-class TestExtendedMetricsMutation:
-
-    def test_frozen_dto_extra_is_mutable(self):
-        """frozen=True blocks field reassignment but not in-place ``extra`` mutation."""
-        dto = TrajectoryDTO(
-            trajectory_id="t", cmf_id="c", shard_id="s", constant="e",
-            start_point=(0,), direction=(1,), delta=1.0,
-        )
-        dto.extra["eigenvalues"] = ["1+0j"]
-        assert dto.extra["eigenvalues"] == ["1+0j"]
-
-    def test_frozen_dto_field_reassignment_raises(self):
-        """Reassigning a field on a frozen DTO must raise FrozenInstanceError."""
-        dto = TrajectoryDTO(
-            trajectory_id="t", cmf_id="c", shard_id="s", constant="e",
-            start_point=(0,), direction=(1,), delta=1.0,
-        )
-        with pytest.raises(Exception):  # FrozenInstanceError is a dataclasses internal
-            dto.trajectory_id = "new_id"
-
-
-# ---------------------------------------------------------------------------
-# 8. JSONL Exporter / Importer round-trip
+# 6. JSONL storage: Exporter / Importer, seen-id loading, merge-on-read
 # ---------------------------------------------------------------------------
 
 def _make_dto(trajectory_id: str = "t1", delta: float = 1.0, constant: str = "e") -> TrajectoryDTO:
     """Build a minimal flat per-(traj, constant) TrajectoryDTO."""
     return TrajectoryDTO(
-        trajectory_id=trajectory_id,
-        cmf_id="cmf",
-        shard_id="shard",
-        constant=constant,
-        start_point=(1, 2),
-        direction=(0, 1),
-        recurrence_relation="a*f(n) + b*f(n-1) = 0",
-        recurrence_order=1,
-        identified=True,
-        delta=delta,
+        trajectory_id=trajectory_id, cmf_id="cmf", shard_id="shard", constant=constant,
+        start_point=(1, 2), direction=(0, 1), recurrence_relation="a*f(n) + b*f(n-1) = 0",
+        recurrence_order=1, identified=True, delta=delta,
     )
 
 
-class TestJsonlRoundTrip:
-    """Exporter.export(JSONL) writes a file Importer.imprt(JSONL) reads back."""
+class TestJsonlStorage:
 
-    def test_jsonl_export_then_import_dtos(self, tmp_path):
+    def test_export_then_import_dtos(self, tmp_path):
+        """DTOs exported as JSONL come back in order and rebuild into equal DTOs."""
         dtos = [_make_dto("a", 1.0), _make_dto("b", 2.0), _make_dto("c", 3.0)]
-        Exporter.export(
-            root=str(tmp_path), f_name="traj", fmt=Formats.JSONL, data=dtos,
-        )
-        path = tmp_path / "traj.jsonl"
-        assert path.exists()
-        records = Importer.imprt(str(path))
-        assert len(records) == 3
-        ids = [r["trajectory_id"] for r in records]
-        assert ids == ["a", "b", "c"]
-        deltas = [r["delta"] for r in records]
-        assert deltas == [1.0, 2.0, 3.0]
+        Exporter.export(root=str(tmp_path), f_name="traj", fmt=Formats.JSONL, data=dtos)
+        records = Importer.imprt(str(tmp_path / "traj.jsonl"))
+        assert [r["trajectory_id"] for r in records] == ["a", "b", "c"]
+        assert [r["delta"] for r in records] == [1.0, 2.0, 3.0]
+        assert [TrajectoryDTO.from_dict(r) for r in records] == dtos
 
-    def test_jsonl_export_then_dto_from_dict(self, tmp_path):
-        """Records returned by Importer can be rebuilt into typed DTOs."""
-        original = _make_dto("rebuild_me", 4.2)
-        Exporter.export(
-            root=str(tmp_path), f_name="t", fmt=Formats.JSONL, data=[original],
-        )
-        records = Importer.imprt(str(tmp_path / "t.jsonl"))
-        restored = TrajectoryDTO.from_dict(records[0])
-        assert restored == original
-
-    def test_jsonl_export_accepts_plain_dicts(self, tmp_path):
-        """Items without to_json_line() fall back to json.dumps."""
-        data = [{"a": 1}, {"a": 2}]
-        Exporter.export(root=str(tmp_path), f_name="d", fmt=Formats.JSONL, data=data)
-        records = Importer.imprt(str(tmp_path / "d.jsonl"))
-        assert records == data
-
-    def test_jsonl_export_rejects_non_iterable(self, tmp_path):
+    def test_export_plain_dicts_and_reject_non_iterable(self, tmp_path):
+        """Plain dicts are exported with json.dumps; a non-iterable payload raises TypeError."""
+        Exporter.export(root=str(tmp_path), f_name="d", fmt=Formats.JSONL, data=[{"a": 1}, {"a": 2}])
+        assert Importer.imprt(str(tmp_path / "d.jsonl")) == [{"a": 1}, {"a": 2}]
         with pytest.raises(TypeError):
-            Exporter.export(
-                root=str(tmp_path), f_name="bad", fmt=Formats.JSONL, data=42,
-            )
+            Exporter.export(root=str(tmp_path), f_name="bad", fmt=Formats.JSONL, data=42)
 
-    def test_jsonl_import_skips_malformed_lines(self, tmp_path):
+    def test_import_skips_malformed_and_blank_lines(self, tmp_path):
+        """A crash-truncated or corrupt line is skipped, not fatal; an empty file gives []."""
         path = tmp_path / "mixed.jsonl"
-        path.write_text(
-            json.dumps({"x": 1}) + "\n"
-            "completely not json\n"
-            + json.dumps({"x": 2}) + "\n"
-            "\n"  # blank line ignored
-        )
-        records = Importer.imprt(str(path))
-        assert records == [{"x": 1}, {"x": 2}]
+        path.write_text(json.dumps({"x": 1}) + "\ncompletely not json\n" + json.dumps({"x": 2}) + "\n\n")
+        assert Importer.imprt(str(path)) == [{"x": 1}, {"x": 2}]
+        (tmp_path / "empty.jsonl").write_text("")
+        assert Importer.imprt(str(tmp_path / "empty.jsonl")) == []
 
-    def test_jsonl_import_empty_file(self, tmp_path):
-        path = tmp_path / "empty.jsonl"
-        path.write_text("")
-        assert Importer.imprt(str(path)) == []
+    def test_importer_merge_combines_rows_of_one_trajectory(self, tmp_path):
+        """``merge=True`` folds patch rows into their base row; ``merge=False`` returns every line."""
+        path = tmp_path / "t.jsonl"
+        rows = [{"trajectory_id": "t1", "constant": "e", "delta": 1.0, "eigenvalues": ["1"]},
+                {"trajectory_id": "t1", "constant": "e", "spectral_gap": 0.3},
+                {"trajectory_id": "t2", "constant": "e", "delta": 2.0}]
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        merged = Importer._read_jsonl(str(path), merge=True)
+        assert len(merged) == 2
+        t1 = next(r for r in merged if r["trajectory_id"] == "t1")
+        assert (t1["delta"], t1["eigenvalues"], t1["spectral_gap"]) == (1.0, ["1"], 0.3)
+        assert len(Importer._read_jsonl(str(path), merge=False)) == 3
+
+    def test_load_seen_trajectory_ids(self, tmp_path):
+        """Ids of a file as a set: duplicates collapse, malformed / id-less lines are skipped, missing file → empty."""
+        assert load_seen_trajectory_ids(str(tmp_path / "nonexistent.jsonl")) == set()
+        path = tmp_path / "t.jsonl"
+        path.write_text(
+            json.dumps({"trajectory_id": "aaa"}) + "\n" + json.dumps({"trajectory_id": "bbb"}) + "\n"
+            + "NOT JSON AT ALL\n" + json.dumps({"no_id_field": "x"}) + "\n"
+            + json.dumps({"trajectory_id": "aaa"}) + "\n"
+        )
+        assert load_seen_trajectory_ids(str(path)) == {"aaa", "bbb"}
+
+    def test_load_seen_trajectories_merges_patches(self, tmp_path):
+        """Rows of one (trajectory, constant) merge left to right (later wins, new columns added, a patch without a
+        base is kept); other constants of the trajectory stay separate rows; a missing file gives {}."""
+        assert load_seen_trajectories(str(tmp_path / "nonexistent.jsonl")) == {}
+        path = tmp_path / "t.jsonl"
+        rows = [
+            {"trajectory_id": "t", "constant": "e", "delta": 1.0, "eigenvalues": ["old"], "a": 1},
+            {"trajectory_id": "t", "constant": "e", "b": 2, "eigenvalues": ["new"]},
+            {"trajectory_id": "t", "constant": "e", "delta": 9.9, "c": 3},
+            {"trajectory_id": "t", "constant": "log2", "delta": 0.2},
+            {"trajectory_id": "orphan", "constant": "e", "spectral_gap": 0.5},
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        seen = load_seen_trajectories(str(path))
+        assert set(seen) == {"t", "orphan"}
+        assert set(seen["t"]) == {"e", "log2"}
+        m = seen["t"]["e"]
+        assert (m["a"], m["b"], m["c"], m["delta"], m["eigenvalues"]) == (1, 2, 3, 9.9, ["new"])
+        assert seen["t"]["log2"]["delta"] == 0.2
+        assert seen["orphan"]["e"]["spectral_gap"] == 0.5
+
+    def test_stale_patch_after_fresh_row_keeps_value_and_fingerprint_paired(self, tmp_path, monkeypatch):
+        """Merge-on-read is last-write-wins per attribute, so a stale patch appended after a fresh row overrides it — but
+        only together with its own (old) fingerprint: the reuse check then recomputes that attribute and still reuses
+        the fresh ones (a fresh fingerprint left on a stale value would be reused silently)."""
+        from dreamer.configs import config
+        from dreamer.utils.storage.attribute_fingerprints import stale_attributes
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "strict")
+        fresh = {n: attribute_fingerprint(n, 1000) for n in ("eigenvalues", "gcd_slope")}
+        rows = [
+            {"trajectory_id": "t", "constant": "e", "eigenvalues": ["fresh"], "gcd_slope": 0.5, "fingerprints": fresh},
+            {"trajectory_id": "t", "constant": "e", "eigenvalues": ["stale"], "fingerprints": {"eigenvalues": "old"}},
+        ]
+        path = tmp_path / "t.jsonl"
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        m = load_seen_trajectories(str(path))["t"]["e"]
+        assert m["eigenvalues"] == ["stale"] and m["fingerprints"] == {**fresh, "eigenvalues": "old"}
+        assert stale_attributes(m, ["eigenvalues", "gcd_slope"], 1000) == ["eigenvalues"]
+
+    def test_writer_helpers(self, tmp_path):
+        """``sink_item_dto`` unwraps ``(matrix, constant, record)`` items; ``write_jsonl_line`` writes a dict patch as
+        one JSON line."""
+        from dreamer.utils.multi_processing import sink_item_dto, write_jsonl_line
+        patch = {"trajectory_id": "p1", "constant": "e", "spectral_gap": 0.7}
+        assert sink_item_dto((None, None, patch)) is patch
+        assert sink_item_dto(patch) is patch
+        with open(tmp_path / "out.jsonl", "a") as fout:
+            write_jsonl_line(patch, fout)
+        assert _jsonl_lines(tmp_path / "out.jsonl") == [patch]
 
 
 # ---------------------------------------------------------------------------
-# 8b. pFq coboundary fast eigenvalue path
+# 7. pFq coboundary fast eigenvalue path
 # ---------------------------------------------------------------------------
 
 class TestCoboundaryEigenvalues:
-    """The pFq coboundary fast path must reproduce the generic symbolic
-    ``sorted_eigenvals`` exactly, for both walk types, and fall back cleanly
-    when the CMF is not a pFq (or the originating CMF/trajectory is absent)."""
+    """The pFq coboundary fast path reproduces the generic symbolic eigenvalues for both walk types, and falls back
+    when the CMF is not a pFq or no CMF / trajectory is stored."""
 
     @staticmethod
     def _abs_sorted(eigs):
@@ -819,25 +463,19 @@ class TestCoboundaryEigenvalues:
 
     @pytest.mark.parametrize("walk_type", [1, 2])
     def test_fast_path_matches_generic(self, walk_type):
+        """4F3 eigenvalue moduli of the fast path equal the generic route's to 1e-7."""
         cmf = rt_pFq(4, 3, sp.Integer(1))
         x = sp.symbols("x:4")
         y = sp.symbols("y:3")
-        start = Position({x[0]: 1, x[1]: 1, x[2]: 2, x[3]: 2,
-                          y[0]: 3, y[1]: 3, y[2]: 3})
-        traj = Position({x[0]: 1, x[1]: 2, x[2]: 3, x[3]: 4,
-                         y[0]: 5, y[1]: 6, y[2]: 8})
+        start = Position({x[0]: 1, x[1]: 1, x[2]: 2, x[3]: 2, y[0]: 3, y[1]: 3, y[2]: 3})
+        traj = Position({x[0]: 1, x[1]: 2, x[2]: 3, x[3]: 4, y[0]: 5, y[1]: 6, y[2]: 8})
 
-        h_fast = TrajectoryAttributesHandler.from_cmf(
-            cmf, traj, start, constant=None, walk_type=walk_type,
-        )
+        h_fast = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=None, walk_type=walk_type)
         fast = h_fast.sorted_eigenvalues()
         assert h_fast._exact_poincare_eigenvalues() is not None  # fast path engaged
 
-        # Force the generic path by dropping the stored CMF.
-        h_gen = TrajectoryAttributesHandler.from_cmf(
-            cmf, traj, start, constant=None, walk_type=walk_type,
-        )
-        h_gen._cmf = None
+        h_gen = TrajectoryAttributesHandler.from_cmf(cmf, traj, start, constant=None, walk_type=walk_type)
+        h_gen._cmf = None  # force the generic path
         h_gen.clear_cache()
         generic = h_gen.sorted_eigenvalues()
 
@@ -847,16 +485,9 @@ class TestCoboundaryEigenvalues:
             assert abs(a - b) <= 1e-7 * max(1.0, a)
 
     @pytest.mark.parametrize("walk_type", [1, 2])
-    @pytest.mark.parametrize("global_dps", [8, 15])
-    def test_independent_of_global_mpmath_precision(self, walk_type, global_dps):
-        """The eigenvalues must not depend on the process-global ``mp.dps``.
-
-        LIReC sets ``mpmath.mp.dps`` globally, so a pool worker's precision depends
-        on the tasks it ran before; eigenvalue-derived attributes then differed
-        between runs with different worker histories (found comparing sequential
-        vs concurrent SA shards: dps 15 gave a float64-rounded λ, dps 8 a λ wrong
-        from the 10th digit).  Real case: 2F1(-1), log 2 shard.
-        """
+    def test_independent_of_global_mpmath_precision(self, walk_type):
+        """Eigenvalues agree to 25 digits whatever the process-global ``mp.dps`` (8 or 15) — LIReC sets it globally, so
+        pool workers once gave history-dependent λ (2F1(-1) log 2 shard)."""
         import mpmath as mp
         cmf = rt_pFq(2, 1, sp.Integer(-1))
         x = sp.symbols("x:2")
@@ -874,214 +505,120 @@ class TestCoboundaryEigenvalues:
         try:
             mp.mp.dps = 50
             ref = eigs()
-            mp.mp.dps = global_dps
-            got = eigs()
+            for global_dps in (8, 15):
+                mp.mp.dps = global_dps
+                got = eigs()
+                assert len(got) == len(ref)
+                for a, b in zip(got, ref):
+                    assert abs(a - b) <= sp.Float(10, 30) ** -25 * max(1, abs(b)), global_dps
         finally:
             mp.mp.dps = saved
-        assert len(got) == len(ref)
-        for a, b in zip(got, ref):
-            assert abs(a - b) <= sp.Float(10, 30) ** -25 * max(1, abs(b))
 
-    def test_non_pfq_falls_back(self, minimal_handler):
-        """A handler whose CMF is not a pFq returns None from the fast path
-        (and still produces eigenvalues via the generic route)."""
+    def test_falls_back_without_pfq(self, minimal_handler):
+        """A non-pFq CMF, or a handler built from a bare matrix, skips the fast path; the generic route still works."""
         minimal_handler._cmf = object()  # not a pFq
         minimal_handler.clear_cache()
         assert minimal_handler._exact_poincare_eigenvalues() is None
         assert minimal_handler.sorted_eigenvalues() is not None
 
-    def test_matrix_only_handler_falls_back(self):
-        """A handler built directly from a matrix (no CMF/trajectory stored)
-        cannot use the fast path."""
         cmf = rt_pFq(2, 1, sp.Integer(1))
         x = sp.symbols("x:2")
         y = sp.symbols("y:1")
-        start = Position({x[0]: 1, x[1]: 1, y[0]: 2})
-        traj = Position({x[0]: 1, x[1]: 1, y[0]: 1})
-        tmat = cmf.trajectory_matrix(traj, start)
-        h = TrajectoryAttributesHandler(tmat)
-        assert h._exact_poincare_eigenvalues() is None
+        tmat = cmf.trajectory_matrix(Position({x[0]: 1, x[1]: 1, y[0]: 1}), Position({x[0]: 1, x[1]: 1, y[0]: 2}))
+        assert TrajectoryAttributesHandler(tmat)._exact_poincare_eigenvalues() is None
 
 
 class TestConvergenceRate:
-    """The single system-wide ``convergence_rate`` definition:
-    ``approximated_digits_per_step / ||trajectory||_2``."""
+    """``convergence_rate = approximated_digits_per_step / ||trajectory||_2``."""
 
     def test_equals_per_step_over_direction_norm(self, minimal_handler, monkeypatch):
-        """convergence_rate == approximated_digits_per_step / ||v||_2.
-
-        Formula check, independent of LIReC availability: pin the per-step gain
-        to a known value and confirm the handler divides by the Euclidean norm of
-        the direction.  The minimal handler's direction is (1, 1), so the norm is
-        exactly sqrt(2).
-        """
-        monkeypatch.setattr(
-            minimal_handler, "approximated_digits_per_step", lambda *a, **k: 8.0
-        )
+        """With the per-step gain pinned to 8, the rate on direction (1, 1) is 8/√2 (also through the registry)."""
+        monkeypatch.setattr(minimal_handler, "approximated_digits_per_step", lambda *a, **k: 8.0)
         minimal_handler.clear_cache()
-        norm = math.sqrt(2.0)  # direction (1, 1)
-        assert minimal_handler.convergence_rate() == pytest.approx(8.0 / norm)
+        assert minimal_handler.convergence_rate() == pytest.approx(8.0 / math.sqrt(2.0))
+        assert compute_attribute(minimal_handler, "convergence_rate") == pytest.approx(8.0 / math.sqrt(2.0))
 
-    def test_real_chain_matches_when_identified(self, minimal_handler):
-        """When the full spectral chain is available, the stored relationship
-        ``rate · ||v||_2 == approximated_digits_per_step`` holds end-to-end.
+    def test_real_chain_matches_on_identified_ray(self, kami_handler):
+        """End to end on an identified ray: rate · ||v||_2 == approximated_digits_per_step, ||(-4, 8, 5)|| = √105."""
+        per_step = kami_handler.approximated_digits_per_step(KAMI_DEPTH)
+        rate = kami_handler.convergence_rate(KAMI_DEPTH)
+        assert per_step is not None and rate is not None
+        assert abs(rate - per_step / math.sqrt(105.0)) <= 1e-12 * max(1.0, abs(per_step))
 
-        Skipped in environments without a reachable LIReC database (the handler
-        cannot identify, so ``approximated_digits_per_step`` is ``None``).
-        """
-        per_step = minimal_handler.approximated_digits_per_step()
-        if per_step is None:
-            pytest.skip("no identification available (LIReC DB unreachable)")
-        rate = minimal_handler.convergence_rate()
-        assert rate is not None
-        norm = math.sqrt(2.0)  # direction (1, 1)
-        assert abs(rate - per_step / norm) <= 1e-12 * max(1.0, abs(per_step))
-
-    def test_none_when_per_step_unavailable(self, minimal_handler, monkeypatch):
-        """A ``None`` per-step gain (non-identified / no eigenvalue pair)
-        propagates to ``None`` rather than raising."""
-        monkeypatch.setattr(
-            minimal_handler, "approximated_digits_per_step", lambda *a, **k: None
-        )
+    def test_none_when_unavailable(self, minimal_handler, monkeypatch):
+        """A missing per-step gain, or no stored direction (bare-matrix handler), gives None instead of raising."""
+        monkeypatch.setattr(minimal_handler, "approximated_digits_per_step", lambda *a, **k: None)
         minimal_handler.clear_cache()
         assert minimal_handler.convergence_rate() is None
 
-    def test_matrix_only_handler_returns_none(self):
-        """No stored trajectory direction ⇒ cannot normalise ⇒ None
-        (never a division by a missing norm)."""
         cmf = rt_pFq(2, 1, sp.Integer(1))
         x = sp.symbols("x:2")
         y = sp.symbols("y:1")
-        start = Position({x[0]: 1, x[1]: 1, y[0]: 2})
-        traj = Position({x[0]: 1, x[1]: 1, y[0]: 1})
-        tmat = cmf.trajectory_matrix(traj, start)
-        h = TrajectoryAttributesHandler(tmat, constant=e.value_sympy)
-        assert h.convergence_rate() is None
-
-    def test_registry_matches_handler(self, minimal_handler):
-        """The registry entry is a thin float wrapper over the handler method."""
-        from_registry = compute_attribute(minimal_handler, "convergence_rate")
-        direct = minimal_handler.convergence_rate()
-        assert from_registry == pytest.approx(direct)
+        tmat = cmf.trajectory_matrix(Position({x[0]: 1, x[1]: 1, y[0]: 1}), Position({x[0]: 1, x[1]: 1, y[0]: 2}))
+        assert TrajectoryAttributesHandler(tmat, constant=e.value_sympy).convergence_rate() is None
 
 
 # ---------------------------------------------------------------------------
-# 9. Central attribute registry
+# 8. Central attribute registry
 # ---------------------------------------------------------------------------
 
 class TestAttributeRegistry:
 
     def test_known_attributes_are_registered(self):
-        """Every public handler method that yields JSON-safe output must
-        be reachable through the registry — keeps the registry in sync
-        with :class:`TrajectoryAttributesHandler`'s public surface."""
+        """Every public JSON-safe handler attribute and every default TIER2_ATTRIBUTES name is in the registry."""
+        from dreamer.configs.search import search_config
         expected = {
-            # Tier-1 — core scalars / vectors.
-            "delta", "order", "formula", "identified",
-            "p_vector", "q_vector", "traj_size", "projection_column",
-            # Tier-2 — heavier numerical / spectral attributes.
-            "eigenvalues", "eigenvalue_errors", "spectral_gap", "gcd_slope",
-            "coeff_degrees",
-            "approximated_digits_per_step", "digits_approximation", "convergence_rate",
-            "precision_at",
-            "companion_coboundary_rank",
-            "delta_prediction", "error_formula_ratio",
-            # Tier-3 — symbolic / expensive attributes.
-            # "asymptotics",  # commented out in the registry (WIP)
-            "delta_sequence", "digits_per_step",
-            "digits_computed", "avg_computed_digits_per_step",
+            "delta", "order", "formula", "identified", "p_vector", "q_vector", "traj_size", "projection_column",
+            "eigenvalues", "eigenvalue_errors", "spectral_gap", "gcd_slope", "coeff_degrees",
+            "approximated_digits_per_step", "digits_approximation", "convergence_rate", "precision_at",
+            "companion_coboundary_rank", "delta_prediction", "error_formula_ratio",
+            "delta_sequence", "digits_per_step", "digits_computed", "avg_computed_digits_per_step",
             "relation", "recurrence_coeffs",
         }
         assert expected <= set(ATTRIBUTE_REGISTRY)
+        for spec in search_config.TIER2_ATTRIBUTES:
+            assert attribute_name(spec) in ATTRIBUTE_REGISTRY, spec
 
-    def test_unknown_attribute_raises_keyerror(self, minimal_handler):
-        with pytest.raises(KeyError, match="not_a_real_attr"):
-            compute_attribute(minimal_handler, "not_a_real_attr")
-
-    def test_compute_attribute_delta_is_finite_float(self, minimal_handler):
-        """``delta`` is a float — either finite or the -inf sentinel."""
-        value = compute_attribute(minimal_handler, "delta")
-        assert isinstance(value, float)
-        assert np.isfinite(value) or value == float("-inf")
-
-    def test_compute_attribute_identified_is_bool(self, minimal_handler):
-        """``identified`` resolves through the registry to a Python bool.
-
-        Because ``identified`` is derived from ``_pq_vector()`` (rather
-        than tracked as a separate flag), the registry path produces the
-        same result regardless of when it's called relative to other
-        attributes.
-        """
-        value = compute_attribute(minimal_handler, "identified")
-        assert isinstance(value, bool)
-
-    def test_identified_independent_of_call_order(self, simple_cmf, simple_shard, symbols):
-        """Asking for ``identified`` before any other attribute must match
-        asking for it after.
-
-        Builds two fresh handlers from the same fixture: computes
-        ``identified`` first on one (registry-driven, before delta/p_vector),
-        and last on the other (after ``p_vector`` ran the identification
-        path).  Both must agree — that's the order-independence the
-        derived-from-``_pq_vector`` design guarantees.
-        """
-        traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        start = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
-        kwargs = dict(constant=e.value_sympy, searchable=simple_shard)
-        h_first = TrajectoryAttributesHandler.from_cmf(simple_cmf, traj, start, **kwargs)
-        h_last = TrajectoryAttributesHandler.from_cmf(simple_cmf, traj, start, **kwargs)
-
-        ident_first = compute_attribute(h_first, "identified")  # before anything else
-        h_last.p_vector()
-        ident_last = compute_attribute(h_last, "identified")
-
-        assert ident_first == ident_last
-
-    def test_compute_attributes_collects_dict(self, minimal_handler):
-        out = compute_attributes(minimal_handler, ("delta", "order", "formula"))
-        assert set(out) == {"delta", "order", "formula"}
-        assert isinstance(out["delta"], float)
-        assert isinstance(out["order"], int)
-        assert isinstance(out["formula"], str)
-
-    def test_compute_attributes_empty_list(self, minimal_handler):
-        assert compute_attributes(minimal_handler, ()) == {}
-
-    def test_compute_attributes_stores_error_by_default(self, minimal_handler):
-        """A failing computation is captured as <name>_error, others still run."""
-        register_attribute("always_fails", lambda _h: (_ for _ in ()).throw(ValueError("boom")))
-        try:
-            out = compute_attributes(minimal_handler, ("delta", "always_fails"))
-            assert "delta" in out
-            assert "always_fails_error" in out
-            assert "boom" in out["always_fails_error"]
-        finally:
-            del ATTRIBUTE_REGISTRY["always_fails"]
-
-    def test_compute_attributes_raises_when_requested(self, minimal_handler):
-        register_attribute("always_fails", lambda _h: (_ for _ in ()).throw(ValueError("boom")))
-        try:
-            with pytest.raises(ValueError):
-                compute_attributes(minimal_handler, ("always_fails",), on_error="raise")
-        finally:
-            del ATTRIBUTE_REGISTRY["always_fails"]
-
-    def test_register_attribute_then_use(self, minimal_handler):
+    def test_register_custom_and_unknown_raises(self, minimal_handler):
+        """A registered attribute is computable by name; an unknown name raises KeyError naming it."""
         register_attribute("custom_const", lambda _h: 42)
         try:
             assert compute_attribute(minimal_handler, "custom_const") == 42
         finally:
             del ATTRIBUTE_REGISTRY["custom_const"]
+        with pytest.raises(KeyError, match="not_a_real_attr"):
+            compute_attribute(minimal_handler, "not_a_real_attr")
+
+    def test_compute_attributes_collects_typed_dict(self, minimal_handler):
+        """``compute_attributes`` returns exactly the requested names with their types; () gives {}."""
+        out = compute_attributes(minimal_handler, ("delta", "order", "formula"))
+        assert set(out) == {"delta", "order", "formula"}
+        assert isinstance(out["delta"], float) and isinstance(out["order"], int) and isinstance(out["formula"], str)
+        assert compute_attributes(minimal_handler, ()) == {}
+
+    def test_compute_attributes_error_policy(self, minimal_handler):
+        """A failing attribute is stored as ``<name>_error`` while the others still run; ``on_error="raise"`` raises."""
+        register_attribute("always_fails", lambda _h: (_ for _ in ()).throw(ValueError("boom")))
+        try:
+            out = compute_attributes(minimal_handler, ("delta", "always_fails"))
+            assert "delta" in out and "boom" in out["always_fails_error"]
+            with pytest.raises(ValueError):
+                compute_attributes(minimal_handler, ("always_fails",), on_error="raise")
+        finally:
+            del ATTRIBUTE_REGISTRY["always_fails"]
+
+    def test_identified_independent_of_call_order(self, simple_cmf, simple_shard, symbols):
+        """``identified`` asked first (before δ / p) equals ``identified`` asked after ``p_vector``."""
+        traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
+        kwargs = dict(constant=e.value_sympy, searchable=simple_shard)
+        h_first = TrajectoryAttributesHandler.from_cmf(simple_cmf, traj, traj, **kwargs)
+        h_last = TrajectoryAttributesHandler.from_cmf(simple_cmf, traj, traj, **kwargs)
+        ident_first = compute_attribute(h_first, "identified")
+        h_last.p_vector()
+        assert ident_first == compute_attribute(h_last, "identified")
 
     def test_registry_outputs_are_json_serializable(self, minimal_handler):
-        """Every default-registered attribute must yield JSON-safe output.
-
-        Round-trips every entry through ``json.dumps`` — catches any new
-        registry entry whose serializer leaks SymPy / mpmath / numpy.
-        Per-attribute failures (e.g. expensive ones unable to compute on
-        a degenerate fixture) are tolerated; what matters is that the
-        returned value is JSON-safe when computation succeeds.
-        """
+        """Every registered attribute that computes on the fixture yields JSON-safe output (no SymPy / mpmath leak)."""
         for name in ATTRIBUTE_REGISTRY:
             try:
                 value = compute_attribute(minimal_handler, name)
@@ -1091,13 +628,12 @@ class TestAttributeRegistry:
 
 
 # ---------------------------------------------------------------------------
-# 9b. Conditional attribute computation — predicates and (name, predicate) specs
+# 9. Conditional attribute computation — predicates and (name, predicate) specs
 # ---------------------------------------------------------------------------
 
 class TestConditionalAttributes:
-    """``compute_attributes`` accepts mixed string / ``(name, predicate)``
-    specs.  Predicates may be callables or string keys into PREDICATES.
-    """
+    """``compute_attributes`` accepts mixed string / ``(name, predicate)`` specs; predicates are callables (handler,
+    or handler + context) or names in PREDICATES."""
 
     def test_attribute_name_extracts_from_string_and_tuple(self):
         """``attribute_name`` returns the bare name for both spec forms."""
@@ -1105,497 +641,227 @@ class TestConditionalAttributes:
         assert attribute_name(("eigenvalues", "if_identified")) == "eigenvalues"
         assert attribute_name(("eigenvalues", lambda _h: True)) == "eigenvalues"
 
-    def test_if_identified_predicate_registered(self):
-        """The default ``if_identified`` predicate exists and tracks the handler."""
-        assert "if_identified" in PREDICATES
+    def test_mixed_spec_list(self, minimal_handler):
+        """Strings always compute; a truthy predicate computes; a falsy one omits the attribute (no ``_error``)."""
+        out = compute_attributes(minimal_handler, (
+            "order", ("formula", lambda _h: True), ("delta", lambda _h: False),
+        ))
+        assert set(out) == {"order", "formula"}
 
     def test_unknown_predicate_name_raises(self, minimal_handler):
-        """A misspelled predicate name must fail loudly (matches the
-        attribute-name policy)."""
+        """A misspelled predicate name fails loudly."""
         with pytest.raises(KeyError, match="no_such_predicate"):
-            compute_attributes(
-                minimal_handler,
-                (("eigenvalues", "no_such_predicate"),),
-            )
+            compute_attributes(minimal_handler, (("eigenvalues", "no_such_predicate"),))
 
-    def test_predicate_true_runs_attribute(self, minimal_handler):
-        """A truthy predicate produces the attribute in the output dict."""
-        out = compute_attributes(
-            minimal_handler,
-            (("order", lambda _h: True),),
-        )
-        assert "order" in out
-        assert isinstance(out["order"], int)
-
-    def test_predicate_false_skips_attribute(self, minimal_handler):
-        """A falsy predicate omits the attribute entirely — no value, no
-        ``<name>_error``: the signal is "we decided not to compute"."""
-        out = compute_attributes(
-            minimal_handler,
-            (("order", lambda _h: False),),
-        )
-        assert out == {}
-
-    def test_mixed_spec_list(self, minimal_handler):
-        """Plain strings and tuples can coexist in one specs list."""
-        out = compute_attributes(
-            minimal_handler,
-            (
-                "order",
-                ("formula", lambda _h: True),
-                ("delta", lambda _h: False),
-            ),
-        )
-        assert "order" in out
-        assert "formula" in out
-        assert "delta" not in out
-
-    def test_if_identified_gates_on_handler(self, minimal_handler):
-        """The named ``if_identified`` predicate gates on the handler's
-        own identification status.  Whichever way it evaluates, the
-        attribute presence in the output must agree."""
-        out = compute_attributes(
-            minimal_handler,
-            (("order", "if_identified"),),
-        )
+    def test_named_predicates(self, minimal_handler):
+        """``if_identified`` and ``if_has_degree_2`` gate on the handler; a user-registered name is honoured."""
+        out = compute_attributes(minimal_handler, (("order", "if_identified"),))
         assert ("order" in out) == minimal_handler.identified()
-
-    def test_register_predicate_then_use(self, minimal_handler):
-        """User-registered named predicates are honoured by ``compute_attributes``."""
+        expected = 2 in minimal_handler.coeff_degrees()
+        out = compute_attributes(minimal_handler, (("order", "if_has_degree_2"),))
+        assert ("order" in out) == expected
         register_predicate("always_yes", lambda _h: True)
         try:
-            out = compute_attributes(
-                minimal_handler,
-                (("order", "always_yes"),),
-            )
-            assert "order" in out
+            assert "order" in compute_attributes(minimal_handler, (("order", "always_yes"),))
         finally:
             del PREDICATES["always_yes"]
 
-    # ------------------------------------------------------------------
-    # Handler-only complex predicate (no shard context needed)
-    # ------------------------------------------------------------------
-
-    def test_if_has_degree_2_built_in(self, minimal_handler):
-        """``if_has_degree_2`` is shipped and tracks ``coeff_degrees()``."""
-        assert "if_has_degree_2" in PREDICATES
-        try:
-            expected = 2 in minimal_handler.coeff_degrees()
-        except Exception:
-            pytest.skip("coeff_degrees() unavailable on the fixture")
-        out = compute_attributes(
-            minimal_handler,
-            (("order", "if_has_degree_2"),),
-        )
-        assert ("order" in out) == expected
-
-    def test_inline_handler_only_complex_predicate(self, minimal_handler):
-        """A user-supplied lambda answering a structural question works the
-        same as a named predicate.  Demonstrates the "polynomial coefficient
-        of degree k" idiom for arbitrary ``k``."""
-        try:
-            degrees = minimal_handler.coeff_degrees()
-        except Exception:
-            pytest.skip("coeff_degrees() unavailable on the fixture")
-        expected = 1 in degrees
-        out = compute_attributes(
-            minimal_handler,
-            (("order", lambda h: 1 in h.coeff_degrees()),),
-        )
-        assert ("order" in out) == expected
-
-    # ------------------------------------------------------------------
-    # Context-aware (shard-level) predicate
-    # ------------------------------------------------------------------
-
-    def test_context_aware_predicate_uses_two_args(self, minimal_handler):
-        """Predicates with arity 2 receive ``(handler, context)``.  Single-arg
-        predicates registered in the same list still take only the handler —
-        proving the dispatch is per-predicate, not per-call."""
+    def test_context_aware_predicate(self, minimal_handler):
+        """A two-argument predicate receives ``(handler, context)`` and gates on the context."""
         seen = {}
+
         def gate(h, ctx):
-            seen["h"] = h
-            seen["ctx"] = ctx
+            seen["h"], seen["ctx"] = h, ctx
             return ctx.get("go", False)
 
-        out = compute_attributes(
-            minimal_handler,
-            (("order", gate),),
-            context={"go": True, "marker": "ok"},
-        )
+        out = compute_attributes(minimal_handler, (("order", gate),), context={"go": True, "marker": "ok"})
         assert "order" in out
-        assert seen["h"] is minimal_handler
-        assert seen["ctx"] == {"go": True, "marker": "ok"}
+        assert seen["h"] is minimal_handler and seen["ctx"] == {"go": True, "marker": "ok"}
+        assert compute_attributes(minimal_handler, (("order", gate),), context={"go": False}) == {}
 
-    def test_context_aware_predicate_false_skips(self, minimal_handler):
-        """A falsy two-arg predicate omits the attribute."""
-        out = compute_attributes(
-            minimal_handler,
-            (("order", lambda _h, ctx: ctx.get("go", False)),),
-            context={"go": False},
-        )
-        assert out == {}
-
-    def test_if_top_n_delta_named_predicate(self, minimal_handler):
-        """``if_top_n_delta`` is the shipped shard-level predicate; verifies
-        the canonical context shape ``{trajectory_id, top_n_ids}``."""
-        assert "if_top_n_delta" in PREDICATES
-        ctx_in = {"trajectory_id": "winner", "top_n_ids": {"winner", "other"}}
-        out_in = compute_attributes(
-            minimal_handler,
-            (("order", "if_top_n_delta"),),
-            context=ctx_in,
-        )
-        assert "order" in out_in
-
-        ctx_out = {"trajectory_id": "loser", "top_n_ids": {"winner"}}
-        out_out = compute_attributes(
-            minimal_handler,
-            (("order", "if_top_n_delta"),),
-            context=ctx_out,
-        )
-        assert "order" not in out_out
-
-    def test_top_n_pattern_end_to_end(self, minimal_handler):
-        """End-to-end exercise of the "compute extras for top-N" idiom.
-
-        Models a tiny shard with three pre-computed records; selects the
-        top-2 by delta; runs ``compute_attributes`` once per record with a
-        context built from that selection.  Only the top-2 should get the
-        gated attribute computed.
-        """
-        records = [
-            {"trajectory_id": "t1", "delta_estimate": 0.3},
-            {"trajectory_id": "t2", "delta_estimate": 1.7},
-            {"trajectory_id": "t3", "delta_estimate": 2.5},
-        ]
-        top_n_ids = {
-            r["trajectory_id"]
-            for r in sorted(records, key=lambda r: -r["delta_estimate"])[:2]
-        }
-        # Reusing the same handler is fine — the predicate only cares about
-        # the trajectory_id we thread through the context.
-        results = {}
-        for r in records:
-            ctx = {"trajectory_id": r["trajectory_id"], "top_n_ids": top_n_ids}
-            results[r["trajectory_id"]] = compute_attributes(
-                minimal_handler,
-                ("delta_estimate" not in r and "delta" or "order", ("formula", "if_top_n_delta")),
-                context=ctx,
+    def test_top_n_delta_selects_only_top_records(self, minimal_handler):
+        """``if_top_n_delta`` computes the gated attribute exactly for the top-N δ trajectories of the context."""
+        records = [{"trajectory_id": "t1", "delta": 0.3}, {"trajectory_id": "t2", "delta": 1.7},
+                   {"trajectory_id": "t3", "delta": 2.5}]
+        top_n_ids = {r["trajectory_id"] for r in sorted(records, key=lambda r: -r["delta"])[:2]}
+        got = {
+            r["trajectory_id"]: "formula" in compute_attributes(
+                minimal_handler, (("formula", "if_top_n_delta"),),
+                context={"trajectory_id": r["trajectory_id"], "top_n_ids": top_n_ids},
             )
-        assert "formula" in results["t2"]
-        assert "formula" in results["t3"]
-        assert "formula" not in results["t1"]
+            for r in records
+        }
+        assert got == {"t1": False, "t2": True, "t3": True}
 
 
 # ---------------------------------------------------------------------------
 # 10. System.__best_trajectory_record — JSONL scan logic
 # ---------------------------------------------------------------------------
 
-class TestBestTrajectoryRecord:
-    """Verifies the system stage's JSONL scan picks the maximum delta.
+class _ConstE:
+    name = "e"
 
-    JSONL files now live in the flat EXPORT_SEARCH_RESULTS dir (no constant
-    subdir).  ``delta_estimate`` is a ``{const_name: float}`` dict.
-    ``__best_trajectory_record`` returns ``(record, delta_float)`` or
-    ``(None, None)``.
-    """
+
+def _best_record(tmp_path, monkeypatch, files, shard_ids, objective="delta"):
+    """Write *files* ({stem: [rows]}) under EXPORT_SEARCH_RESULTS and run ``System.__best_trajectory_record``."""
+    from dreamer.configs.system import sys_config
+    from dreamer.system.system import System
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    for stem, rows in files.items():
+        (tmp_path / f"{stem}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return System._System__best_trajectory_record(_ConstE(), shard_ids, objective)
+
+
+def _row(tid, delta=None, **extra):
+    """A flat search row for constant e (``delta`` omitted when None)."""
+    r = {"trajectory_id": tid, "constant": "e", "identified": True, "start_point": [0, 0], "direction": [1, 0]}
+    if delta is not None:
+        r["delta"] = delta
+    r.update(extra)
+    return r
+
+
+class TestBestTrajectoryRecord:
+    """The system stage's JSONL scan returns ``(record, value)`` of this run's best trajectory, or ``(None, None)``."""
 
     def test_finds_max_delta_across_files(self, tmp_path, monkeypatch):
-        from dreamer.configs.system import sys_config
-        from dreamer.system.system import System
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-
-        # Two shards, three trajectories — best delta lives in shard B.
-        (tmp_path / "cmfA__sh1.jsonl").write_text(
-            json.dumps({"trajectory_id": "a1", "constant": "e", "delta": 1.2,
-                        "identified": True, "start_point": [0, 0], "direction": [1, 0]}) + "\n"
-            + json.dumps({"trajectory_id": "a2", "constant": "e", "delta": 2.5,
-                          "identified": True, "start_point": [0, 1], "direction": [1, 0]}) + "\n"
-        )
-        (tmp_path / "cmfB__sh2.jsonl").write_text(
-            json.dumps({"trajectory_id": "b1", "constant": "e", "delta": 4.7,
-                        "identified": True, "start_point": [2, 2], "direction": [0, 1]}) + "\n"
-        )
-
-        class _Const:
-            name = "e"
-        record, delta_val = System._System__best_trajectory_record(
-            _Const(), {"cmfA__sh1", "cmfB__sh2"}, "delta",
-        )
-        assert record is not None
-        assert record["trajectory_id"] == "b1"
-        assert delta_val == pytest.approx(4.7)
+        """The highest δ over all this run's shard files wins; rows without δ are skipped."""
+        files = {"cmfA__sh1": [_row("a1", 1.2), _row("a2", 2.5), _row("no_delta")],
+                 "cmfB__sh2": [_row("b1", 4.7)]}
+        record, value = _best_record(tmp_path, monkeypatch, files, {"cmfA__sh1", "cmfB__sh2"})
+        assert record["trajectory_id"] == "b1" and value == pytest.approx(4.7)
 
     def test_scoped_to_run_shards_ignores_other_runs(self, tmp_path, monkeypatch):
-        """Only shards in *this run's* shard_ids are scanned — a leftover JSONL
-        from a previous run on a different CMF (same constant) must not bleed
-        its (larger) delta into this run's best-delta report.
-        """
+        """A leftover file of an earlier run (higher δ, same constant) does not leak into this run's best."""
+        files = {"cmfA__sh1": [_row("a1", 9.9)], "cmfB__sh2": [_row("b1", 1.0)]}
+        record, value = _best_record(tmp_path, monkeypatch, files, {"cmfB__sh2"})
+        assert record["trajectory_id"] == "b1" and value == pytest.approx(1.0)
+
+    def test_none_without_results(self, tmp_path, monkeypatch):
+        """A missing results directory, or one without JSONL files, gives (None, None)."""
         from dreamer.configs.system import sys_config
         from dreamer.system.system import System
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-
-        # Run 1 (CMF A) left a high-delta file behind in the flat dir.
-        (tmp_path / "cmfA__sh1.jsonl").write_text(
-            json.dumps({"trajectory_id": "a1", "constant": "e", "delta": 9.9,
-                        "identified": True, "start_point": [0, 0], "direction": [1, 0]}) + "\n"
-        )
-        # Run 2 (CMF B) — the only shard this run actually searched.
-        (tmp_path / "cmfB__sh2.jsonl").write_text(
-            json.dumps({"trajectory_id": "b1", "constant": "e", "delta": 1.0,
-                        "identified": True, "start_point": [2, 2], "direction": [0, 1]}) + "\n"
-        )
-
-        class _Const:
-            name = "e"
-        # Scope to run 2's shard only.
-        record, delta_val = System._System__best_trajectory_record(
-            _Const(), {"cmfB__sh2"}, "delta",
-        )
-        assert record is not None
-        assert record["trajectory_id"] == "b1", "must not pick CMF-A's leftover record"
-        assert delta_val == pytest.approx(1.0)
-
-    def test_returns_none_when_dir_missing(self, tmp_path, monkeypatch):
-        from dreamer.configs.system import sys_config
-        from dreamer.system.system import System
-
-        # Use a path that doesn't exist as EXPORT_SEARCH_RESULTS.
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path / "nonexistent"))
-
-        class _Const:
-            name = "missing_const"
-        record, delta_val = System._System__best_trajectory_record(_Const(), {"any__sh"}, "delta")
-        assert record is None
-        assert delta_val is None
-
-    def test_returns_none_when_no_jsonl_files(self, tmp_path, monkeypatch):
-        from dreamer.configs.system import sys_config
-        from dreamer.system.system import System
-
+        assert System._System__best_trajectory_record(_ConstE(), {"any__sh"}, "delta") == (None, None)
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
         (tmp_path / "stray.txt").write_text("not a jsonl file")
-
-        class _Const:
-            name = "e"
-        record, delta_val = System._System__best_trajectory_record(_Const(), {"stray"}, "delta")
-        assert record is None
-        assert delta_val is None
-
-    def test_skips_records_with_no_delta(self, tmp_path, monkeypatch):
-        from dreamer.configs.system import sys_config
-        from dreamer.system.system import System
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        (tmp_path / "f.jsonl").write_text(
-            json.dumps({"trajectory_id": "no_delta", "constant": "e"}) + "\n"
-            + json.dumps({"trajectory_id": "has_delta", "constant": "e", "delta": 1.0,
-                          "identified": True, "start_point": [0], "direction": [1]}) + "\n"
-        )
-
-        class _Const:
-            name = "e"
-        record, delta_val = System._System__best_trajectory_record(_Const(), {"f"}, "delta")
-        assert record["trajectory_id"] == "has_delta"
-        assert delta_val == pytest.approx(1.0)
+        assert System._System__best_trajectory_record(_ConstE(), {"stray"}, "delta") == (None, None)
 
     def test_ranks_by_active_objective(self, tmp_path, monkeypatch):
-        """Under a non-δ objective, the best record is the one maximising that
-        objective — even if another record has a higher δ."""
-        from dreamer.configs.system import sys_config
-        from dreamer.system.system import System
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        (tmp_path / "cmfA__sh.jsonl").write_text(
-            json.dumps({"trajectory_id": "hi_delta", "constant": "e", "delta": 5.0,
-                        "identified": True, "convergence_rate": 0.10,
-                        "start_point": [0, 0], "direction": [1, 0]}) + "\n"
-            + json.dumps({"trajectory_id": "hi_rate", "constant": "e", "delta": 0.3,
-                          "identified": True, "convergence_rate": 0.80,
-                          "start_point": [0, 1], "direction": [0, 1]}) + "\n"
-        )
-
-        class _Const:
-            name = "e"
-        record, value = System._System__best_trajectory_record(
-            _Const(), {"cmfA__sh"}, "convergence_rate",
-        )
-        assert record["trajectory_id"] == "hi_rate"   # picked by convergence_rate, not δ
-        assert value == pytest.approx(0.80)
+        """Under a non-δ objective the record maximising that objective wins, even with a lower δ."""
+        files = {"cmfA__sh": [_row("hi_delta", 5.0, convergence_rate=0.10),
+                              _row("hi_rate", 0.3, convergence_rate=0.80)]}
+        record, value = _best_record(tmp_path, monkeypatch, files, {"cmfA__sh"}, "convergence_rate")
+        assert record["trajectory_id"] == "hi_rate" and value == pytest.approx(0.80)
 
 
 # ---------------------------------------------------------------------------
-# 11. Config-driven attribute selection integration
+# 11. Search producer: reuse of stored rows
 # ---------------------------------------------------------------------------
 
-class TestConfigAttributeSelection:
-    """End-to-end: registry honours config-listed attribute names."""
-
-    def test_search_config_default_tier2_attrs_in_registry(self):
-        """Every default TIER2_ATTRIBUTES name must be registered.
-
-        Specs may be bare strings or ``(name, predicate)`` tuples; only the
-        resolved attribute name needs to live in the registry.
-        """
-        from dreamer.configs.search import search_config
-        for spec in search_config.TIER2_ATTRIBUTES:
-            name = attribute_name(spec)
-            assert name in ATTRIBUTE_REGISTRY, (
-                f"TIER2_ATTRIBUTES default {name!r} missing from registry"
-            )
-
-    def test_compute_attributes_with_known_tier2_names_works(self, minimal_handler):
-        """A representative Tier-2 attribute list resolves through the registry."""
-        names = ('eigenvalues', 'spectral_gap', 'gcd_slope', 'approximated_digits_per_step')
-        out = compute_attributes(minimal_handler, names)
-        for name in names:
-            assert name in out or f"{name}_error" in out
+def _freeze_sample_pairs(monkeypatch, shard, **kw):
+    """Sample once and pin ``SerialSearcher.sample_pairs`` to that list (sampling is not deterministic)."""
+    from dreamer.search.methods.hedgehog_scan import SerialSearcher
+    pairs = SerialSearcher(shard, e, use_LIReC=False).sample_pairs(**kw)
+    monkeypatch.setattr(SerialSearcher, "sample_pairs", lambda self, *_a, **_kw: list(pairs))
+    return pairs
 
 
-# ---------------------------------------------------------------------------
-# 12. Merge-on-read + patch semantics
-# ---------------------------------------------------------------------------
+def _seed_rows(shard, pairs, present=()):
+    """``seen_trajectories`` for *pairs*: a fresh Tier-1 row per constant carrying the *present* attributes with
+    matching fingerprints."""
+    cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(shard)
+    seen = {}
+    for traj_p, start_p in pairs:
+        tid = derive_trajectory_id(shard_id, shard.cmf_name, enc_str,
+                                   tuple(int(v) for v in start_p.values()), tuple(int(v) for v in traj_p.values()))
+        wd = walk_depth_for(shard.cmf, traj_p)
+        row = {"trajectory_id": tid, "config_fingerprint": tier1_config_fingerprint(wd)}
+        for name in present:
+            row[name] = "pre-computed"
+        if present:
+            row["fingerprints"] = {n: attribute_fingerprint(n, wd) for n in present}
+        seen[tid] = {c.name: {**row, "constant": c.name} for c in shard.consts}
+    return seen
 
-class TestMergeOnRead:
-    """Append-only JSONL with per-trajectory patch records merged on read.
 
-    The search stage emits a partial "patch" dict when an already-computed
-    trajectory is missing some configured attributes.  Readers merge all
-    records sharing the same ``trajectory_id`` to reconstruct the full logical
-    record.
-    """
+def _produce(shard, seen):
+    """Run ``SearcherModV1._produce`` on *shard* and return the items it sent to the sink."""
+    from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
+    cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(shard)
+    items = []
+    SearcherModV1([shard], use_LIReC=False)._produce(
+        shard=shard, identified_consts=list(shard.consts), cmf_id=cmf_id, shard_id=shard_id,
+        shard_encoding_str=enc_str, sink=items.append, seen_trajectories=seen,
+    )
+    return items
 
-    # ------------------------------------------------------------------
-    # load_seen_trajectories()
-    # ------------------------------------------------------------------
 
-    def test_single_record_fully_intact(self, tmp_path):
-        path = tmp_path / "t.jsonl"
-        base = {
-            "trajectory_id": "abc",
-            "constant": "e",
-            "delta": 1.5,
-            "eigenvalues": ["1+0j"],   # flat metric column
-        }
-        path.write_text(json.dumps(base) + "\n")
-        result = load_seen_trajectories(str(path))
-        assert set(result) == {"abc"}
-        assert set(result["abc"]) == {"e"}      # nested by constant
-        assert result["abc"]["e"]["delta"] == 1.5
-        assert result["abc"]["e"]["eigenvalues"] == ["1+0j"]
+def _count_calls(monkeypatch, owner, name):
+    """Replace ``owner.name`` by a pass-through that counts its calls; returns the one-element counter list."""
+    calls = [0]
+    original = getattr(owner, name)
 
-    def test_patch_merges_new_flat_metric_key(self, tmp_path):
-        """A patch line adds a new flat column without removing existing ones."""
-        path = tmp_path / "t.jsonl"
-        base = {"trajectory_id": "t1", "constant": "e", "eigenvalues": ["1+0j"]}
-        patch = {"trajectory_id": "t1", "constant": "e", "spectral_gap": 0.5}
-        path.write_text(json.dumps(base) + "\n" + json.dumps(patch) + "\n")
-        merged = load_seen_trajectories(str(path))["t1"]["e"]
-        assert merged["eigenvalues"] == ["1+0j"]
-        assert merged["spectral_gap"] == 0.5
+    def counting(*args, **kwargs):
+        calls[0] += 1
+        return original(*args, **kwargs)
 
-    def test_patch_overwrites_conflicting_flat_key(self, tmp_path):
-        """Later patch wins when a column exists in both base and patch."""
-        path = tmp_path / "t.jsonl"
-        base = {"trajectory_id": "t1", "constant": "e", "eigenvalues": ["old"]}
-        patch = {"trajectory_id": "t1", "constant": "e", "eigenvalues": ["new"]}
-        path.write_text(json.dumps(base) + "\n" + json.dumps(patch) + "\n")
-        merged = load_seen_trajectories(str(path))["t1"]["e"]
-        assert merged["eigenvalues"] == ["new"]
+    monkeypatch.setattr(owner, name, counting)
+    return calls
 
-    def test_same_trajectory_different_constants_are_separate_rows(self, tmp_path):
-        """Two constants of one trajectory land under distinct nested keys."""
-        path = tmp_path / "t.jsonl"
-        path.write_text(
-            json.dumps({"trajectory_id": "t1", "constant": "e", "delta": 0.5}) + "\n"
-            + json.dumps({"trajectory_id": "t1", "constant": "log2", "delta": 0.2}) + "\n"
-        )
-        merged = load_seen_trajectories(str(path))["t1"]
-        assert set(merged) == {"e", "log2"}
-        assert merged["e"]["delta"] == 0.5 and merged["log2"]["delta"] == 0.2
 
-    def test_missing_file_returns_empty_dict(self, tmp_path):
-        path = str(tmp_path / "nonexistent.jsonl")
-        assert load_seen_trajectories(path) == {}
+class TestSearchProducer:
 
-    def test_load_seen_trajectory_ids_backward_compat(self, tmp_path):
-        """load_seen_trajectory_ids is a thin wrapper — still returns a set of ids."""
-        path = tmp_path / "t.jsonl"
-        path.write_text(
-            json.dumps({"trajectory_id": "x"}) + "\n"
-            + json.dumps({"trajectory_id": "y"}) + "\n"
-        )
-        ids = load_seen_trajectory_ids(str(path))
-        assert isinstance(ids, set)
-        assert ids == {"x", "y"}
+    def test_new_trajectories_emit_full_dtos_and_are_recorded(self, simple_shard):
+        """Unseen trajectories reach the sink as full TrajectoryDTOs (no symbolic matrix shipped) and are added to
+        ``seen_trajectories``."""
+        seen = {}
+        items = _produce(simple_shard, seen)
+        assert items
+        for traj_matrix, constant, payload in items:
+            assert isinstance(payload, TrajectoryDTO)
+            assert traj_matrix is None and constant is not None
+        assert seen
+        for by_const in seen.values():
+            assert by_const and all("trajectory_id" in r and "constant" in r for r in by_const.values())
 
-    # ------------------------------------------------------------------
-    # Importer._read_jsonl(merge=True)
-    # ------------------------------------------------------------------
-
-    def test_importer_read_jsonl_merge_combines_same_key(self, tmp_path):
-        path = tmp_path / "t.jsonl"
-        r1 = {"trajectory_id": "t1", "constant": "e", "delta": 1.0, "eigenvalues": ["1"]}
-        r2 = {"trajectory_id": "t1", "constant": "e", "spectral_gap": 0.3}
-        r3 = {"trajectory_id": "t2", "constant": "e", "delta": 2.0}
-        path.write_text("\n".join(json.dumps(r) for r in [r1, r2, r3]) + "\n")
-        merged = Importer._read_jsonl(str(path), merge=True)
-        assert len(merged) == 2
-        t1 = next(r for r in merged if r.get("trajectory_id") == "t1")
-        assert t1["delta"] == 1.0
-        assert t1["eigenvalues"] == ["1"]
-        assert t1["spectral_gap"] == 0.3
-
-    def test_importer_read_jsonl_merge_false_returns_raw_lines(self, tmp_path):
-        """merge=False (default) returns one entry per JSON line, including duplicates."""
-        path = tmp_path / "t.jsonl"
-        r1 = {"trajectory_id": "t1", "constant": "e", "eigenvalues": ["1"]}
-        r2 = {"trajectory_id": "t1", "constant": "e", "spectral_gap": 0.3}
-        path.write_text(json.dumps(r1) + "\n" + json.dumps(r2) + "\n")
-        raw = Importer._read_jsonl(str(path), merge=False)
-        assert len(raw) == 2
-
-    # ------------------------------------------------------------------
-    # Worker: only compute missing attributes
-    # ------------------------------------------------------------------
-
-    def test_sink_item_dto_unwraps_records(self):
-        """The direct-write sinks receive ``(matrix, constant, record)`` tuples
-        and must write only the record (Tier-2 is already inside it)."""
-        from dreamer.utils.multi_processing import sink_item_dto
-
-        patch = {"trajectory_id": "t1", "constant": "e", "spectral_gap": 0.5}
-        assert sink_item_dto((None, None, patch)) is patch
-        assert sink_item_dto(patch) is patch
-
-    def test_stale_attributes_skips_present_fresh_values(self):
-        """Already-present attributes with a matching fingerprint are not
-        recomputed; missing ones are (replaces the old Tier-2 worker check)."""
-        from dreamer.utils.storage.attribute_fingerprints import stale_attributes
-
-        row = {"eigenvalues": ["pre-computed"], "spectral_gap": 0.5,
-               "fingerprints": {"eigenvalues": attribute_fingerprint("eigenvalues", 1000),
-                                "spectral_gap": attribute_fingerprint("spectral_gap", 1000)}}
-        assert stale_attributes(row, ["eigenvalues", "spectral_gap", "gcd_slope"], 1000) == ["gcd_slope"]
-
-    def test_tier3_worker_direct_call(self, simple_shard, monkeypatch):
-        """``_tier3_task`` computes the requested attributes for a stored row on a
-        seeded handler and returns a flat patch with per-attribute fingerprints."""
+    def test_fully_covered_trajectory_is_skipped_without_a_walk(self, simple_shard, monkeypatch):
+        """A stored row with a fresh Tier-1 and every configured Tier-2 attribute fresh sends nothing and builds no
+        handler (no walk on re-runs)."""
         from dreamer.configs import config
+        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ("eigenvalues",))
+        pairs = _freeze_sample_pairs(monkeypatch, simple_shard)
+        seen = _seed_rows(simple_shard, pairs, present=("eigenvalues",))
+        builds = _count_calls(monkeypatch, TrajectoryAttributesHandler, "from_cmf")
+        assert _produce(simple_shard, seen) == []
+        assert builds[0] == 0
+
+    def test_missing_tier2_attribute_emits_patch_only(self, simple_shard, monkeypatch):
+        """A stored row missing one Tier-2 attribute gets a patch with just that attribute — never the fresh one —
+        and the Tier-1 symbolic fields (formula, order) are not recomputed."""
+        from dreamer.configs import config
+        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ("eigenvalues", "spectral_gap"))
+        pairs = _freeze_sample_pairs(monkeypatch, simple_shard)
+        seen = _seed_rows(simple_shard, pairs, present=("eigenvalues",))
+        formula = _count_calls(monkeypatch, TrajectoryAttributesHandler, "formula_str")
+        order = _count_calls(monkeypatch, TrajectoryAttributesHandler, "order")
+        items = _produce(simple_shard, seen)
+        assert items
+        for _m, _c, payload in items:
+            assert isinstance(payload, dict) and "trajectory_id" in payload and "constant" in payload
+            assert "eigenvalues" not in payload
+            assert "spectral_gap" in payload or "spectral_gap_error" in payload
+        assert formula[0] == 0 and order[0] == 0
+
+    def test_tier3_worker_direct_call(self, simple_shard):
+        """``_tier3_task`` computes the requested attributes for a stored row on a seeded handler and returns a flat
+        patch with per-attribute fingerprints."""
         from dreamer.post_process.tier3_post_process_mod import Tier3Task, _SEED_FIELDS, _tier3_task
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
         from dreamer.utils.stage_pool import StagePool
 
-        pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs()
-        if not pairs:
-            pytest.skip("No trajectory pairs available")
-        traj_p, start_p = pairs[0]
-        handler = TrajectoryAttributesHandler.from_cmf(
-            simple_shard.cmf, traj_p, start_p, searchable=simple_shard,
-        )
+        traj_p, start_p = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs()[0]
+        handler = TrajectoryAttributesHandler.from_cmf(simple_shard.cmf, traj_p, start_p, searchable=simple_shard)
         cmf_id, shard_id, enc = derive_cmf_and_shard_ids(simple_shard)
         (dto,) = build_trajectory_dtos(
             handler, cmf_id=cmf_id, shard_id=shard_id, cmf_name=simple_shard.cmf_name,
@@ -1614,520 +880,150 @@ class TestMergeOnRead:
         assert "eigenvalues" in out or "eigenvalues_error" in out
         assert set(out["fingerprints"]) == {"traj_size", "eigenvalues"}
 
-    # ------------------------------------------------------------------
-    # Writer: handles plain patch dicts
-    # ------------------------------------------------------------------
-
-    def test_write_jsonl_line_writes_patch_dict(self, tmp_path):
-        """``write_jsonl_line`` must serialise a dict patch as a JSON line."""
-        from dreamer.utils.multi_processing import write_jsonl_line
-
-        output_path = tmp_path / "out.jsonl"
-        patch = {"trajectory_id": "p1", "constant": "e", "spectral_gap": 0.7}
-        with open(output_path, "a") as fout:
-            write_jsonl_line(patch, fout)
-
-        lines = [ln for ln in output_path.read_text().splitlines() if ln.strip()]
-        assert len(lines) == 1
-        record = json.loads(lines[0])
-        assert record["trajectory_id"] == "p1"
-        assert record["spectral_gap"] == 0.7
-
-    # ------------------------------------------------------------------
-    # Producer: smart deduplication
-    # ------------------------------------------------------------------
-
-    def _collecting_sink(self):
-        """Return ``(sink, items)`` where *items* is a list each sink call appends to.
-
-        The producer now invokes ``sink(item)`` with a single argument (the
-        same item shape ``worker_pool``'s ``push`` accepts).
-        """
-        items: list = []
-
-        def sink(item):
-            items.append(item)
-
-        return sink, items
-
-    @staticmethod
-    def _freeze_sample_pairs(monkeypatch, shard, **kw):
-        """Sample once and pin ``sample_pairs`` to return that exact list.
-
-        The Sampling Orchestrator is non-deterministic, so calling
-        ``sample_pairs`` twice (once to build the test's seen-trajectories
-        map, once inside ``_produce`` / analyzer) can yield different pairs
-        and break the test invariants.  Pinning the method removes the
-        non-determinism for the duration of the test.
-        """
-        from dreamer.search.methods.hedgehog_scan import SerialSearcher
-
-        pairs = SerialSearcher(shard, e, use_LIReC=False).sample_pairs(**kw)
-        monkeypatch.setattr(
-            SerialSearcher, "sample_pairs",
-            lambda self, **_kw: list(pairs),
-        )
-        return pairs
-
-    def test_producer_skips_fully_covered_trajectory(self, simple_shard, monkeypatch):
-        """If all desired attrs are present, the producer must invoke sink zero times."""
+    def test_direct_write_creates_jsonl_without_subprocesses(self, simple_shard, tmp_path, monkeypatch):
+        """With no Tier-2 attributes ``_run_shard`` writes the shard JSONL from the main process (no subprocess)."""
         from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
         from dreamer.configs import config
-
-        # Force a non-empty TIER2_ATTRIBUTES so "fully covered" is a non-trivial
-        # property — otherwise everything is trivially covered.
-        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ("eigenvalues",))
-
-        pairs = self._freeze_sample_pairs(monkeypatch, simple_shard)
-        if not pairs:
-            pytest.skip("No trajectory pairs available for this shard")
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        # Pre-populate every (trajectory, constant) row as fully covered for
-        # "eigenvalues" (flat column present + matching fingerprint).
-        seen_trajectories = {}
-        for traj_p, start_p in pairs:
-            start_t = tuple(int(v) for v in start_p.values())
-            dir_t = tuple(int(v) for v in traj_p.values())
-            tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-            fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-            wd = walk_depth_for(simple_shard.cmf, traj_p)
-            seen_trajectories[tid] = {
-                c.name: {"trajectory_id": tid, "constant": c.name,
-                         "eigenvalues": "dummy", "config_fingerprint": fp,
-                         # per-attribute fingerprint: a value without one is stale
-                         "fingerprints": {"eigenvalues": attribute_fingerprint("eigenvalues", wd)}}
-                for c in simple_shard.consts
-            }
-
-        sink, items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories=seen_trajectories,
-        )
-
-        assert items == [], (
-            f"Expected no sink calls when all attrs are present, got {len(items)}"
-        )
-
-    def test_producer_does_not_build_handler_for_fully_covered_trajectory(
-        self, simple_shard, monkeypatch,
-    ):
-        """The early-skip path must avoid constructing the handler entirely.
-
-        Building the handler triggers the trajectory walk through
-        ``build_trajectory_dto``, which is the costly step we want to avoid
-        on re-runs.
-        """
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-        from dreamer.configs import config
-
-        # Empty TIER2_ATTRIBUTES → every seen trajectory is "fully covered".
-        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
-
-        pairs = self._freeze_sample_pairs(monkeypatch, simple_shard)
-        if not pairs:
-            pytest.skip("No trajectory pairs available for this shard")
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        seen_trajectories = {}
-        for traj_p, start_p in pairs:
-            start_t = tuple(int(v) for v in start_p.values())
-            dir_t = tuple(int(v) for v in traj_p.values())
-            tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-            fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-            seen_trajectories[tid] = {
-                c.name: {"trajectory_id": tid, "constant": c.name, "config_fingerprint": fp}
-                for c in simple_shard.consts
-            }
-
-        # Count handler constructions.
-        calls = [0]
-        original_from_cmf = TrajectoryAttributesHandler.from_cmf
-
-        def counting_from_cmf(*args, **kwargs):
-            calls[0] += 1
-            return original_from_cmf(*args, **kwargs)
-
-        monkeypatch.setattr(
-            TrajectoryAttributesHandler, "from_cmf", counting_from_cmf,
-        )
-
-        sink, items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories=seen_trajectories,
-        )
-
-        assert calls[0] == 0, (
-            f"Expected zero handler builds for fully-covered trajectories, got {calls[0]}"
-        )
-        assert items == []
-
-    def test_producer_emits_full_dto_for_new_trajectory(self, simple_shard):
-        """A trajectory not seen before must be passed to sink as a full TrajectoryDTO."""
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-        from dreamer.utils.storage.dtos import TrajectoryDTO
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        sink, items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories={},  # nothing seen — every pair is new
-        )
-
-        assert len(items) > 0, "Expected new trajectories to reach the sink"
-        for traj_matrix, constant, payload in items:
-            assert isinstance(payload, TrajectoryDTO), (
-                f"Expected TrajectoryDTO for a new trajectory, got {type(payload).__name__}"
-            )
-            # Tier-2 is computed inside the walk task now; the symbolic matrix
-            # is no longer shipped anywhere (it can be a page of math).
-            assert traj_matrix is None
-            assert constant is not None, (
-                "Producer must propagate the sympy constant alongside each item."
-            )
-
-    def test_producer_updates_seen_trajectories_after_emit(self, simple_shard):
-        """After a new trajectory is emitted, it must appear in seen_trajectories."""
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-        seen: dict = {}
-        sink, _items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories=seen,
-        )
-
-        assert len(seen) > 0, "Producer must record emitted trajectories in seen_trajectories"
-        for by_const in seen.values():           # {tid: {const: record}}
-            assert by_const                       # at least one constant row
-            for record in by_const.values():
-                assert "trajectory_id" in record and "constant" in record
-
-    def test_load_seen_trajectories_patch_only_no_base(self, tmp_path):
-        """A file containing only a patch (no prior base record) is still readable.
-
-        This represents a corrupted/partial run where only patches survived;
-        the merge logic must not crash and the patch becomes the merged record.
-        """
-        path = tmp_path / "patch_only.jsonl"
-        patch = {"trajectory_id": "orphan", "constant": "e", "spectral_gap": 0.5}
-        path.write_text(json.dumps(patch) + "\n")
-        merged = load_seen_trajectories(str(path))
-        assert merged["orphan"]["e"]["spectral_gap"] == 0.5
-
-    def test_load_seen_trajectories_three_way_merge(self, tmp_path):
-        """Three rows sharing the same (id, constant) merge left-to-right (flat)."""
-        path = tmp_path / "three.jsonl"
-        records = [
-            {"trajectory_id": "t", "constant": "e", "delta": 1.0, "a": 1},
-            {"trajectory_id": "t", "constant": "e", "b": 2},
-            {"trajectory_id": "t", "constant": "e", "delta": 9.9, "c": 3},
-        ]
-        path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
-        merged = load_seen_trajectories(str(path))["t"]["e"]
-        assert merged["a"] == 1 and merged["b"] == 2 and merged["c"] == 3
-        # Later wins for a repeated column.
-        assert merged["delta"] == 9.9
-
-    def test_producer_patch_path_does_not_compute_recurrence_relation(
-        self, simple_shard, monkeypatch,
-    ):
-        """Patch path (case 2) builds the handler but must skip ``formula_str``/``order``.
-
-        Those are Tier-1 DTO fields written once, in the new-trajectory case
-        only.  When a trajectory is already in the JSONL and only Tier-2
-        attrs are missing, the producer must ship the trajectory matrix to
-        the worker *without* triggering the linear-recurrence symbolic work.
-        """
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-        from dreamer.configs import config
-
-        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ("eigenvalues",))
-
-        pairs = self._freeze_sample_pairs(monkeypatch, simple_shard)
-        if not pairs:
-            pytest.skip("No trajectory pairs available for this shard")
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        # Mark every (trajectory, constant) row as known+fresh with the Tier-2 attr
-        # missing → the partial (patch) path.
-        seen_trajectories: dict = {}
-        for traj_p, start_p in pairs:
-            start_t = tuple(int(v) for v in start_p.values())
-            dir_t = tuple(int(v) for v in traj_p.values())
-            tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-            fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-            seen_trajectories[tid] = {
-                c.name: {"trajectory_id": tid, "constant": c.name, "config_fingerprint": fp}
-                for c in simple_shard.consts
-            }
-
-        calls = {"formula_str": 0, "order": 0}
-        original_formula = TrajectoryAttributesHandler.formula_str
-        original_order = TrajectoryAttributesHandler.order
-
-        def counting_formula(self_):
-            calls["formula_str"] += 1
-            return original_formula(self_)
-
-        def counting_order(self_):
-            calls["order"] += 1
-            return original_order(self_)
-
-        monkeypatch.setattr(TrajectoryAttributesHandler, "formula_str", counting_formula)
-        monkeypatch.setattr(TrajectoryAttributesHandler, "order", counting_order)
-
-        sink, items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories=seen_trajectories,
-        )
-
-        # Patches must have been emitted, but neither Tier-1 symbolic field was touched.
-        assert len(items) > 0
-        assert calls["formula_str"] == 0
-        assert calls["order"] == 0
-
-    def test_producer_emits_patch_for_missing_tier2_attr(self, simple_shard, monkeypatch):
-        """Trajectories with a missing Tier-2 attr must produce patch dicts, not full DTOs."""
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-        from dreamer.configs import config
-
-        # Configure two Tier-2 attributes; mark only the first as already present
-        # so each trajectory has exactly one missing attr → triggers patch path.
-        configured = ("eigenvalues", "spectral_gap")
-        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", configured)
-
-        pairs = self._freeze_sample_pairs(monkeypatch, simple_shard)
-        if not pairs:
-            pytest.skip("No trajectory pairs available for this shard")
-
-        cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-        present_attr = configured[0]
-
-        seen_trajectories = {}
-        for traj_p, start_p in pairs:
-            start_t = tuple(int(v) for v in start_p.values())
-            dir_t = tuple(int(v) for v in traj_p.values())
-            tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-            fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-            wd = walk_depth_for(simple_shard.cmf, traj_p)
-            seen_trajectories[tid] = {
-                c.name: {"trajectory_id": tid, "constant": c.name,
-                         present_attr: "pre-computed", "config_fingerprint": fp,
-                         "fingerprints": {present_attr: attribute_fingerprint(present_attr, wd)}}
-                for c in simple_shard.consts
-            }
-
-        sink, items = self._collecting_sink()
-        SearcherModV1([simple_shard], use_LIReC=False)._produce(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
-            cmf_id=cmf_id,
-            shard_id=shard_id,
-            shard_encoding_str=enc_str,
-            sink=sink,
-            seen_trajectories=seen_trajectories,
-        )
-
-        assert len(items) > 0, "Expected at least one patch to be emitted"
-        for _traj_matrix, _constant, payload in items:
-            assert isinstance(payload, dict), (
-                f"Expected patch dict, got {type(payload).__name__}"
-            )
-            assert "trajectory_id" in payload and "constant" in payload
-            # The patch carries only the missing attribute(s) (computed on a
-            # handler seeded with the stored Tier-1 values) — never the
-            # already-present, still-fresh one.
-            assert present_attr not in payload
-            assert "spectral_gap" in payload or "spectral_gap_error" in payload
-
-
-# ---------------------------------------------------------------------------
-# 13. Direct-write path (no Tier-2 attributes configured)
-# ---------------------------------------------------------------------------
-
-class TestDirectWritePath:
-    """When TIER2_ATTRIBUTES is empty, ``_run_shard`` must skip the MPMC
-    subprocess setup and write straight to the JSONL from the main thread."""
-
-    def test_direct_write_creates_jsonl_without_subprocesses(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
-        from dreamer.configs import config
-
-        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
-
-        # Spy on mp.Process so we can assert it is never invoked.
-        process_calls = [0]
-        original_process = mp.Process
-
-        def spy_process(*args, **kwargs):
-            process_calls[0] += 1
-            return original_process(*args, **kwargs)
-
-        monkeypatch.setattr("multiprocessing.Process", spy_process)
-
         from dreamer.configs.system import sys_config
+
+        monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+        process_calls = _count_calls(monkeypatch, mp, "Process")
 
-        searcher = SearcherModV1([simple_shard], use_LIReC=False)
-        searcher._run_shard(
-            shard=simple_shard,
-            identified_consts=list(simple_shard.consts),
+        SearcherModV1([simple_shard], use_LIReC=False)._run_shard(
+            shard=simple_shard, identified_consts=list(simple_shard.consts),
         )
-
-        assert process_calls[0] == 0, (
-            "Direct-write path must not spawn any subprocess"
-        )
-
-        # A JSONL file must have been created and contain at least one record.
-        jsonl_files = list(tmp_path.glob("*.jsonl"))
-        assert len(jsonl_files) == 1
-        records = jsonl_files[0].read_text().strip().splitlines()
-        assert len(records) > 0
-        for line in records:
-            record = json.loads(line)
-            assert "trajectory_id" in record
+        assert process_calls[0] == 0
+        (jsonl,) = tmp_path.glob("*.jsonl")
+        records = _jsonl_lines(jsonl)
+        assert records and all("trajectory_id" in r for r in records)
 
 
 # ---------------------------------------------------------------------------
-# 14. Analyzer cross-run dedup
+# 12. Analyzer cross-run dedup
 # ---------------------------------------------------------------------------
+
+def _write_cached_rows(path, shard, pairs, delta=1.0):
+    """Write a fresh identified Tier-1 row for constant e for each of *pairs* to *path*."""
+    _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(shard)
+    with open(path, "w") as fout:
+        for traj_p, start_p in pairs:
+            tid = derive_trajectory_id(shard_id, shard.cmf_name, enc_str,
+                                       tuple(int(v) for v in start_p.values()), tuple(int(v) for v in traj_p.values()))
+            fout.write(json.dumps({
+                "trajectory_id": tid, "constant": e.name, "delta": delta, "identified": True,
+                "config_fingerprint": tier1_config_fingerprint(walk_depth_for(shard.cmf, traj_p)),
+            }) + "\n")
+
+
+@pytest.fixture
+def analysis_dirs(tmp_path, monkeypatch):
+    """Search results in *tmp_path*, identification threshold off (every shard passes)."""
+    from dreamer.configs.system import sys_config
+    from dreamer.configs.analysis import analysis_config
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
+    return tmp_path
+
 
 class TestAnalyzerDedup:
-    """Analysis stage must skip shards already represented in the per-constant JSONL."""
+    """The analysis stage reuses trajectories already on file and walks only the rest."""
 
-    def test_load_seen_shards_reads_records(self, tmp_path):
-        path = tmp_path / "e.jsonl"
-        records = [
-            {"shard_id": "s1", "best_delta": 1.5, "identified_pct": 0.8},
-            {"shard_id": "s2", "best_delta": 2.5, "identified_pct": 1.0},
-        ]
-        path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
-        result = load_seen_shards(str(path))
-        assert set(result) == {"s1", "s2"}
-        assert result["s1"]["best_delta"] == 1.5
-
-    def test_load_seen_shards_missing_file(self, tmp_path):
+    def test_load_seen_shards(self, tmp_path):
+        """Shard rows keyed by shard_id; rows without one are skipped; a missing file gives {}."""
         assert load_seen_shards(str(tmp_path / "missing.jsonl")) == {}
-
-    def test_load_seen_shards_skips_records_without_shard_id(self, tmp_path):
         path = tmp_path / "e.jsonl"
-        path.write_text(
-            json.dumps({"shard_id": "s1", "best_delta": 1.0}) + "\n"
-            + json.dumps({"no_id_here": True}) + "\n"
-        )
-        assert set(load_seen_shards(str(path))) == {"s1"}
+        path.write_text("\n".join(json.dumps(r) for r in [
+            {"shard_id": "s1", "best_delta": 1.5}, {"shard_id": "s2", "best_delta": 2.5}, {"no_id_here": True},
+        ]) + "\n")
+        result = load_seen_shards(str(path))
+        assert set(result) == {"s1", "s2"} and result["s1"]["best_delta"] == 1.5
 
-    def test_analyzer_always_samples_pairs(self, simple_shard, tmp_path, monkeypatch):
-        """The analyzer must call ``sample_pairs`` even when every trajectory
-        is already on file — different runs may sample differently and
-        the per-trajectory dedup happens after sampling.
-        """
+    def test_cached_trajectories_are_not_walked(self, simple_shard, analysis_dirs, monkeypatch):
+        """With every sampled trajectory on file the analyzer still samples, builds no handler, and ranks the shard."""
         from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
         from dreamer.configs.analysis import analysis_config
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
 
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        # Seed every sampled trajectory as fully cached so no walks happen
-        # — but sampling itself must still occur.
-        _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
         pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs(
             trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM,
+            sampling_method=analysis_config.SAMPLING_METHOD,
         )
-        # JSONL now lives flat under EXPORT_SEARCH_RESULTS.
-        jsonl_path = tmp_path / f"{shard_id}.jsonl"
-        with open(jsonl_path, "w") as fout:
-            for traj_p, start_p in pairs:
-                start_t = tuple(int(v) for v in start_p.values())
-                dir_t = tuple(int(v) for v in traj_p.values())
-                tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-                fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-                fout.write(json.dumps({
-                    "trajectory_id": tid, "constant": e.name,
-                    "delta": 1.0, "identified": True,
-                    "config_fingerprint": fp,
-                }) + "\n")
+        sampled = [0]
 
-        sample_calls = [0]
-        original_sample = SerialSearcher.sample_pairs
+        def fixed(self_, *a, **k):
+            sampled[0] += 1
+            return list(pairs)
 
-        def counting_sample(self_, *args, **kwargs):
-            sample_calls[0] += 1
-            return original_sample(self_, *args, **kwargs)
+        monkeypatch.setattr(SerialSearcher, "sample_pairs", fixed)
+        _shard_id = derive_cmf_and_shard_ids(simple_shard)[1]
+        _write_cached_rows(analysis_dirs / f"{_shard_id}.jsonl", simple_shard, pairs, delta=2.5)
+        builds = _count_calls(monkeypatch, TrajectoryAttributesHandler, "from_cmf")
 
-        monkeypatch.setattr(SerialSearcher, "sample_pairs", counting_sample)
+        result = AnalyzerModV1({e: [simple_shard]}).execute()
+        assert sampled[0] >= 1
+        assert builds[0] == 0
+        assert simple_shard in result[e]
+
+    def test_partial_cache_only_walks_missing(self, simple_shard, analysis_dirs, monkeypatch):
+        """With one of n sampled trajectories on file, exactly n-1 handlers are built."""
+        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
+        from dreamer.configs.analysis import analysis_config
+
+        pairs = _freeze_sample_pairs(monkeypatch, simple_shard,
+                                     trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM)
+        assert len(pairs) >= 2
+        _shard_id = derive_cmf_and_shard_ids(simple_shard)[1]
+        _write_cached_rows(analysis_dirs / f"{_shard_id}.jsonl", simple_shard, pairs[:1])
+        builds = _count_calls(monkeypatch, TrajectoryAttributesHandler, "from_cmf")
 
         AnalyzerModV1({e: [simple_shard]}).execute()
+        assert builds[0] == len(pairs) - 1
 
-        assert sample_calls[0] >= 1, (
-            "Analyzer must always call sample_pairs, even with a populated cache"
-        )
+    def test_writes_per_trajectory_records(self, simple_shard, analysis_dirs):
+        """An uncached run writes one Tier-1 row per trajectory to ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl``."""
+        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
 
-    def test_analyzer_records_only_identified_found_constants(
-        self, simple_shard, symbols, tmp_path, monkeypatch,
-    ):
-        """The per-CMF shard JSONL lists a constant as found only when a trajectory
-        identified it (LIReC) — not every candidate constant."""
+        AnalyzerModV1({e: [simple_shard]}).execute()
+        shard_id = derive_cmf_and_shard_ids(simple_shard)[1]
+        records = _jsonl_lines(analysis_dirs / f"{shard_id}.jsonl")
+        assert records
+        for record in records:
+            assert {"trajectory_id", "constant", "delta", "identified"} <= set(record)
+            assert record["shard_id"] == shard_id
+
+    def test_writes_to_separate_store_when_flag_on(self, simple_shard, tmp_path, monkeypatch):
+        """With ``STORE_TRAJECTORIES_SEPARATELY`` rows go to EXPORT_ANALYSIS_RESULTS and none to the search store."""
+        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
+        from dreamer.configs.system import sys_config
+        from dreamer.configs.analysis import analysis_config
+
+        search_dir, analysis_dir = tmp_path / "search", tmp_path / "analysis"
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(search_dir))
+        monkeypatch.setattr(sys_config, "EXPORT_ANALYSIS_RESULTS", str(analysis_dir))
+        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
+        monkeypatch.setattr(analysis_config, "STORE_TRAJECTORIES_SEPARATELY", True)
+
+        AnalyzerModV1({e: [simple_shard]}).execute()
+        shard_id = derive_cmf_and_shard_ids(simple_shard)[1]
+        assert _jsonl_lines(analysis_dir / f"{shard_id}.jsonl")
+        assert not (search_dir / f"{shard_id}.jsonl").exists()
+
+    def test_records_only_identified_found_constants(self, simple_shard, symbols, analysis_dirs, monkeypatch):
+        """The shard record lists a constant as found only when a trajectory identified it."""
         import dreamer.analysis.analyzers.serial_scan.analyzer_mod as am
         from dreamer.configs.system import sys_config
         from dreamer.configs.analysis import analysis_config
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
         from dreamer.utils.storage.atlas_writer import write_shard_records
 
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(sys_config, "EXPORT_CMFS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
+        monkeypatch.setattr(sys_config, "EXPORT_CMFS", str(analysis_dirs))
         monkeypatch.setattr(analysis_config, "STORE_TRAJECTORIES_SEPARATELY", False)
-
         traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
         start = simple_shard.get_interior_point()
-        monkeypatch.setattr(
-            SerialSearcher, "sample_pairs", lambda self_, *a, **k: [(traj, start)],
-        )
-
+        monkeypatch.setattr(SerialSearcher, "sample_pairs", lambda self_, *a, **k: [(traj, start)])
         # Deterministic identification: skip the real walk; e is identified.
-        monkeypatch.setattr(
-            am.TrajectoryAttributesHandler, "from_cmf",
-            classmethod(lambda cls, *a, **k: None),
-        )
+        monkeypatch.setattr(am.TrajectoryAttributesHandler, "from_cmf", classmethod(lambda cls, *a, **k: None))
 
         class _FakeDTO:
             constant = e.name
@@ -2135,272 +1031,35 @@ class TestAnalyzerDedup:
             identified = True
 
             def to_json_line(self):
-                return json.dumps({
-                    "trajectory_id": "x", "constant": e.name,
-                    "delta": 1.0, "identified": True,
-                })
+                return json.dumps({"trajectory_id": "x", "constant": e.name, "delta": 1.0, "identified": True})
 
         monkeypatch.setattr(am, "build_trajectory_dtos", lambda *a, **k: [_FakeDTO()])
-
-        # Extraction wrote the shard with no constants confirmed found.
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard],
-                            found_constants=[])
+        write_shard_records(str(analysis_dirs), simple_shard.cmf_name, [simple_shard], found_constants=[])
 
         am.AnalyzerModV1({e: [simple_shard]}).execute()
-
-        path = next(tmp_path.glob("*__shards.jsonl"))
-        rec = json.loads(path.read_text().splitlines()[0])
+        rec = _jsonl_lines(next(analysis_dirs.glob("*__shards.jsonl")))[0]
         assert rec["found_constants"] == [e.name]
 
-    def test_analyzer_includes_selected_trajectory(
-        self, simple_shard, symbols, tmp_path, monkeypatch,
-    ):
-        """A shard's ``selected_trajectory`` is analyzed (walked + recorded) even
-        when the sampler draws nothing."""
+    def test_includes_selected_trajectory(self, simple_shard, symbols, analysis_dirs, monkeypatch):
+        """A shard's ``selected_trajectory`` is walked and recorded even when the sampler draws nothing."""
         from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
         from dreamer.search.methods.hedgehog_scan import SerialSearcher
 
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        # Attach a user-supplied trajectory; pin the sampler to draw nothing so the
-        # only trajectory analyzed is the injected one.
         traj = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(1)})
         simple_shard.selected_trajectory = traj
-        monkeypatch.setattr(
-            SerialSearcher, "sample_pairs", lambda self_, *a, **k: [],
-        )
-
+        monkeypatch.setattr(SerialSearcher, "sample_pairs", lambda self_, *a, **k: [])
         _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
         start = simple_shard.get_interior_point()
-        expected_tid = derive_trajectory_id(
-            shard_id, simple_shard.cmf_name, enc_str,
-            tuple(int(v) for v in start.values()),
-            tuple(int(v) for v in traj.values()),
-        )
+        expected_tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str,
+                                            tuple(int(v) for v in start.values()), tuple(int(v) for v in traj.values()))
 
         AnalyzerModV1({e: [simple_shard]}).execute()
-
-        jsonl_path = tmp_path / f"{shard_id}.jsonl"
-        assert jsonl_path.exists()
-        ids = {json.loads(line)["trajectory_id"]
-               for line in jsonl_path.read_text().strip().splitlines()}
+        ids = {r["trajectory_id"] for r in _jsonl_lines(analysis_dirs / f"{shard_id}.jsonl")}
         assert expected_tid in ids
-
-    def test_analyzer_skips_walks_for_cached_trajectories(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """When every sampled trajectory is on file with dict-format delta + identified,
-        no handler is constructed (no trajectory walk happens).
-        """
-        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
-        from dreamer.search.methods.hedgehog_scan import SerialSearcher
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        # Capture one fixed set of pairs and pin ``sample_pairs`` to it, so the
-        # trajectories the analyzer processes are *exactly* the ones we seed.
-        # The samplers are not yet seeded for determinism (see roadmap backlog),
-        # and the search-stage default (``pt``) differs from
-        # ``analysis.SAMPLING_METHOD`` (``raycast``); without pinning, two
-        # separate sample calls would draw different trajectories and the cache
-        # would miss, defeating the point of this test.
-        fixed_pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs(
-            trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM,
-            sampling_method=analysis_config.SAMPLING_METHOD,
-        )
-        monkeypatch.setattr(
-            SerialSearcher, "sample_pairs",
-            lambda self_, *args, **kwargs: fixed_pairs,
-        )
-
-        # JSONL now lives flat under EXPORT_SEARCH_RESULTS.
-        jsonl_path = tmp_path / f"{shard_id}.jsonl"
-        with open(jsonl_path, "w") as fout:
-            for traj_p, start_p in fixed_pairs:
-                start_t = tuple(int(v) for v in start_p.values())
-                dir_t = tuple(int(v) for v in traj_p.values())
-                tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-                fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-                fout.write(json.dumps({
-                    "trajectory_id": tid, "constant": e.name,
-                    "delta": 2.5, "identified": True,
-                    "config_fingerprint": fp,
-                }) + "\n")
-
-        calls = [0]
-        original = TrajectoryAttributesHandler.from_cmf
-
-        def counting(*args, **kwargs):
-            calls[0] += 1
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(TrajectoryAttributesHandler, "from_cmf", counting)
-
-        result = AnalyzerModV1({e: [simple_shard]}).execute()
-
-        assert calls[0] == 0, (
-            f"All trajectories cached → zero handler builds expected, got {calls[0]}"
-        )
-        # And the cached best_delta is used in ranking.
-        assert simple_shard in result[e]
-
-    def test_analyzer_walks_uncached_trajectories(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """A trajectory missing from the JSONL must trigger a fresh handler build."""
-        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        calls = [0]
-        original = TrajectoryAttributesHandler.from_cmf
-
-        def counting(*args, **kwargs):
-            calls[0] += 1
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(TrajectoryAttributesHandler, "from_cmf", counting)
-
-        AnalyzerModV1({e: [simple_shard]}).execute()
-        # No cache → every sampled pair must produce one handler build.
-        assert calls[0] > 0, "Uncached run must build handlers for new trajectories"
-
-    def test_analyzer_writes_per_trajectory_records(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """Output is per-trajectory at ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` (flat)."""
-        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        AnalyzerModV1({e: [simple_shard]}).execute()
-
-        _cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        # JSONL now lives flat (no constant subdir).
-        jsonl_path = tmp_path / f"{shard_id}.jsonl"
-        assert jsonl_path.exists(), (
-            "Analyzer must write to the flat per-shard JSONL location"
-        )
-        lines = [ln for ln in jsonl_path.read_text().splitlines() if ln.strip()]
-        assert len(lines) > 0
-
-        # Every line must be a valid TrajectoryDTO-shaped record.
-        for line in lines:
-            record = json.loads(line)
-            assert "trajectory_id" in record
-            assert "constant" in record
-            assert "delta" in record
-            assert "identified" in record
-            assert "shard_id" in record
-            assert record["shard_id"] == shard_id
-
-    def test_analyzer_writes_to_separate_store_when_flag_on(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """With ``STORE_TRAJECTORIES_SEPARATELY`` the analyzer writes to
-        ``EXPORT_ANALYSIS_RESULTS`` and leaves ``EXPORT_SEARCH_RESULTS`` empty."""
-        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
-
-        search_dir = tmp_path / "search"
-        analysis_dir = tmp_path / "analysis"
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(search_dir))
-        monkeypatch.setattr(sys_config, "EXPORT_ANALYSIS_RESULTS", str(analysis_dir))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-        monkeypatch.setattr(analysis_config, "STORE_TRAJECTORIES_SEPARATELY", True)
-
-        AnalyzerModV1({e: [simple_shard]}).execute()
-
-        _cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        analysis_jsonl = analysis_dir / f"{shard_id}.jsonl"
-        search_jsonl = search_dir / f"{shard_id}.jsonl"
-
-        assert analysis_jsonl.exists(), "Trajectories must go to the analysis store"
-        assert [ln for ln in analysis_jsonl.read_text().splitlines() if ln.strip()]
-        assert not search_jsonl.exists(), (
-            "Search-results dir must not receive analysis trajectories when the "
-            "separate-store flag is on"
-        )
-
-    def test_analyzer_partial_cache_only_walks_missing(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """When only some trajectories are cached, only the uncached ones get walked."""
-        from dreamer.analysis.analyzers.serial_scan.analyzer_mod import AnalyzerModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs.analysis import analysis_config
-        from dreamer.search.methods.hedgehog_scan import SerialSearcher
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(analysis_config, "IDENTIFY_THRESHOLD", -1)
-
-        _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(simple_shard)
-
-        # Pin sample_pairs so the analyzer's internal call returns the same
-        # list the test caches against — sampling is non-deterministic
-        # otherwise (see TestMergeOnRead._freeze_sample_pairs).
-        pairs = SerialSearcher(simple_shard, e, use_LIReC=False).sample_pairs(
-            trajectory_generator=analysis_config.NUM_TRAJECTORIES_FROM_DIM,
-        )
-        monkeypatch.setattr(
-            SerialSearcher, "sample_pairs",
-            lambda self, **_kw: list(pairs),
-        )
-        if len(pairs) < 2:
-            pytest.skip("Need >=2 sampled pairs to exercise partial-cache path")
-
-        # Cache exactly the first pair.
-        cached_pair, *_ = pairs
-        traj_p, start_p = cached_pair
-        start_t = tuple(int(v) for v in start_p.values())
-        dir_t = tuple(int(v) for v in traj_p.values())
-        tid = derive_trajectory_id(shard_id, simple_shard.cmf_name, enc_str, start_t, dir_t)
-
-        # JSONL now lives flat under EXPORT_SEARCH_RESULTS.
-        jsonl_path = tmp_path / f"{shard_id}.jsonl"
-        fp = tier1_config_fingerprint(walk_depth_for(simple_shard.cmf, traj_p))
-        with open(jsonl_path, "w") as fout:
-            fout.write(json.dumps({
-                "trajectory_id": tid, "constant": e.name,
-                "delta": 1.0, "identified": True,
-                "config_fingerprint": fp,
-            }) + "\n")
-
-        calls = [0]
-        original = TrajectoryAttributesHandler.from_cmf
-
-        def counting(*args, **kwargs):
-            calls[0] += 1
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(TrajectoryAttributesHandler, "from_cmf", counting)
-
-        AnalyzerModV1({e: [simple_shard]}).execute()
-
-        expected_walks = len(pairs) - 1
-        assert calls[0] == expected_walks, (
-            f"Expected exactly {expected_walks} handler builds (one per uncached pair), "
-            f"got {calls[0]}"
-        )
 
 
 # ---------------------------------------------------------------------------
-# 15. worker_pool — the main-process result writer
+# 13. worker_pool — the main-process result writer
 # ---------------------------------------------------------------------------
 
 def _double_worker(item):
@@ -2414,34 +1073,24 @@ def _write_repr(item, fout):
 
 
 class TestWorkerPool:
-    """``worker_pool`` writes ``writer_fn(worker_fn(item))`` per push, in the
-    calling process (its multi-process mode was removed — unused)."""
+    """``worker_pool`` writes ``writer_fn(worker_fn(item))`` per push, in the calling process."""
 
-    def test_identity_transform(self, tmp_path):
-        """``worker_fn=None`` writes each item unchanged, in push order."""
+    def test_writes_transformed_items_in_order(self, tmp_path):
+        """``worker_fn=None`` writes items unchanged; a worker_fn is applied before writing; order is kept."""
         from dreamer.utils.multi_processing import worker_pool
-
-        output = tmp_path / "out.txt"
-        with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(output)) as push:
+        out_a, out_b = tmp_path / "a.txt", tmp_path / "b.txt"
+        with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(out_a)) as push:
             push(("a", 1))
             push(("b", 2))
-        assert output.read_text().strip().splitlines() == ["('a', 1)", "('b', 2)"]
-
-    def test_worker_fn_applied_before_writing(self, tmp_path):
-        """The Search sink path: the producer pushes tuples the worker unwraps."""
-        from dreamer.utils.multi_processing import worker_pool
-
-        output = tmp_path / "out.txt"
-        with worker_pool(worker_fn=_double_worker, writer_fn=_write_repr, output_path=str(output)) as push:
+        assert out_a.read_text().strip().splitlines() == ["('a', 1)", "('b', 2)"]
+        with worker_pool(worker_fn=_double_worker, writer_fn=_write_repr, output_path=str(out_b)) as push:
             push(("x", 1))
             push(("x", 2))
-        assert output.read_text().strip().splitlines() == ["('x', 2)", "('x', 4)"]
+        assert out_b.read_text().strip().splitlines() == ["('x', 2)", "('x', 4)"]
 
     def test_producer_error_propagates_and_keeps_written_lines(self, tmp_path):
-        """Failure path: a raising producer surfaces its error; lines pushed
-        before it are on disk (the file is closed, hence flushed)."""
+        """A raising producer surfaces its error and the lines pushed before it are on disk (crash safety)."""
         from dreamer.utils.multi_processing import worker_pool
-
         output = tmp_path / "out.txt"
         with pytest.raises(RuntimeError, match="producer-side"):
             with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(output)) as push:
@@ -2449,17 +1098,8 @@ class TestWorkerPool:
                 raise RuntimeError("producer-side failure")
         assert output.read_text().strip().splitlines() == ["('x', 1)"]
 
-    def test_empty_producer_writes_no_lines(self, tmp_path):
-        """No ``push`` calls → output file is created but empty."""
-        from dreamer.utils.multi_processing import worker_pool
-
-        output = tmp_path / "empty.txt"
-        with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(output)):
-            pass
-        assert output.exists() and output.read_text() == ""
-
     def test_batches_flushes(self, tmp_path, monkeypatch):
-        """Flushes every WRITER_BATCH_SIZE items, not per push."""
+        """The writer flushes every WRITER_BATCH_SIZE items, not per push."""
         from dreamer.configs.system import sys_config
         from dreamer.utils.multi_processing import worker_pool
 
@@ -2470,25 +1110,26 @@ class TestWorkerPool:
         class FlushCountingFile:
             def __init__(self, f):
                 self._f = f
+
             def write(self, *a, **kw):
                 return self._f.write(*a, **kw)
+
             def flush(self):
                 flush_calls[0] += 1
                 return self._f.flush()
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *a):
                 return self._f.__exit__(*a)
 
-        monkeypatch.setattr(
-            "dreamer.utils.multi_processing.open",
-            lambda *a, **k: FlushCountingFile(real_open(*a, **k)), raising=False,
-        )
-        output = tmp_path / "batched.txt"
-        with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(output)) as push:
+        monkeypatch.setattr("dreamer.utils.multi_processing.open",
+                            lambda *a, **k: FlushCountingFile(real_open(*a, **k)), raising=False)
+        with worker_pool(worker_fn=None, writer_fn=_write_repr, output_path=str(tmp_path / "b.txt")) as push:
             push(("x", 1))
             push(("x", 2))
-            assert flush_calls[0] == 0, "Pre-batch pushes must not flush"
+            assert flush_calls[0] == 0
             push(("x", 3))
             assert flush_calls[0] == 1
             push(("x", 4))
@@ -2496,943 +1137,363 @@ class TestWorkerPool:
 
 
 # ---------------------------------------------------------------------------
-# 16. Tier-3 post-process stage
+# 14. Tier-3 post-process stage
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def tier3_results(tmp_path, monkeypatch):
+    """Search results in *tmp_path*; returns a setter for ``post_process.TIER3_ATTRIBUTES``."""
+    from dreamer.configs.system import sys_config
+    from dreamer.configs import config
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    return lambda attrs: monkeypatch.setattr(config.post_process, "TIER3_ATTRIBUTES", attrs)
+
+
 class TestTier3PostProcess:
-    """Tier-3 stage runs after Search, patches existing JSONL files."""
+    """The Tier-3 stage runs after Search and appends patch rows to the existing shard JSONLs."""
 
-    def test_short_circuit_when_no_tier3_attrs_configured(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """Empty ``TIER3_ATTRIBUTES`` → execute returns immediately, no file touched."""
+    def test_short_circuit_when_no_tier3_attrs_configured(self, simple_shard, tmp_path, tier3_results):
+        """Empty ``TIER3_ATTRIBUTES`` → no file is touched."""
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs import config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(config.post_process, "TIER3_ATTRIBUTES", ())
-
-        # Seed a JSONL the stage would otherwise process — assert it's untouched.
+        tier3_results(())
         jsonl = tmp_path / "anything.jsonl"
-        seeded = json.dumps({
-            "trajectory_id": "t1",
-            "cmf_id": simple_shard.cmf_name,
-            "extended_metrics": {},
-        }) + "\n"
+        seeded = json.dumps({"trajectory_id": "t1", "cmf_id": simple_shard.cmf_name}) + "\n"
         jsonl.write_text(seeded)
-
         Tier3PostProcessModV1({e: [simple_shard]}).execute()
         assert jsonl.read_text() == seeded
 
-    def test_skips_fully_covered_trajectory_without_worker(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """Trajectories that already have every TIER3 attr present must not spawn workers."""
+    def test_skips_fully_covered_trajectory_without_worker(self, simple_shard, tmp_path, tier3_results, monkeypatch):
+        """A shard whose rows already carry every Tier-3 attribute starts no subprocess and gets no patch."""
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs import config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(
-            config.post_process,
-            "TIER3_ATTRIBUTES",
-            ("asymptotics",),
-        )
-
+        tier3_results(("asymptotics",))
         cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        # Flat layout: JSONL directly in EXPORT_SEARCH_RESULTS (no const subdir).
         jsonl = tmp_path / f"{shard_id}.jsonl"
-        # All trajectories already carry the only configured Tier-3 attr.
-        jsonl.write_text(
-            json.dumps({
-                "trajectory_id": "t1",
-                "cmf_id": cmf_id,
-                "start_point": [1, 1],
-                "direction": [1, 1],
-                "extended_metrics": {"asymptotics": ["pre-computed"]},
-            }) + "\n"
-        )
-
-        # Spy on subprocess spawn — a fully covered shard must not start a pool.
-        process_calls = [0]
-        original = mp.Process
-        def counting_process(*args, **kwargs):
-            process_calls[0] += 1
-            return original(*args, **kwargs)
-        monkeypatch.setattr("multiprocessing.Process", counting_process)
-
+        seeded = json.dumps({"trajectory_id": "t1", "cmf_id": cmf_id, "start_point": [1, 1], "direction": [1, 1],
+                             "extended_metrics": {"asymptotics": ["pre-computed"]}}) + "\n"
+        jsonl.write_text(seeded)
+        process_calls = _count_calls(monkeypatch, mp, "Process")
         Tier3PostProcessModV1({e: [simple_shard]}).execute()
+        assert process_calls[0] == 0
+        assert jsonl.read_text() == seeded
 
-        assert process_calls[0] == 0, (
-            "Fully-covered shard must short-circuit before spawning workers"
-        )
-        # Original file unchanged — no patches appended.
-        assert json.loads(jsonl.read_text().strip())["extended_metrics"] == {
-            "asymptotics": ["pre-computed"],
-        }
-
-    def test_skips_shards_not_in_priorities(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """JSONLs whose shard isn't in ``priorities`` must be left untouched.
-
-        Extraction may write data for shards that didn't pass the analysis
-        identification threshold (so they aren't in ``priorities``).  Tier-3
-        compute on those is wasted work — the post-process stage should
-        process only the prioritised shards.
-        """
+    def test_skips_shards_not_in_priorities(self, simple_shard, tmp_path, tier3_results):
+        """A shard JSONL whose shard is not in ``priorities`` (failed the analysis threshold) is left untouched."""
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs import config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(
-            config.post_process,
-            "TIER3_ATTRIBUTES",
-            ("kamidelta",),
-        )
-
+        tier3_results(("kamidelta",))
         _cmf_id, prioritised_shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        # An orphan shard JSONL — same cmf prefix, different encoding hash.
-        # The structural shard_id format is ``<cmf_id>__<hash>``.
         orphan_shard_id = prioritised_shard_id.rsplit("__", 1)[0] + "__deadbeefdeadbeef"
         orphan_jsonl = tmp_path / f"{orphan_shard_id}.jsonl"
-        orphan_record = {
-            "trajectory_id": f"{orphan_shard_id}__cafef00dcafef00d",
-            "cmf_id": prioritised_shard_id.rsplit("__", 1)[0],
-            "shard_id": orphan_shard_id,
-            "start_point": [1, 1],
-            "direction": [1, 1],
-            "extended_metrics": {},
-        }
-        original_orphan_text = json.dumps(orphan_record) + "\n"
-        orphan_jsonl.write_text(original_orphan_text)
-
-        # ``priorities`` contains *only* simple_shard — the orphan isn't in it.
+        text = json.dumps({
+            "trajectory_id": f"{orphan_shard_id}__cafef00dcafef00d", "cmf_id": prioritised_shard_id.rsplit("__", 1)[0],
+            "shard_id": orphan_shard_id, "start_point": [1, 1], "direction": [1, 1], "extended_metrics": {},
+        }) + "\n"
+        orphan_jsonl.write_text(text)
         Tier3PostProcessModV1({e: [simple_shard]}).execute()
+        assert orphan_jsonl.read_text() == text
 
-        # The orphan file is byte-for-byte unchanged: post-process didn't even
-        # open it, let alone append a patch.
-        assert orphan_jsonl.read_text() == original_orphan_text
-
-    def test_appends_patch_for_missing_tier3_attr(
-        self, simple_shard, tmp_path, monkeypatch,
-    ):
-        """A trajectory missing a Tier-3 attr must receive an appended patch line."""
+    def test_appends_patch_for_missing_tier3_attr(self, simple_shard, tmp_path, tier3_results):
+        """A row missing a Tier-3 attribute gets a flat patch row (value or ``_error``) with its id and constant."""
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
-        from dreamer.configs.system import sys_config
-        from dreamer.configs import config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        # ``kamidelta`` is registered and cheap-ish on the trivial 1F1 shard;
-        # falling back to a registry error is acceptable — the patch line itself
-        # is what's under test.
-        monkeypatch.setattr(
-            config.post_process,
-            "TIER3_ATTRIBUTES",
-            ("kamidelta",),
-        )
-
+        tier3_results(("kamidelta",))
         cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        # Flat per-(traj, constant) row directly in EXPORT_SEARCH_RESULTS.
         jsonl = tmp_path / f"{shard_id}.jsonl"
-        base_record = {
-            "trajectory_id": "t-needs-tier3",
-            "cmf_id": cmf_id,
-            "constant": e.name,
-            "start_point": [1, 1],
-            "direction": [1, 1],
-        }
-        jsonl.write_text(json.dumps(base_record) + "\n")
-
+        jsonl.write_text(json.dumps({"trajectory_id": "t-needs-tier3", "cmf_id": cmf_id, "constant": e.name,
+                                     "start_point": [1, 1], "direction": [1, 1]}) + "\n")
         Tier3PostProcessModV1({e: [simple_shard]}).execute()
-
-        lines = [ln for ln in jsonl.read_text().splitlines() if ln.strip()]
-        assert len(lines) >= 2, "Expected at least one patch appended"
-        # The last line should be the flat patch.
-        patch = json.loads(lines[-1])
-        assert patch["trajectory_id"] == "t-needs-tier3"
-        assert patch.get("constant") == e.name
-        # Either kamidelta computed, or it errored — either is fine; what matters
-        # is that the patch line exists (flat column) and carries the trajectory id.
+        lines = _jsonl_lines(jsonl)
+        assert len(lines) >= 2
+        patch = lines[-1]
+        assert patch["trajectory_id"] == "t-needs-tier3" and patch.get("constant") == e.name
         assert "kamidelta" in patch or "kamidelta_error" in patch
 
-    def test_cmf_lookup_built_from_priorities(self, simple_shard):
-        """Searchables in priorities feed the in-memory CMF lookup."""
-        from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
-
-        mod = Tier3PostProcessModV1({e: [simple_shard]})
-        assert simple_shard.cmf_name in mod._cmf_lookup
-        # Same object — the searchable's CMF is reused, not re-loaded.
-        assert mod._cmf_lookup[simple_shard.cmf_name] is simple_shard.cmf
-
-    def test_cmf_lookup_falls_back_to_disk(self, tmp_path, monkeypatch):
-        """Empty priorities → look in sys_config.EXPORT_CMFS instead."""
+    def test_cmf_lookup(self, simple_shard, tmp_path, monkeypatch):
+        """The CMF lookup reuses the searchables' CMF objects; with no priorities it reads EXPORT_CMFS (empty → {})."""
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
         from dreamer.configs.system import sys_config
-
-        # Empty path → empty lookup, no crash.
+        assert Tier3PostProcessModV1({e: [simple_shard]})._cmf_lookup[simple_shard.cmf_name] is simple_shard.cmf
         monkeypatch.setattr(sys_config, "EXPORT_CMFS", str(tmp_path))
-        mod = Tier3PostProcessModV1({})
-        assert mod._cmf_lookup == {}
+        assert Tier3PostProcessModV1({})._cmf_lookup == {}
 
 
 # ---------------------------------------------------------------------------
-# Atlas writer (CmfDTO / CmfFamilyDTO / ShardDTO JSONL storage)
+# 15. Atlas writer (CmfDTO / CmfFamilyDTO / ShardDTO JSONL storage)
 # ---------------------------------------------------------------------------
 
 class TestAtlasWriter:
-    """Tests for ``atlas_writer.py`` — the DB-ready DTO storage layer.
+    """``atlas_writer``: the loading-stage CMF / family writer and the extraction-stage shard writer, both idempotent
+    on rerun, plus the post-analysis backfills."""
 
-    Covers the loading-stage CMF/family writer and the extraction-stage
-    shard writer, including idempotent rerun behaviour (skip-if-present).
-    """
-
-    def test_build_cmf_family_dto(self, simple_cmf):
-        from dreamer.utils.storage.atlas_writer import build_cmf_family_dto
-
-        dto = build_cmf_family_dto(simple_cmf)
-        assert isinstance(dto, CmfFamilyDTO)
-        assert dto.family_id == "1F1"
-        assert dto.global_family_id == "pFq"
-        assert dto.dimensions == len(simple_cmf.matrices)
-        assert dto.matrix_definitions  # non-empty
-        # Round-trip
-        assert CmfFamilyDTO.from_dict(json.loads(dto.to_json_line())) == dto
-
-    def test_build_cmf_dto(self, simple_cmf, zero_shift):
-        from dreamer.utils.storage.atlas_writer import build_cmf_dto
+    def test_build_cmf_and_family_dtos(self, simple_cmf, zero_shift):
+        """The family DTO names 1F1 / pFq with its dimension; the CMF DTO carries id, family, constants and shift."""
+        from dreamer.utils.storage.atlas_writer import build_cmf_dto, build_cmf_family_dto
         from dreamer.utils.types import CMFData
 
-        data = CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="test_cmf")
-        dto = build_cmf_dto(data, [e])
-        assert isinstance(dto, CmfDTO)
-        assert dto.cmf_id == "test_cmf"
-        assert dto.family_id == "1F1"
-        assert dto.found_constants == [e.name]
-        assert dto.cmf_hyperplanes == []
-        # Shift is zero for all symbols
+        fam = build_cmf_family_dto(simple_cmf)
+        assert (fam.family_id, fam.global_family_id, fam.dimensions) == ("1F1", "pFq", len(simple_cmf.matrices))
+        assert fam.matrix_definitions
+        assert CmfFamilyDTO.from_dict(json.loads(fam.to_json_line())) == fam
+
+        dto = build_cmf_dto(CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="test_cmf"), [e])
+        assert (dto.cmf_id, dto.family_id, dto.found_constants, dto.cmf_hyperplanes) == \
+            ("test_cmf", "1F1", [e.name], [])
         assert all(v == 0 for v in dto.coordinate_shift)
 
-    def test_build_shard_dto_matches_derive_ids(self, simple_shard):
+    def test_build_shard_dto(self, simple_shard, whole_space_shard):
+        """The shard DTO uses the derived ids, the shard's ±1 encoding and interior point; whole space → empty
+        encoding with full dimensionality."""
         from dreamer.utils.storage.atlas_writer import build_shard_dto
-
         dto = build_shard_dto(simple_shard)
-        expected_cmf_id, expected_shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        assert dto.shard_id == expected_shard_id
-        assert dto.cmf_id == expected_cmf_id
+        cmf_id, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
+        assert (dto.shard_id, dto.cmf_id) == (shard_id, cmf_id)
         assert e.name in dto.found_constants
-        # Interior point present (simple_shard fixture passes one in)
-        assert dto.interior_point == (1, 1)
-        # Encoding is the ±1 sign vector the shard was constructed with —
-        # simple_shard uses encoding=[1, 1] (above both hyperplanes).
-        assert dto.shard_encoding == (1, 1)
-
-    def test_build_shard_dto_whole_space(self, whole_space_shard):
-        from dreamer.utils.storage.atlas_writer import build_shard_dto
-
-        dto = build_shard_dto(whole_space_shard)
-        assert dto.shard_encoding == ()
-        assert dto.dimensionality == len(whole_space_shard.symbols)
-
-    def test_append_dtos_jsonl_writes_new(self, tmp_path):
-        from dreamer.utils.storage.atlas_writer import append_dtos_jsonl
-
-        path = str(tmp_path / "cmfs.jsonl")
-        dtos = [
-            CmfDTO(cmf_id="a", family_id="1F1", cmf_hyperplanes=[], coordinate_shift=(0,), found_constants=["e"]),
-            CmfDTO(cmf_id="b", family_id="1F1", cmf_hyperplanes=[], coordinate_shift=(0,), found_constants=["e"]),
-        ]
-        written = append_dtos_jsonl(path, dtos, "cmf_id")
-        assert written == 2
-        lines = [ln for ln in open(path).read().splitlines() if ln.strip()]
-        assert len(lines) == 2
-
-    def test_append_dtos_jsonl_skips_existing(self, tmp_path):
-        """Idempotent rerun — same ids are not re-appended."""
-        from dreamer.utils.storage.atlas_writer import append_dtos_jsonl
-
-        path = str(tmp_path / "cmfs.jsonl")
-        dto = CmfDTO(
-            cmf_id="a", family_id="1F1", cmf_hyperplanes=[],
-            coordinate_shift=(0,), found_constants=["e"],
-        )
-        # First write
-        assert append_dtos_jsonl(path, [dto], "cmf_id") == 1
-        # Second write with same id → 0 new records
-        assert append_dtos_jsonl(path, [dto], "cmf_id") == 0
-        lines = [ln for ln in open(path).read().splitlines() if ln.strip()]
-        assert len(lines) == 1
+        assert dto.interior_point == (1, 1) and dto.shard_encoding == (1, 1)
+        w = build_shard_dto(whole_space_shard)
+        assert w.shard_encoding == () and w.dimensionality == len(whole_space_shard.symbols)
 
     def test_append_dtos_jsonl_appends_only_newcomers(self, tmp_path):
-        """Mixed batch — only previously-unseen ids are appended."""
+        """Only ids not yet in the file are appended (idempotent rerun)."""
         from dreamer.utils.storage.atlas_writer import append_dtos_jsonl
-
         path = str(tmp_path / "cmfs.jsonl")
-        dto_a = CmfDTO(cmf_id="a", family_id="1F1", cmf_hyperplanes=[], coordinate_shift=(0,), found_constants=["e"])
-        dto_b = CmfDTO(cmf_id="b", family_id="1F1", cmf_hyperplanes=[], coordinate_shift=(0,), found_constants=["e"])
-
-        append_dtos_jsonl(path, [dto_a], "cmf_id")
-        # Second call has dto_a (existing) and dto_b (new); only dto_b appended.
-        assert append_dtos_jsonl(path, [dto_a, dto_b], "cmf_id") == 1
-        lines = [ln for ln in open(path).read().splitlines() if ln.strip()]
-        assert len(lines) == 2
-        ids = {json.loads(ln)["cmf_id"] for ln in lines}
-        assert ids == {"a", "b"}
-
-    def test_write_cmf_records_creates_both_files(self, tmp_path, simple_cmf, zero_shift):
-        """Loading-stage helper emits flat cmfs.jsonl + cmf_families.jsonl."""
-        from dreamer.utils.storage.atlas_writer import write_cmf_records
-        from dreamer.utils.types import CMFData
-
-        data = CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="test_cmf")
-        write_cmf_records(str(tmp_path), [data])
-
-        assert (tmp_path / "cmfs.jsonl").exists()
-        assert (tmp_path / "cmf_families.jsonl").exists()
-
-        cmf_records = [
-            json.loads(ln) for ln in (tmp_path / "cmfs.jsonl").read_text().splitlines()
-            if ln.strip()
-        ]
-        family_records = [
-            json.loads(ln) for ln in (tmp_path / "cmf_families.jsonl").read_text().splitlines()
-            if ln.strip()
-        ]
-        assert len(cmf_records) == 1
-        assert cmf_records[0]["cmf_id"] == "test_cmf"
-        # found_constants is written empty initially (filled in post-analysis).
-        assert cmf_records[0]["found_constants"] == []
-        assert len(family_records) == 1
-        assert family_records[0]["family_id"] == "1F1"
+        mk = lambda cid: CmfDTO(cmf_id=cid, family_id="1F1", cmf_hyperplanes=[], coordinate_shift=(0,),
+                                found_constants=["e"])
+        assert append_dtos_jsonl(path, [mk("a")], "cmf_id") == 1
+        assert append_dtos_jsonl(path, [mk("a")], "cmf_id") == 0
+        assert append_dtos_jsonl(path, [mk("a"), mk("b")], "cmf_id") == 1
+        assert [r["cmf_id"] for r in _jsonl_lines(path)] == ["a", "b"]
 
     def test_write_cmf_records_idempotent(self, tmp_path, simple_cmf, zero_shift):
-        """Re-running the loading stage doesn't grow the JSONL files."""
+        """Loading writes one CMF row (no constants found yet) and one family row; a rerun adds nothing."""
         from dreamer.utils.storage.atlas_writer import write_cmf_records
         from dreamer.utils.types import CMFData
-
         data = CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="test_cmf")
         write_cmf_records(str(tmp_path), [data])
-        write_cmf_records(str(tmp_path), [data])  # rerun
+        write_cmf_records(str(tmp_path), [data])
+        cmfs = _jsonl_lines(tmp_path / "cmfs.jsonl")
+        fams = _jsonl_lines(tmp_path / "cmf_families.jsonl")
+        assert len(cmfs) == 1 and cmfs[0]["cmf_id"] == "test_cmf" and cmfs[0]["found_constants"] == []
+        assert len(fams) == 1 and fams[0]["family_id"] == "1F1"
 
-        cmf_lines = [ln for ln in (tmp_path / "cmfs.jsonl").read_text().splitlines() if ln.strip()]
-        family_lines = [ln for ln in (tmp_path / "cmf_families.jsonl").read_text().splitlines() if ln.strip()]
-        assert len(cmf_lines) == 1
-        assert len(family_lines) == 1
-
-    def test_write_shard_records_creates_file(self, tmp_path, simple_shard):
-        """Extraction-stage helper emits flat ``<cmf>__shards.jsonl``."""
+    def test_write_shard_records_idempotent_round_trip(self, tmp_path, simple_shard):
+        """Extraction writes one ``<cmf>__shards.jsonl`` row that parses back to the ShardDTO; a rerun writes 0."""
         from dreamer.utils.storage.atlas_writer import write_shard_records
-
-        written = write_shard_records(
-            str(tmp_path), simple_shard.cmf_name, [simple_shard]
-        )
-        assert written == 1
-
-        files = list(tmp_path.glob("*__shards.jsonl"))
-        assert len(files) == 1
-        records = [json.loads(ln) for ln in files[0].read_text().splitlines() if ln.strip()]
-        assert len(records) == 1
-        assert records[0]["cmf_id"] == simple_shard.cmf_name
-
-    def test_write_shard_records_idempotent(self, tmp_path, simple_shard):
-        """Same shard written twice → file still has one record."""
-        from dreamer.utils.storage.atlas_writer import write_shard_records
-
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard])
-        # Second write with same shard → no growth
-        new_written = write_shard_records(
-            str(tmp_path), simple_shard.cmf_name, [simple_shard]
-        )
-        assert new_written == 0
-
-        files = list(tmp_path.glob("*__shards.jsonl"))
-        lines = [ln for ln in files[0].read_text().splitlines() if ln.strip()]
-        assert len(lines) == 1
-
-    def test_shard_dto_round_trip_through_jsonl(self, tmp_path, simple_shard):
-        """ShardDTO survives JSONL serialise → parse → from_dict."""
-        from dreamer.utils.storage.atlas_writer import write_shard_records
-
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard])
-        path = next(tmp_path.glob("*__shards.jsonl"))
-        record = json.loads(path.read_text().splitlines()[0])
+        assert write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard], found_constants=[]) == 1
+        assert write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard], found_constants=[]) == 0
+        (path,) = tmp_path.glob("*__shards.jsonl")
+        (record,) = _jsonl_lines(path)
+        assert record["found_constants"] == []
         restored = ShardDTO.from_dict(record)
         assert restored.shard_id == derive_cmf_and_shard_ids(simple_shard)[1]
         assert restored.cmf_id == simple_shard.cmf_name
 
-    def test_write_shard_records_empty_found_constants(self, tmp_path, simple_shard):
-        """Extraction writes shard records with no constants confirmed found yet."""
-        from dreamer.utils.storage.atlas_writer import write_shard_records
-
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard],
-                            found_constants=[])
-        path = next(tmp_path.glob("*__shards.jsonl"))
-        record = json.loads(path.read_text().splitlines()[0])
-        assert record["found_constants"] == []
-
-    def test_update_shard_found_constants_additive(self, tmp_path, simple_shard):
-        """After analysis, only identified constants are recorded (additive union)."""
-        from dreamer.utils.storage.atlas_writer import (
-            write_shard_records, update_shard_found_constants,
-        )
-
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard],
-                            found_constants=[])
+    def test_update_shard_found_constants(self, tmp_path, simple_shard):
+        """Found constants are added to the shard row (additive, idempotent); an unknown shard id is a no-op."""
+        from dreamer.utils.storage.atlas_writer import write_shard_records, update_shard_found_constants
+        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard], found_constants=[])
         _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
+        assert update_shard_found_constants(str(tmp_path), simple_shard.cmf_name, {shard_id: [e.name]}) is True
+        assert _jsonl_lines(next(tmp_path.glob("*__shards.jsonl")))[0]["found_constants"] == [e.name]
+        assert update_shard_found_constants(str(tmp_path), simple_shard.cmf_name, {shard_id: [e.name]}) is False
+        assert update_shard_found_constants(str(tmp_path), simple_shard.cmf_name,
+                                            {"no-such-shard": [e.name]}) is False
 
-        updated = update_shard_found_constants(
-            str(tmp_path), simple_shard.cmf_name, {shard_id: [e.name]},
-        )
-        assert updated is True
-        path = next(tmp_path.glob("*__shards.jsonl"))
-        record = json.loads(path.read_text().splitlines()[0])
-        assert record["found_constants"] == [e.name]
-
-        # Idempotent: re-adding the same constant changes nothing.
-        assert update_shard_found_constants(
-            str(tmp_path), simple_shard.cmf_name, {shard_id: [e.name]},
-        ) is False
-
-    def test_update_shard_found_constants_unknown_shard_noop(self, tmp_path, simple_shard):
-        from dreamer.utils.storage.atlas_writer import (
-            write_shard_records, update_shard_found_constants,
-        )
-
-        write_shard_records(str(tmp_path), simple_shard.cmf_name, [simple_shard],
-                            found_constants=[])
-        assert update_shard_found_constants(
-            str(tmp_path), simple_shard.cmf_name, {"no-such-shard": [e.name]},
-        ) is False
-
-    def test_update_cmf_hyperplanes_populates_existing_record(
-        self, tmp_path, simple_cmf, zero_shift, symbols,
-    ):
-        """After loading writes an empty-hyperplanes CmfDTO, the extraction
-        backfill must populate ``cmf_hyperplanes`` on the same line.
-        """
-        from dreamer.utils.storage.atlas_writer import (
-            write_cmf_records, update_cmf_hyperplanes,
-        )
+    def test_update_cmf_hyperplanes(self, tmp_path, simple_cmf, zero_shift, symbols):
+        """The extraction backfill fills ``cmf_hyperplanes`` of the existing row, keeping its other fields; an unknown
+        CMF or a missing file is a no-op returning False."""
+        from dreamer.utils.storage.atlas_writer import write_cmf_records, update_cmf_hyperplanes
         from dreamer.utils.types import CMFData
-
-        data = CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="cmf_a")
-        write_cmf_records(str(tmp_path), [data])
-        path = tmp_path / "cmfs.jsonl"
-        record_before = json.loads(path.read_text().splitlines()[0])
-        assert record_before["cmf_hyperplanes"] == []
-
         hps = [Hyperplane(symbols[0], symbols), Hyperplane(symbols[1], symbols)]
-        updated = update_cmf_hyperplanes(str(tmp_path), "cmf_a", hps)
-        assert updated is True
-
-        record_after = json.loads(path.read_text().splitlines()[0])
-        assert len(record_after["cmf_hyperplanes"]) == 2
-        # Other fields preserved.
-        assert record_after["cmf_id"] == "cmf_a"
-        assert record_after["family_id"] == record_before["family_id"]
-
-    def test_update_cmf_hyperplanes_no_matching_record(
-        self, tmp_path, simple_cmf, zero_shift, symbols,
-    ):
-        """Unknown cmf_name → no-op, returns False."""
-        from dreamer.utils.storage.atlas_writer import (
-            write_cmf_records, update_cmf_hyperplanes,
-        )
-        from dreamer.utils.types import CMFData
-
-        data = CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="cmf_a")
-        write_cmf_records(str(tmp_path), [data])
-
-        hps = [Hyperplane(symbols[0], symbols)]
-        updated = update_cmf_hyperplanes(str(tmp_path), "nope", hps)
-        assert updated is False
-
-    def test_update_cmf_hyperplanes_missing_file(self, tmp_path, symbols):
-        """No cmfs.jsonl yet → returns False, no crash."""
-        from dreamer.utils.storage.atlas_writer import update_cmf_hyperplanes
-
-        hps = [Hyperplane(symbols[0], symbols)]
-        updated = update_cmf_hyperplanes(str(tmp_path), "anything", hps)
-        assert updated is False
+        assert update_cmf_hyperplanes(str(tmp_path), "anything", hps) is False   # no cmfs.jsonl yet
+        write_cmf_records(str(tmp_path), [CMFData(cmf=simple_cmf, shift=zero_shift, cmf_name="cmf_a")])
+        before = _jsonl_lines(tmp_path / "cmfs.jsonl")[0]
+        assert before["cmf_hyperplanes"] == []
+        assert update_cmf_hyperplanes(str(tmp_path), "nope", hps) is False
+        assert update_cmf_hyperplanes(str(tmp_path), "cmf_a", hps) is True
+        after = _jsonl_lines(tmp_path / "cmfs.jsonl")[0]
+        assert len(after["cmf_hyperplanes"]) == 2
+        assert after["cmf_id"] == "cmf_a" and after["family_id"] == before["family_id"]
 
     def test_cmf_name_does_not_contain_constant(self, simple_cmf):
-        """``cmf_name`` must be constant-agnostic so a CMF can host more
-        than one constant without spawning a fresh id.
-        """
+        """``cmf_name`` is constant-agnostic, so one CMF can host several constants under one id."""
         from dreamer.loading.funcs.base_cmf import BaseCMF
-
         bc = BaseCMF(const=e, cmf_name="my_cmf", cmf=simple_cmf, shifts=[0, 0])
         assert "e" not in bc.cmf_name.split("__")
         assert bc.cmf_name.startswith("my_cmf")
 
 
 # ---------------------------------------------------------------------------
-# Summary writer
+# 16. Summary writer
 # ---------------------------------------------------------------------------
 
+def _write_rows(path, rows):
+    """Write flat per-(trajectory, constant) rows to *path* (parents created)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def _srow(shard_id, suffix, const, delta, identified=True, **extra):
+    """A flat search row of *shard_id* for *const*."""
+    return {"trajectory_id": f"{shard_id}__{suffix}", "cmf_id": shard_id.rsplit("__", 1)[0], "shard_id": shard_id,
+            "constant": const, "delta": delta, "identified": identified, **extra}
+
+
 class TestSummaryWriter:
-    """Tests for ``dreamer.utils.storage.summary``.
+    """``dreamer.utils.storage.summary``: the markdown run summary, built from hand-made result trees."""
 
-    Each test builds a tiny EXPORT_SEARCH_RESULTS tree by hand (so the test
-    is independent of the rest of the pipeline) and then asserts on the
-    rendered markdown.
-    """
-
-    @staticmethod
-    def _write_jsonl(path, records):
-        """Write records, expanding any legacy ``delta_estimate``-dict record into
-        one **flat per-(trajectory, constant)** row (the current schema)."""
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        flat = []
-        for r in records:
-            de = r.get("delta_estimate")
-            if isinstance(de, dict):
-                ided = r.get("identified") or {}
-                base = {k: v for k, v in r.items()
-                        if k not in ("delta_estimate", "identified")}
-                for const, dval in de.items():
-                    flat.append({**base, "constant": const, "delta": dval,
-                                 "identified": bool(ided.get(const, False))})
-            else:
-                flat.append(r)
-        with open(path, "w") as f:
-            for r in flat:
-                f.write(json.dumps(r) + "\n")
-
-    def test_returns_none_when_root_missing(self, tmp_path):
+    def test_missing_or_empty_root(self, tmp_path):
+        """A missing results root gives None; an empty one still writes a minimal report."""
         from dreamer.utils.storage.summary import write_summary
-
-        missing = tmp_path / "does_not_exist"
-        out = write_summary(search_results_root=str(missing))
-        assert out is None
-
-    def test_empty_root_produces_minimal_report(self, tmp_path):
-        """An empty search-results directory still produces a valid markdown file."""
-        from dreamer.utils.storage.summary import write_summary
-
+        assert write_summary(search_results_root=str(tmp_path / "does_not_exist")) is None
         root = tmp_path / "search results"
         root.mkdir()
-        out = write_summary(search_results_root=str(root))
-        assert out is not None
+        assert write_summary(search_results_root=str(root)) is not None
         text = (root / "summary.md").read_text()
-        assert "Pipeline Summary" in text
-        assert "nothing to summarise" in text.lower()
+        assert "Pipeline Summary" in text and "nothing to summarise" in text.lower()
 
     def test_single_shard_renders_full_report(self, tmp_path):
-        """A small synthetic JSONL renders all sections with correct stats.
-
-        JSONL files now live flat under EXPORT_SEARCH_RESULTS (no constant
-        subdir).  Per-constant attributes (delta_estimate, identified) are
-        dicts keyed by constant name.
-        """
+        """Counts (3 trajectories, 2 identified, 1 positive δ), the best δ 0.2800 and its start → direction render."""
         from dreamer.utils.storage.summary import write_summary
-
         root = tmp_path / "search results"
         cmf_id = "pFq_2_1_-1__0_0_0"
         shard_id = f"{cmf_id}__deadbeefdeadbeef"
-        records = [
-            {
-                "trajectory_id": f"{shard_id}__aaaaaaaaaaaaaaaa",
-                "cmf_id": cmf_id,
-                "shard_id": shard_id,
-                "start_point": [-3, 1, -1],
-                "direction": [-1, 1, 0],
-                "delta_estimate": {"log-2": 0.28},
-                "identified": {"log-2": True},
-            },
-            {
-                "trajectory_id": f"{shard_id}__bbbbbbbbbbbbbbbb",
-                "cmf_id": cmf_id,
-                "shard_id": shard_id,
-                "start_point": [-3, 1, -1],
-                "direction": [0, 1, 0],
-                "delta_estimate": {"log-2": -0.5},
-                "identified": {"log-2": True},
-            },
-            {
-                "trajectory_id": f"{shard_id}__cccccccccccccccc",
-                "cmf_id": cmf_id,
-                "shard_id": shard_id,
-                "start_point": [-3, 1, -1],
-                "direction": [-1, 0, -1],
-                # ``-inf`` is the documented non-convergence sentinel.
-                "delta_estimate": {"log-2": float("-inf")},
-                "identified": {"log-2": False},
-            },
-        ]
-        # Flat layout: <root>/<shard_id>.jsonl
-        self._write_jsonl(str(root / f"{shard_id}.jsonl"), records)
-
-        out = write_summary(search_results_root=str(root))
-        assert out is not None
+        _write_rows(str(root / f"{shard_id}.jsonl"), [
+            _srow(shard_id, "a" * 16, "log-2", 0.28, start_point=[-3, 1, -1], direction=[-1, 1, 0]),
+            _srow(shard_id, "b" * 16, "log-2", -0.5, start_point=[-3, 1, -1], direction=[0, 1, 0]),
+            _srow(shard_id, "c" * 16, "log-2", float("-inf"), identified=False,
+                  start_point=[-3, 1, -1], direction=[-1, 0, -1]),
+        ])
+        assert write_summary(search_results_root=str(root)) is not None
         text = (root / "summary.md").read_text()
-
-        # Header + overview
-        assert "Pipeline Summary" in text
-        assert "log-2" in text
-        # Best-δ value rounded to 4 decimals
+        assert "Pipeline Summary" in text and "log-2" in text
         assert "0.2800" in text
-        # Per-CMF section appeared
         assert f"CMF `{cmf_id}`" in text
-        # Per-shard table row: trajectories=3, identified=2, positive δ=1
         assert "| 3 | 2 | 1 |" in text
-        # Best trajectory line carries start → direction from the winning record
         assert "`[-3, 1, -1]` → `[-1, 1, 0]`" in text
-        # Overall-best block also names the start and direction
-        assert "start point: `[-3, 1, -1]`" in text
-        assert "direction: `[-1, 1, 0]`" in text
+        assert "start point: `[-3, 1, -1]`" in text and "direction: `[-1, 1, 0]`" in text
 
-    def test_this_run_shards_filter_drops_orphan_files(self, tmp_path):
-        """Stale JSONLs (from a previous run with different sampling) must
-        be dropped when ``this_run_shards`` is supplied.
-
-        JSONL files now live flat under EXPORT_SEARCH_RESULTS.
-        """
+    def test_this_run_shards_filter(self, tmp_path):
+        """With ``this_run_shards`` only this run's shards and constants are summarised: a leftover shard file and a
+        constant the run did not touch disappear."""
         from dreamer.utils.storage.summary import write_summary
-
         root = tmp_path / "search results"
-        cmf_id = "pFq_X"
+        current = {"pFq_X__1111111111111111", "pFq_X__2222222222222222"}
+        orphan = "pFq_X__3333333333333333"
+        old_pi = "pFq_old__deadbeefdeadbeef"
+        for sid in list(current) + [orphan]:
+            _write_rows(str(root / f"{sid}.jsonl"), [_srow(sid, "deadbeefdeadbeef", "log-2", 0.5,
+                                                          start_point=[0, 0], direction=[1, 0])])
+        _write_rows(str(root / f"{old_pi}.jsonl"), [_srow(old_pi, "a" * 16, "pi", 0.9)])
 
-        current_shards = {
-            f"{cmf_id}__1111111111111111",
-            f"{cmf_id}__2222222222222222",
-        }
-        orphan_shard = f"{cmf_id}__3333333333333333"
-
-        for sid in list(current_shards) + [orphan_shard]:
-            self._write_jsonl(
-                str(root / f"{sid}.jsonl"),
-                [{
-                    "trajectory_id": f"{sid}__deadbeefdeadbeef",
-                    "cmf_id": cmf_id, "shard_id": sid,
-                    "start_point": [0, 0], "direction": [1, 0],
-                    "delta_estimate": {"log-2": 0.5}, "identified": {"log-2": True},
-                }],
-            )
-
-        # Without the filter — all three appear (legacy behaviour)
         write_summary(search_results_root=str(root))
-        all_text = (root / "summary.md").read_text()
-        assert orphan_shard.rsplit("__", 1)[-1][:18] in all_text
+        assert orphan.rsplit("__", 1)[-1] in (root / "summary.md").read_text()
 
-        # With the filter — only the two this-run shards appear
-        write_summary(
-            search_results_root=str(root),
-            this_run_shards={"log-2": current_shards},
-        )
-        filtered_text = (root / "summary.md").read_text()
-        assert orphan_shard.rsplit("__", 1)[-1][:18] not in filtered_text
-        for sid in current_shards:
-            assert sid.rsplit("__", 1)[-1][:18] in filtered_text
-        # Overview shard count must be 2, not 3
-        assert "| 2 |" in filtered_text
-        assert "this run only" in filtered_text
-
-    def test_this_run_shards_drops_unknown_constants(self, tmp_path):
-        """A constant absent from ``this_run_shards`` must not leak into the summary.
-
-        With the flat layout, both shards live in root/. The filter restricts
-        which constant names and shard IDs are shown.
-        """
-        from dreamer.utils.storage.summary import write_summary
-
-        root = tmp_path / "search results"
-        # Old shard (pi) still on disk from a previous run.
-        old_shard = "pFq_old__deadbeefdeadbeef"
-        self._write_jsonl(
-            str(root / f"{old_shard}.jsonl"),
-            [{
-                "trajectory_id": f"{old_shard}__aaaaaaaaaaaaaaaa",
-                "cmf_id": "pFq_old", "shard_id": old_shard,
-                "delta_estimate": {"pi": 0.9}, "identified": {"pi": True},
-            }],
-        )
-        # Current run touched only "log-2".
-        new_shard = "pFq_new__cafef00dcafef00d"
-        self._write_jsonl(
-            str(root / f"{new_shard}.jsonl"),
-            [{
-                "trajectory_id": f"{new_shard}__bbbbbbbbbbbbbbbb",
-                "cmf_id": "pFq_new", "shard_id": new_shard,
-                "delta_estimate": {"log-2": 0.4}, "identified": {"log-2": True},
-            }],
-        )
-
-        write_summary(
-            search_results_root=str(root),
-            this_run_shards={"log-2": {new_shard}},
-        )
+        write_summary(search_results_root=str(root), this_run_shards={"log-2": current})
         text = (root / "summary.md").read_text()
-        assert "log-2" in text
-        # The "pi" constant section must not appear — it's stale.
+        assert orphan.rsplit("__", 1)[-1] not in text
+        assert all(sid.rsplit("__", 1)[-1] in text for sid in current)
+        assert "| 2 |" in text and "this run only" in text
         assert "## pi" not in text
 
     def test_overall_best_picks_max_across_constants(self, tmp_path):
-        """Best δ in the overview must aggregate across every constant.
-
-        With the flat layout, each shard's JSONL has dict-valued delta.
-        Different constants can appear in different shards.
-        """
+        """The overview's best δ is the maximum over all constants (pi's 0.5 among 0.1 / 0.5 / 0.3)."""
         from dreamer.utils.storage.summary import write_summary
-
         root = tmp_path / "search results"
-
-        def make_shard(const_name: str, cmf_id: str, hash_suffix: str, delta: float):
-            shard_id = f"{cmf_id}__{hash_suffix}"
-            rec = {
-                "trajectory_id": f"{shard_id}__deadbeefdeadbeef",
-                "cmf_id": cmf_id,
-                "shard_id": shard_id,
-                "delta_estimate": {const_name: delta},
-                "identified": {const_name: True},
-            }
-            self._write_jsonl(str(root / f"{shard_id}.jsonl"), [rec])
-
-        make_shard("log-2", "pFq_A", "1111111111111111", 0.10)
-        make_shard("pi",    "pFq_B", "2222222222222222", 0.50)
-        make_shard("e",     "pFq_C", "3333333333333333", 0.30)
-
-        out = write_summary(search_results_root=str(root))
-        text = (root / "summary.md").read_text()
-
-        # Each constant got a row
-        for const in ("log-2", "pi", "e"):
-            assert f"`{const}`" in text
-        # Overall best comes from the "pi" shard
-        assert "Overall best δ" in text
-        assert "0.5000" in text
-        assert "constant: `pi`" in text
-
-    def test_empty_patch_lines_do_not_inflate_trajectory_counts(self, tmp_path):
-        """Patches merge into base records — they must not be counted as new trajectories."""
-        from dreamer.utils.storage.summary import write_summary
-
-        root = tmp_path / "search results"
-        cmf_id = "pFq_X"
-        shard_id = f"{cmf_id}__deadbeefdeadbeef"
-        tid = f"{shard_id}__cafef00dcafef00d"
-        records = [
-            {
-                "trajectory_id": tid,
-                "cmf_id": cmf_id, "shard_id": shard_id,
-                "delta_estimate": {"log-2": 0.7},
-                "identified": {"log-2": True},
-            },
-            {"trajectory_id": tid, "extended_metrics": {"gcd_slope": 0.5}},
-            {"trajectory_id": tid, "extended_metrics": {"asymptotics": ["1"]}},
-        ]
-        self._write_jsonl(str(root / f"{shard_id}.jsonl"), records)
-
+        for const, cmf_id, suffix, delta in [("log-2", "pFq_A", "1" * 16, 0.10), ("pi", "pFq_B", "2" * 16, 0.50),
+                                             ("e", "pFq_C", "3" * 16, 0.30)]:
+            sid = f"{cmf_id}__{suffix}"
+            _write_rows(str(root / f"{sid}.jsonl"), [_srow(sid, "deadbeefdeadbeef", const, delta)])
         write_summary(search_results_root=str(root))
         text = (root / "summary.md").read_text()
-        # One unique trajectory_id → 1 trajectory, 1 identified, 1 positive δ
-        assert "| 1 | 1 | 1 |" in text
+        assert all(f"`{c}`" in text for c in ("log-2", "pi", "e"))
+        assert "Overall best δ" in text and "0.5000" in text and "constant: `pi`" in text
 
-    def test_summary_surfaces_shard_interior_point(self, tmp_path):
-        """When the EXPORT_CMFS sidecar carries an interior_point, the
-        per-shard table must render it under a 'Start point' column.
-
-        JSONL lives flat under search_root; sidecar under cmfs_root.
-        """
+    def test_patch_lines_do_not_inflate_trajectory_counts(self, tmp_path):
+        """Patch rows of one trajectory merge into its base row: counted as 1 trajectory, not 3."""
         from dreamer.utils.storage.summary import write_summary
+        root = tmp_path / "search results"
+        shard_id = "pFq_X__deadbeefdeadbeef"
+        base = _srow(shard_id, "cafef00dcafef00d", "log-2", 0.7)
+        tid = base["trajectory_id"]
+        _write_rows(str(root / f"{shard_id}.jsonl"), [
+            base,
+            {"trajectory_id": tid, "constant": "log-2", "gcd_slope": 0.5},
+            {"trajectory_id": tid, "extended_metrics": {"asymptotics": ["1"]}},   # legacy patch without constant
+        ])
+        write_summary(search_results_root=str(root))
+        assert "| 1 | 1 | 1 |" in (root / "summary.md").read_text()
 
-        search_root = tmp_path / "search results"
-        cmfs_root = tmp_path / "CMFs"
-        cmf_id = "pFq_X"
-        shard_id = f"{cmf_id}__deadbeefdeadbeef"
-        tid = f"{shard_id}__cafef00dcafef00d"
-
-        self._write_jsonl(
-            str(search_root / f"{shard_id}.jsonl"),
-            [{
-                "trajectory_id": tid,
-                "cmf_id": cmf_id, "shard_id": shard_id,
-                "start_point": [7, -3], "direction": [1, 0],
-                "delta_estimate": {"log-2": 0.42}, "identified": {"log-2": True},
-            }],
-        )
-        # ShardDTO sidecar — only interior_point is what the summary reads.
-        self._write_jsonl(
-            str(cmfs_root / "log-2" / f"{cmf_id}__shards.jsonl"),
-            [{
-                "shard_id": shard_id,
-                "cmf_id": cmf_id,
-                "shard_encoding": [1, -1],
-                "dimensionality": 2,
-                "found_constants": ["log-2"],
-                "interior_point": [7, -3],
-            }],
-        )
-
-        write_summary(
-            search_results_root=str(search_root),
-            export_cmfs_root=str(cmfs_root),
-        )
+    def test_start_point_column(self, tmp_path):
+        """The shard table shows the interior point from the EXPORT_CMFS shard file, or an em-dash without one."""
+        from dreamer.utils.storage.summary import write_summary
+        search_root, cmfs_root = tmp_path / "search results", tmp_path / "CMFs"
+        shard_id = "pFq_X__deadbeefdeadbeef"
+        _write_rows(str(search_root / f"{shard_id}.jsonl"), [
+            _srow(shard_id, "cafef00dcafef00d", "log-2", 0.42, start_point=[7, -3], direction=[1, 0])])
+        _write_rows(str(cmfs_root / "log-2" / "pFq_X__shards.jsonl"), [{
+            "shard_id": shard_id, "cmf_id": "pFq_X", "shard_encoding": [1, -1], "dimensionality": 2,
+            "found_constants": ["log-2"], "interior_point": [7, -3]}])
+        write_summary(search_results_root=str(search_root), export_cmfs_root=str(cmfs_root))
         text = (search_root / "summary.md").read_text()
-        assert "Start point" in text  # header column rendered
-        assert "`[7, -3]`" in text    # per-shard row carries the witness
+        assert "Start point" in text and "`[7, -3]`" in text
 
-    def test_summary_start_point_shows_dash_when_sidecar_missing(self, tmp_path):
-        """Missing ShardDTO sidecar => column rendered as em-dash (no crash)."""
-        from dreamer.utils.storage.summary import write_summary
-
-        root = tmp_path / "search results"
-        cmf_id = "pFq_Y"
-        shard_id = f"{cmf_id}__1234123412341234"
-        tid = f"{shard_id}__abcdabcdabcdabcd"
-        self._write_jsonl(
-            str(root / f"{shard_id}.jsonl"),
-            [{
-                "trajectory_id": tid,
-                "cmf_id": cmf_id, "shard_id": shard_id,
-                "delta_estimate": {"log-2": 0.1}, "identified": {"log-2": True},
-            }],
-        )
-        # No export_cmfs_root passed => no sidecar to load.
-        write_summary(search_results_root=str(root))
-        text = (root / "summary.md").read_text()
-        assert "Start point" in text
-        # Row should contain an em-dash for the missing point.
-        assert "| — |" in text
+        write_summary(search_results_root=str(search_root))
+        text = (search_root / "summary.md").read_text()
+        assert "Start point" in text and "| — |" in text
 
 
-class TestGcdSlopeDeltaConsistency:
-    """Regression: ``gcd_slope`` must be measured on the **same walk as δ**
-    (``start {n: 0}``), so kamidelta (:meth:`delta_prediction`) tracks the
-    measured δ.
+# ---------------------------------------------------------------------------
+# 17. kamidelta / gcd_slope consistency with the measured δ
+# ---------------------------------------------------------------------------
 
-    Before the fix, ``gcd_slope`` delegated to ``ramanujantools.Matrix.gcd_slope``,
-    which walks the reduced-denominator sequence from ``{n: 1}`` — a *different*
-    integer sequence from the ``{n: 0}`` walk that identification / δ live on.  The
-    identified p/q vectors, projected onto the ``{n: 1}`` walk, gave far less gcd
-    cancellation, so the denominator grew ~30 % faster and kamidelta landed far
-    below δ (e.g. δ≈0.26 but kamidelta≈-0.03).
+class TestKamidelta:
+    """kamidelta (``delta_prediction``) and the spectral attributes on the ``kami_handler`` ray.
+
+    Regression: ``gcd_slope`` once came from ramanujantools' ``{n: 1}`` walk instead of the ``{n: 0}`` walk δ is
+    measured on; the denominator then grew ~30 % faster and kamidelta landed far below δ (δ≈0.26, kamidelta≈-0.03).
     """
 
-    def test_delta_prediction_tracks_delta(self):
-        # pFq(2,1,-1) approximates log(2); this trajectory identifies by depth 200.
-        cmf = rt_pFq(2, 1, -1)
-        syms = list(cmf.matrices.keys())
-        start = Position({s: sp.Rational(v) for s, v in zip(syms, (-1, 2, 1))})
-        direction = Position({s: sp.Rational(v) for s, v in zip(syms, (-4, 8, 5))})
-        handler = TrajectoryAttributesHandler.from_cmf(
-            cmf, direction, start, sp.log(2), walk_depth=200, walk_type=1,
-        )
-        delta = handler.delta(200)
-        assert delta > -1, "test trajectory should identify log(2)"
+    DEPTH = KAMI_DEPTH
 
-        pred = handler.delta_prediction(200)
-        assert pred is not None
-        kamidelta = float(pred["predicted_delta"])
-        # kamidelta must track δ.  Pre-fix it was ~0.3+ away (a different regime);
-        # post-fix the two agree to well within 0.03.
-        assert abs(kamidelta - delta) < 0.03, (
-            f"kamidelta {kamidelta} should track delta {delta} "
-            f"(gcd_slope must use the same {{n:0}} walk as delta)"
-        )
+    def test_prediction_tracks_delta_and_is_argmin(self, kami_handler):
+        """kamidelta is within 0.03 of δ and is the pair prediction closest to δ (re-derived independently)."""
+        pred = kami_handler.delta_prediction(self.DEPTH)
+        actual = kami_handler.delta(self.DEPTH)
+        assert abs(float(pred["predicted_delta"]) - actual) < 0.03
+        slope = float(kami_handler.gcd_slope(self.DEPTH))
+        best = min((-1 + float(sp.log(m1 / m2)) / slope for _l1, _l2, m1, m2 in kami_handler._unique_eigenvalue_pairs()),
+                   key=lambda p: abs(p - actual))
+        assert abs(float(pred["predicted_delta"]) - best) < 1e-9
 
-    def test_gcd_slope_matches_delta_walk_denominator(self):
-        # gcd_slope's reduced-denominator growth must equal the growth of the
-        # denominators δ actually uses (handler._limits), not ramanujantools'
-        # {n:1} walk.  Compare the handler slope to a direct fit over _limits.
-        cmf = rt_pFq(2, 1, -1)
-        syms = list(cmf.matrices.keys())
-        start = Position({s: sp.Rational(v) for s, v in zip(syms, (-1, 2, 1))})
-        direction = Position({s: sp.Rational(v) for s, v in zip(syms, (-4, 8, 5))})
-        handler = TrajectoryAttributesHandler.from_cmf(
-            cmf, direction, start, sp.log(2), walk_depth=200, walk_type=1,
-        )
-        assert handler.delta(200) > -1  # ensure identified / projection selected
-        slope = handler.gcd_slope(200)
-        assert slope is not None
-
-        depths = list(range(150, 200))
-        limits = handler._limits(depths)
-        ys = [float(sp.log(l.as_rational().q).evalf(30)) for l in limits]
-        direct = float(np.polyfit(np.array(depths, dtype=float),
-                                  np.array(ys, dtype=float), 1)[0])
-        # The handler slope is fit over 1..depth; the local late-window fit must
-        # agree closely (log(q̃) is linear), and both are the δ-walk denominator.
+    def test_gcd_slope_matches_delta_walk_denominator(self, kami_handler):
+        """``gcd_slope`` equals (to 5 %) the growth of log q of the convergents δ uses (the ``{n: 0}`` walk)."""
+        slope = kami_handler.gcd_slope(self.DEPTH)
+        depths = list(range(self.DEPTH - 50, self.DEPTH))
+        ys = [float(sp.log(l.as_rational().q).evalf(30)) for l in kami_handler._limits(depths)]
+        direct = float(np.polyfit(np.array(depths, dtype=float), np.array(ys, dtype=float), 1)[0])
         assert abs(float(slope) - direct) < 0.05 * abs(direct)
 
-
-class TestKamideltaEigenvalueSelection:
-    """kamidelta (``delta_prediction``) selects the dominant/subdominant eigenvalue
-    pair that governs convergence, and its prediction tracks the measured δ.
-
-    The strongest guarantee here (``test_eigenvalue_ratio_matches_observed_convergence``)
-    ties the chosen eigenvalue pair to the *actual* per-step error decay measured
-    from the walk — so the pair is not "some arbitrary two" but the pair that
-    genuinely controls the approximation.
-    """
-
-    @pytest.fixture(scope="class")
-    def handler(self):
-        cmf = rt_pFq(2, 1, -1)  # approximates log(2)
-        syms = list(cmf.matrices.keys())
-        start = Position({s: sp.Rational(v) for s, v in zip(syms, (-1, 2, 1))})
-        direction = Position({s: sp.Rational(v) for s, v in zip(syms, (-4, 8, 5))})
-        h = TrajectoryAttributesHandler.from_cmf(
-            cmf, direction, start, sp.log(2), walk_depth=300, walk_type=1,
-        )
-        assert h.delta(300) > -1  # identifies log(2)
-        return h
-
-    def test_prediction_tracks_delta(self, handler):
-        pred = handler.delta_prediction(300)
-        assert pred is not None
-        assert abs(float(pred["predicted_delta"]) - handler.delta(300)) < 0.03
-
-    def test_chosen_pair_ordered_and_dominant(self, handler):
-        pred = handler.delta_prediction(300)
+    def test_eigenvalue_pairs(self, kami_handler):
+        """The chosen pair is |λ₁| > |λ₂| > 0 with λ₁ the dominant eigenvalue; the candidate pairs are the C(k, 2)
+        ordered pairs of the k distinct non-zero moduli."""
+        pred = kami_handler.delta_prediction(self.DEPTH)
         n1, n2 = float(pred["norm_1"]), float(pred["norm_2"])
-        assert n1 > n2 > 0.0                       # |λ₁| strictly above |λ₂|
-        norms = [float(TrajectoryAttributesHandler._eigenvalue_norm(e))
-                 for e in handler.sorted_eigenvalues()]
-        # the dominant of the chosen pair is the largest-magnitude eigenvalue
+        assert n1 > n2 > 0.0
+        norms = [float(TrajectoryAttributesHandler._eigenvalue_norm(e)) for e in kami_handler.sorted_eigenvalues()]
         assert abs(n1 - max(norms)) < 1e-6 * max(norms)
+        pairs = kami_handler._unique_eigenvalue_pairs()
+        assert pairs and all(float(m1) > float(m2) > 0.0 for _a, _b, m1, m2 in pairs)
+        mags = {round(float(m), 9) for _a, _b, m, _n in pairs} | {round(float(n), 9) for _a, _b, _m, n in pairs}
+        assert len(pairs) == len(mags) * (len(mags) - 1) // 2
 
-    def test_unique_pairs_invariants(self, handler):
-        pairs = handler._unique_eigenvalue_pairs()
-        assert pairs
-        for _l1, _l2, m1, m2 in pairs:
-            assert float(m1) > float(m2) > 0.0     # ordered, non-zero
-        # exactly C(k, 2) ordered pairs over k distinct magnitudes (deduped)
-        mags = {round(float(m), 9) for _a, _b, m, _n in pairs}
-        mags |= {round(float(n), 9) for _a, _b, _m, n in pairs}
-        k = len(mags)
-        assert len(pairs) == k * (k - 1) // 2
-
-    def test_approx_dps_equals_pair_log_ratio(self, handler):
-        # approximated_digits_per_step is log10 of the chosen pair's ratio.
-        pred = handler.delta_prediction(300)
-        expected = float(sp.log(pred["norm_1"] / pred["norm_2"], 10))
-        assert abs(float(handler.approximated_digits_per_step(300)) - expected) < 1e-6
-
-    def test_eigenvalue_ratio_matches_observed_convergence(self, handler):
-        # log10(|λ₁|/|λ₂|) of the chosen pair must equal the ACTUAL per-step error
-        # decay measured from the walk (deeper convergent as the reference limit).
+    def test_digits_per_step_matches_observed_convergence(self, kami_handler):
+        """approximated_digits_per_step = log10(|λ₁|/|λ₂|) of the chosen pair and equals (to 1 %) the per-step error
+        decay measured on the walk."""
+        pred = kami_handler.delta_prediction(self.DEPTH)
+        eig_dps = float(kami_handler.approximated_digits_per_step(self.DEPTH))
+        assert abs(eig_dps - float(sp.log(pred["norm_1"] / pred["norm_2"], 10))) < 1e-6
         depths = [200, 220, 240, 260, 280, 300]
-        rats = [sp.Rational(int(l.as_rational().p), int(l.as_rational().q))
-                for l in handler._limits(depths)]
-        L = rats[-1]
-        ys = [float(sp.log(abs(r - L), 10)) for r in rats[:-1]]
-        observed_decay = -float(np.polyfit(np.array(depths[:-1], dtype=float),
-                                           np.array(ys), 1)[0])
-        eig_dps = float(handler.approximated_digits_per_step(300))
+        rats = [sp.Rational(int(l.as_rational().p), int(l.as_rational().q)) for l in kami_handler._limits(depths)]
+        ys = [float(sp.log(abs(r - rats[-1]), 10)) for r in rats[:-1]]
+        observed_decay = -float(np.polyfit(np.array(depths[:-1], dtype=float), np.array(ys), 1)[0])
         assert abs(eig_dps - observed_decay) / observed_decay < 0.01
-
-    def test_selection_is_argmin_over_pairs(self, handler):
-        # delta_prediction returns the pair whose kamidelta prediction is closest
-        # to the measured δ — re-derived independently here (argmin invariant).
-        pred = handler.delta_prediction(300)
-        actual = handler.delta(300)
-        slope = float(handler.gcd_slope(300))
-        best = min(
-            (-1 + float(sp.log(m1 / m2)) / slope
-             for _l1, _l2, m1, m2 in handler._unique_eigenvalue_pairs()),
-            key=lambda p: abs(p - actual),
-        )
-        assert abs(float(pred["predicted_delta"]) - best) < 1e-9

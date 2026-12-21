@@ -134,6 +134,7 @@ def _close(a, b):
 @pytest.mark.timeout(600)
 class TestSeededEqualsFresh:
     def test_all_default_tier2_attributes_match_without_lirec(self, shard, monkeypatch):
+        """Every default Tier-2 attribute from a seeded row equals the fresh value (≥ 2 identified rays), LIReC unused."""
         checked = 0
         for direction in _directions(shard):
             row, reference = _fresh_row_and_values(shard, direction)
@@ -150,6 +151,7 @@ class TestSeededEqualsFresh:
         assert checked >= 2, "too few identified trajectories — test is vacuous"
 
     def test_patch_carries_fingerprints(self, shard):
+        """A seeded patch carries its id, constant and exactly the computed attributes' fingerprints."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         patch = attributes_patch(_seeded_handler(shard, row), LOG2, row, (("gcd_slope", "if_identified"),))
         assert patch["fingerprints"] == {"gcd_slope": attribute_fingerprint("gcd_slope", row["walk_depth"])}
@@ -159,6 +161,7 @@ class TestSeededEqualsFresh:
 @pytest.mark.timeout(600)
 class TestSeededCost:
     def test_eigenvalue_only_attributes_do_not_walk(self, shard, monkeypatch):
+        """Eigenvalue-only attributes from a seeded row do not walk at all."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         h = _seeded_handler(shard, row)
         walked = []
@@ -174,6 +177,7 @@ class TestSeededCost:
         assert "eigenvalues" in patch and walked == []
 
     def test_full_walk_only_for_walk_attributes(self, shard, monkeypatch):
+        """gcd_slope uses only short walks; the full-depth walk happens only for digits_computed."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         h = _seeded_handler(shard, row)
         walked = []
@@ -193,6 +197,7 @@ class TestSeededCost:
 
 class TestSeedSemantics:
     def test_unidentified_row_gets_no_gated_attributes(self, shard, monkeypatch):
+        """A seeded unidentified row gets no ``if_identified`` attribute (the seeded flag is honoured)."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         row = dict(row, identified=False, delta=float("-inf"), p_vector=None, q_vector=None)
         _no_lirec(monkeypatch)
@@ -200,6 +205,7 @@ class TestSeedSemantics:
         assert set(patch) == {"trajectory_id", "constant"}
 
     def test_loader_deep_merges_fingerprints(self, tmp_path):
+        """Fingerprint dicts of patch rows deep-merge (later wins per attribute) in the JSONL loader."""
         path = tmp_path / "s.jsonl"
         rows = [
             {"trajectory_id": "t", "constant": "c", "delta": 1.0, "fingerprints": {"a": "1"}, "a": 1},
