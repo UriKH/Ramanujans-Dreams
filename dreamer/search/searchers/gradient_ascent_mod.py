@@ -46,7 +46,11 @@ search_config = config.search
 
 
 class GradientAscentMod(SearcherModScheme):
-    """Search module — per-shard, per-constant gradient ascent."""
+    """Search module — per-shard, per-constant gradient ascent.
+
+    **Deprecated** (2026-12-21): its doubling rung re-evaluates the same ray, the diffraction kick is not orthogonal
+    and the forward difference divides by the nominal step.  Use the SA module (the default) or SPSA.
+    """
 
     def __init__(self, priorities, use_LIReC: bool = True):
         """
@@ -54,6 +58,9 @@ class GradientAscentMod(SearcherModScheme):
             analysis for each constant.
         :param use_LIReC: Whether to use LIReC for constant identification.
         """
+        from dreamer.utils.deprecation import warn_deprecated
+        warn_deprecated("GradientAscentMod", "SimulatedAnnealingMod (the default) or HybridSPSAMod",
+                        "its doubling rung re-evaluates the same ray and its finite differences are mis-scaled")
         super().__init__(
             priorities,
             use_LIReC,

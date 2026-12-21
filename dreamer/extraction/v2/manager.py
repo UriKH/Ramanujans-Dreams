@@ -3,7 +3,7 @@ Strategy router for v2 shard extraction.
 
 The user picks one of ``"auto" | "exact" | "heuristic"``:
 
-* ``"exact"`` -- :class:`LrslibExtractor` only; raises if it fails.
+* ``"exact"`` -- :class:`LrslibExtractor` only, under the same deadline; raises if it fails or times out.
 * ``"heuristic"`` -- :class:`RayShootingExtractor` only.
 * ``"auto"`` -- try the exact strategy with a wall-clock deadline; if
   it exceeds ``timeout_seconds`` or raises, log a warning and fall
@@ -134,13 +134,28 @@ class ExtractionManager:
         Run the configured strategy on the arrangement.
 
         :raises RuntimeError: If ``"exact"`` is selected and the exact
-            extractor cannot complete.
+            extractor cannot complete, or passes ``timeout_seconds``.
         """
         if self.strategy == "heuristic":
             return self._get_heuristic().extract(hyperplanes)
         if self.strategy == "exact":
-            return self._get_exact().extract(hyperplanes)
+            return self._exact_only(hyperplanes)
         return self._auto_extract(hyperplanes)
+
+    def _exact_only(self, hyperplanes: List[Hyperplane]) -> ShardMapping:
+        """The exact extractor under the ``timeout_seconds`` deadline; no fallback (exact can progress too slowly to
+        ever finish on a big arrangement, so it must not hang the run).
+
+        :raises RuntimeError: On the deadline, with the salvaged shard count and what to change.
+        """
+        try:
+            return self._get_exact().extract(hyperplanes, deadline=time.time() + self.timeout_seconds)
+        except ExtractionTimeout as exc:
+            raise RuntimeError(
+                f"Exact shard extraction passed its {self.timeout_seconds:g} s limit "
+                f"(extraction.EXACT_TIMEOUT_SECONDS) with {len(exc.partial or {})} shards found; raise the limit, or "
+                f"use STRATEGY='auto' (the heuristic completes what exact finished)."
+            ) from exc
 
     def _auto_extract(self, hyperplanes: List[Hyperplane]) -> ShardMapping:
         """

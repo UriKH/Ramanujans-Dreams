@@ -352,9 +352,9 @@ F4830_F13 = ((6715846148672, -5446381606878, 1419834539902, -110956929873),
              (9688917934080, -7857467735040, 2048388249600, -160077012480))
 
 
-def planted_scalar_source(L, surplus=0):
-    """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to 2d + ``surplus`` digits: the
-    planted form holds ≈ 2d + surplus digits at depth d — on a line through the origin when surplus = 0, and
+def planted_scalar_source(L, surplus=0, slope=2):
+    """Columns v(d) = (1, √3, w) with (2, −1, 0)·v / (1, 2, 3)·v = L exactly, truncated to slope·d + ``surplus`` digits:
+    the planted form holds ≈ slope·d + surplus digits at depth d — on a line through the origin when surplus = 0, and
     ``surplus`` digits above it otherwise (the signature of a form tuned to the fit depth)."""
     import mpmath as mp
     p, q = (2, -1, 0), (1, 2, 3)
@@ -365,7 +365,8 @@ def planted_scalar_source(L, surplus=0):
 
     def source(depths):
         with mp.workdps(12000):
-            return {d: [sp.Rational(int(mp.nint(x * 10 ** (2 * d + surplus))), 10 ** (2 * d + surplus)) for x in exact]
+            return {d: [sp.Rational(int(mp.nint(x * 10 ** (slope * d + surplus))), 10 ** (slope * d + surplus))
+                        for x in exact]
                     for d in depths}
     return source, (p, q)
 
@@ -380,6 +381,15 @@ class TestLineRule:
         """digits = s·d + B: the deficit is 0.25·B (0 on a line through the origin)."""
         assert pl.line_deficit(2000.0, 2500.0, 1.25) == pytest.approx(0)
         assert pl.line_deficit(2000.0 + 300, 2500.0 + 300, 1.25) == pytest.approx(75)
+
+    def test_line_uses_the_held_out_depth_actually_walked(self):
+        """The held-out depth is round(1.25·N); the line must run to that depth, not to 1.25·N.  N = 50 walks 62, not
+        62.5: a genuine form gaining 40 digits per step would miss a false 20 digits (> the 10-digit margin) against
+        the nominal factor.  Found at N = 250 on the 6F5 ζ(5) trajectory (paper finalization, 2026-12-21)."""
+        src, _ = planted_scalar_source(sp.log(2), slope=40)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(50,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.delta_depth == 62 and abs(r.line_deficit) < 5
 
     def test_planted_offset_is_measured_and_rejected_by_default(self):
         """A planted 300-digit offset: deficit 75 reported with the check off, rejected by default; no offset passes."""
