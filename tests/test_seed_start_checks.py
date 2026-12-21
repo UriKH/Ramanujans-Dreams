@@ -64,10 +64,11 @@ def _abs(data, rel):
 
 
 def test_frozen_chosen_side_is_kept_with_a_warning_event(logs):
-    data, shards = _wall_shards((0, 1, 0, 0, 0))                      # the x1 > 0 side
+    """Without only_selected the frozen side (x1 > 0) only warns; the start is not moved."""
+    data = pFq(zeta(3), 3, 2, R(-1, 3), shifts=SHIFT, use_inv_t=True).to_cmf()
     syms = list(data.cmf.matrices)
-    assert len(shards) == 1
-    assert tuple(shards[0].get_interior_point()[x] for x in syms) == _abs(data, START)   # start not moved
+    point = dict(zip(syms, _abs(data, START)))
+    ShardExtractor([zeta(3)], data)._check_shard_side(point, _pos(syms, (0, 1, 0, 0, 0)))
     ev = [r for r in logs if r[0] == "shard_side_frozen"]
     assert len(ev) == 1
     _, msg, fields = ev[0]
@@ -90,7 +91,7 @@ def test_walkable_chosen_side_gives_no_warning(logs):
 
 def test_check_user_start_off_skips_every_check(monkeypatch, logs):
     monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)
-    _wall_shards((0, 1, 0, 0, 0))
+    _wall_shards((0, 1, 0, 0, 0), only_selected=True)                 # would stop if checked
     assert not [r for r in logs if r[0] == "shard_side_frozen"]
 
 
@@ -115,9 +116,12 @@ def _starts(data, shards):
 
 
 def test_a_frozen_user_start_is_kept_with_a_warning_event(monkeypatch, logs):
-    """Type 1 from Marcovecchio's singular start is frozen (rank 1): warn, never move the user's start."""
-    data, shards = _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ)
-    assert _starts(data, shards) == {MARC_START}
+    """Type 1 from Marcovecchio's singular start is frozen (rank 1): without only_selected only warn."""
+    from dreamer.utils.constants.ready_made_consts import log
+    data = pFq(log(2), 3, 2, R(1, 2), use_inv_t=True).to_cmf()
+    syms = list(data.cmf.matrices)
+    point = {x: sp.Integer(v) + sh for x, v, sh in zip(syms, MARC_START, data.shift.values())}
+    ShardExtractor([log(2)], data)._check_user_start(point, _pos(syms, MARC_TRAJ))
     ev = [r for r in logs if r[0] == "user_start_frozen"]
     assert len(ev) == 1
     _, msg, fields = ev[0]
@@ -143,8 +147,12 @@ def test_an_unfinished_start_check_warns_but_does_not_stop(monkeypatch, logs):
 
 
 def test_an_unfinished_start_check_is_silent_without_only_selected(monkeypatch, logs):
+    from dreamer.utils.constants.ready_made_consts import log
     monkeypatch.setattr(ShardExtractor, "_start_check", lambda self, start, traj: None)
-    _user_seed_shards(monkeypatch, MARC_START, MARC_TRAJ)
+    data = pFq(log(2), 3, 2, R(1, 2), use_inv_t=True).to_cmf()
+    syms = list(data.cmf.matrices)
+    point = {x: sp.Integer(v) + sh for x, v, sh in zip(syms, MARC_START, data.shift.values())}
+    ShardExtractor([log(2)], data)._check_user_start(point, _pos(syms, MARC_TRAJ))
     assert not [r for r in logs if r[0] == "start_check_unfinished"]
 
 

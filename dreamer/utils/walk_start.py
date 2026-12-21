@@ -37,6 +37,18 @@ _RF = Tuple[fmpq_poly, fmpq_poly]
 _ZERO, _ONE = fmpq_poly([]), fmpq_poly([1])
 
 
+class SelectedSeedError(ValueError):
+    """A given seed (start + trajectory) RD cannot walk, in a run that searches only the given seeds (R65).
+
+    With ``only_selected=True`` dropping or keeping such a seed would silently change what the user asked for, so the
+    run stops before any search; the message says what is wrong and what to give instead.
+    """
+
+
+ONLY_SELECTED_HINT = ("only_selected=True searches only the given seeds, so the run stops here, before any search. "
+                      "Give another start, trajectory or shard ray, or run without only_selected.")
+
+
 @dataclass(frozen=True)
 class StartCheck:
     """What the first step of a walk can do from its start.
