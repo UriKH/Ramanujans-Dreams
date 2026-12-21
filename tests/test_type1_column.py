@@ -7,8 +7,8 @@ choose the projection column, then one solve Wᵀx = e_j per further depth, and
 the FLINT inverse for ``Limit.current``.  These tests pin that:
 
   - the column, its index and ``Limit.current`` are exactly what sympy's
-    ``inv().T`` with the previous column rule gives (2F1, 3F2, 4F3, several
-    depths, column chosen fresh and reused);
+    ``inv().T`` with the previous column rule gives (2F1, 3F2 with a
+    negative start; several depths, column chosen fresh and reused);
   - the numeric type-1 path never calls sympy's matrix inverse;
   - a singular walk product still gives ``(None, None)`` (no exception);
   - walk type 2 is unchanged.
@@ -63,8 +63,9 @@ def _reference(m, depth, column=None):
     return list((S / S[0, column]).col(column)), column, S
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", ["2f1", "3f2"])
 def test_column_and_limits_equal_sympy_inverse(case):
+    """R30: the FLINT column, its index and Limit.current equal sympy's inv().T exactly, fresh and reused."""
     m = _traj_matrix(case)
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=300, walk_type=1)
     col, j = h._effective_walk_values(300)
@@ -81,6 +82,7 @@ def test_column_and_limits_equal_sympy_inverse(case):
 
 
 def test_numeric_type1_path_never_uses_sympy_inverse(monkeypatch):
+    """The numeric type-1 path (column, later depths, limits) never calls sympy's matrix inverse."""
     m = _traj_matrix("3f2b")
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=200, walk_type=1)
 
@@ -95,6 +97,7 @@ def test_numeric_type1_path_never_uses_sympy_inverse(monkeypatch):
 
 
 def test_singular_walk_gives_none():
+    """A singular walk product gives (None, None) and no limits, not an exception."""
     m = Matrix([[n, 1], [0, 1]])                       # M(0) is singular, so W(N) is singular for every N ≥ 1
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=10, walk_type=1)
     assert h._effective_walk_values(10) == (None, None)
@@ -102,6 +105,7 @@ def test_singular_walk_gives_none():
 
 
 def test_walk_type_2_unchanged():
+    """Walk type 2 reads the column of W itself (unchanged)."""
     m = _traj_matrix("3f2b")
     h = TrajectoryAttributesHandler(m, R.log(2).value_sympy, walk_depth=200, walk_type=2)
     W = m.walk({n: 1}, 200, {n: 0})

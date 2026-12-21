@@ -66,22 +66,10 @@ def whole_space_shard(simple_cmf, symbols, zero_shift):
 # 1. reduce_to_primitive
 # ---------------------------------------------------------------------------
 
-class TestReduceToPrimitive:
-    def test_reduces_common_factor(self):
-        out = reduce_to_primitive(np.array([4, 6, 8], dtype=np.int64))
-        assert list(out) == [2, 3, 4]
-
-    def test_noop_when_already_primitive(self):
-        out = reduce_to_primitive(np.array([3, 5], dtype=np.int64))
-        assert list(out) == [3, 5]
-
-    def test_noop_on_zero_vector(self):
-        out = reduce_to_primitive(np.array([0, 0], dtype=np.int64))
-        assert list(out) == [0, 0]
-
-    def test_handles_negatives(self):
-        out = reduce_to_primitive(np.array([-6, 9], dtype=np.int64))
-        assert list(out) == [-2, 3]
+def test_reduce_to_primitive():
+    """Divides by the gcd (sign kept); primitive and zero vectors are unchanged."""
+    for vec, expected in (([4, 6, 8], [2, 3, 4]), ([3, 5], [3, 5]), ([0, 0], [0, 0]), ([-6, 9], [-2, 3])):
+        assert list(reduce_to_primitive(np.array(vec, dtype=np.int64))) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -89,33 +77,25 @@ class TestReduceToPrimitive:
 # ---------------------------------------------------------------------------
 
 class TestFlatlandGeometry:
-    def test_whole_space_basis_is_identity(self, whole_space_shard):
+    def test_round_trip_and_membership(self, simple_shard, whole_space_shard):
+        """Whole space: identity basis; to_real/to_flatland round-trip; is_inside agrees with the shard."""
         geom = FlatlandGeometry(whole_space_shard)
         assert geom.d_flat == len(whole_space_shard.symbols)
         assert np.array_equal(geom.Z_reduced, np.eye(geom.d_flat, dtype=np.int64))
-
-    def test_to_real_to_flatland_round_trip(self, simple_shard):
         geom = FlatlandGeometry(simple_shard)
         z = np.array([2, -3], dtype=np.int64)[: geom.d_flat]
-        v = geom.to_real(z)
-        z_back = geom.to_flatland(v)
-        assert np.array_equal(z_back, z)
-
-    def test_is_inside_matches_shard(self, simple_shard):
-        geom = FlatlandGeometry(simple_shard)
+        assert np.array_equal(geom.to_flatland(geom.to_real(z)), z)
         for z in (np.array([1, 1]), np.array([-1, -1]), np.array([1, -1])):
             z = z[: geom.d_flat]
             assert geom.is_inside(z) == simple_shard.is_valid_trajectory(geom.to_real(z))
 
     def test_perturbations_are_primitive_and_nonzero(self, simple_shard):
+        """Reduced perturbations: 2·d non-zero primitive directions."""
+        from dreamer.extraction.utils.fast_gcd import get_gcd_of_array
         geom = FlatlandGeometry(simple_shard)
-        z = np.array([2, 2], dtype=np.int64)[: geom.d_flat]
-        perts = list(geom.perturbations(z))
+        perts = list(geom.perturbations(np.array([2, 2], dtype=np.int64)[: geom.d_flat]))
         assert len(perts) == 2 * geom.d_flat
-        for p in perts:
-            assert np.any(p)
-            from dreamer.extraction.utils.fast_gcd import get_gcd_of_array
-            assert get_gcd_of_array(p) <= 1 or get_gcd_of_array(p) == 1
+        assert all(np.any(p) and get_gcd_of_array(p) == 1 for p in perts)
 
 
 # ---------------------------------------------------------------------------
@@ -126,18 +106,13 @@ class TestSeedSelection:
     def _make_method(self, shard):
         return SmallAngleSearch(shard, e, use_LIReC=False)
 
-    def test_picks_first_identifier_in_l2_order(self, whole_space_shard, symbols, monkeypatch):
-        method = self._make_method(whole_space_shard)
-        # Reservoir returned out of L2 order; the shortest that identifies wins.
+    def test_picks_shortest_identifier_or_raises(self, whole_space_shard, symbols, monkeypatch):
+        """The seed is the shortest (L2) reservoir ray that identifies; none identifying raises NoInitialIdentification."""
+        from dreamer.search.methods.small_angle import small_angle_scan as sas
         far = Position({symbols[0]: sp.Integer(5), symbols[1]: sp.Integer(0)})
         near = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(0)})
-        from dreamer.search.methods.small_angle import small_angle_scan as sas
-
-        monkeypatch.setattr(
-            sas.ShardSamplingOrchestrator,
-            "sample_trajectories",
-            lambda self, n: {far, near},
-        )
+        monkeypatch.setattr(sas.ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: {far, near})
+        method = self._make_method(whole_space_shard)
         evaluated = []
 
         def fake_eval(z, **kw):
@@ -147,22 +122,10 @@ class TestSeedSelection:
         method._evaluate = fake_eval
         geom = FlatlandGeometry(whole_space_shard)
         seed = method._select_seed(geom, dict(geom=geom), "sid", e)
-        # First evaluated must be the near (smaller L2) candidate → flatland [1,0].
-        assert list(evaluated[0]) == [1, 0]
-        assert list(seed) == [1, 0]
+        assert list(evaluated[0]) == [1, 0] and list(seed) == [1, 0]
 
-    def test_raises_when_none_identify(self, whole_space_shard, symbols, monkeypatch):
         method = self._make_method(whole_space_shard)
-        t = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(2)})
-        from dreamer.search.methods.small_angle import small_angle_scan as sas
-
-        monkeypatch.setattr(
-            sas.ShardSamplingOrchestrator,
-            "sample_trajectories",
-            lambda self, n: {t},
-        )
         method._evaluate = lambda z, **kw: (-1.0, False)
-        geom = FlatlandGeometry(whole_space_shard)
         with pytest.raises(NoInitialIdentification):
             method._select_seed(geom, dict(geom=geom), "sid", e)
 
@@ -178,6 +141,7 @@ class TestHillClimb:
         return method
 
     def test_climbs_toward_target(self, whole_space_shard, monkeypatch):
+        """The climb reaches the best primitive direction (2, 1) of a concave landscape from (1, 0)."""
         # Perturbations are GCD-reduced (the climb explores primitive *directions*,
         # not magnitude), so the target must be a reachable primitive direction.
         method = self._make_method(whole_space_shard, monkeypatch, seed=[1, 0])
@@ -203,6 +167,7 @@ class TestHillClimb:
         assert best > -0.5
 
     def test_early_stops_on_patience(self, whole_space_shard, monkeypatch):
+        """A flat landscape stops after SA_PATIENCE non-improving steps, far below SA_MAX_DEPTH."""
         method = self._make_method(whole_space_shard, monkeypatch, seed=[1, 0])
         calls = {"n": 0}
 
@@ -223,6 +188,7 @@ class TestHillClimb:
         assert calls["n"] < 1000
 
     def test_doubles_when_no_perturbation_inside(self, simple_shard, monkeypatch):
+        """With no perturbation inside the cone the climb doubles and stops after SA_MAX_DOUBLINGS (no hang)."""
         method = SmallAngleSearch(simple_shard, e, use_LIReC=False)
         monkeypatch.setattr(method, "_select_seed", lambda *a, **k: np.array([1, 1], dtype=np.int64))
         method._evaluate = lambda z, **kw: (1.0, True)
@@ -239,7 +205,6 @@ class TestHillClimb:
             constant=e, cmf_id="", shard_id="sid", shard_encoding_str="",
             sink=lambda x: seen_z.append(x), seen_trajectories={},
         )
-        assert True  # reaching here means it terminated
 
 
 # ---------------------------------------------------------------------------
@@ -364,34 +329,13 @@ class TestWalkReuse:
         )
         assert len(cache) == 1
 
-    def test_module_shares_handler_cache_across_constants(self, simple_shard, monkeypatch, tmp_path):
-        """SmallAngleSearchMod passes the same handler_cache to each constant's run()."""
-        from dreamer.search.searchers import small_angle_mod as mod
-        from dreamer.configs.system import sys_config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        monkeypatch.setattr(search_config, "TIER2_ATTRIBUTES", ())
-
-        caches_seen = []
-
-        def fake_run(self, *, constant, handler_cache, **kw):
-            caches_seen.append(id(handler_cache))
-
-        monkeypatch.setattr(mod.SmallAngleSearch, "run", fake_run)
-
-        from dreamer import pi
-        priorities = {e: [simple_shard], pi: [simple_shard]}
-        mod.SmallAngleSearchMod(priorities, use_LIReC=False).execute()
-
-        # Both constants for the same shard must share the same cache object.
-        assert len(caches_seen) == 2
-        assert caches_seen[0] == caches_seen[1], "handler_cache must be the same object for both constants"
-
 
 class TestSmallAngleSearchMod:
     def test_runs_once_per_identified_constant_and_catches_error(
         self, simple_shard, monkeypatch, tmp_path
     ):
+        """Each identified constant of a shard is searched once; a method error (no seed / stall) is caught and the
+        others still run; no searchables is a no-op."""
         from dreamer.search.searchers import small_angle_mod as mod
         from dreamer.configs.system import sys_config
 
@@ -414,15 +358,11 @@ class TestSmallAngleSearchMod:
 
         names = sorted(c.name for c in calls)
         assert names == ["e", "pi"]  # both constants attempted; pi's error swallowed
+        assert mod.SmallAngleSearchMod({}, use_LIReC=False).execute() is None  # no searchables: a no-op
 
-    def test_empty_searchables_is_noop(self, monkeypatch, tmp_path):
-        from dreamer.search.searchers import small_angle_mod as mod
-        searcher = mod.SmallAngleSearchMod({}, use_LIReC=False)
-        assert searcher.execute() is None
-
-    def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
-        """FlatlandGeometry (LLL/BKZ) is constructed once per shard, reused
-        across the shard's identified constants."""
+    def test_geometry_and_handler_cache_shared_per_shard(self, simple_shard, monkeypatch, tmp_path):
+        """FlatlandGeometry (LLL/BKZ) is built once per shard, and its geometry and handler cache are shared by the
+        shard's identified constants."""
         from dreamer.search.searchers import small_angle_mod as mod
         from dreamer.configs.system import sys_config
         from dreamer import pi
@@ -442,8 +382,8 @@ class TestSmallAngleSearchMod:
 
         received = []
 
-        def fake_run(self, *, constant, geom=None, **kw):
-            received.append(geom)
+        def fake_run(self, *, constant, geom=None, handler_cache=None, **kw):
+            received.append((geom, id(handler_cache)))
 
         monkeypatch.setattr(mod.SmallAngleSearch, "run", fake_run)
 
@@ -451,7 +391,8 @@ class TestSmallAngleSearchMod:
         mod.SmallAngleSearchMod(priorities, use_LIReC=False).execute()
 
         assert construct_count[0] == 1
-        assert len(received) == 2 and received[0] is received[1] is not None
+        assert len(received) == 2 and received[0][0] is received[1][0] is not None
+        assert received[0][1] == received[1][1], "handler_cache must be the same object for both constants"
 
 
 class TestParallelPerturbation:
@@ -473,6 +414,7 @@ class TestParallelPerturbation:
         )
 
     def test_parallel_picks_global_best(self, whole_space_shard, monkeypatch):
+        """The pooled perturbation step returns the best in-cone perturbation's score."""
         from dreamer.search.methods.flatland import parallel_eval as pe
         from dreamer.utils.storage.dtos import TrajectoryDTO
 
@@ -501,6 +443,7 @@ class TestParallelPerturbation:
         )
 
     def test_parallel_all_failed_returns_none(self, whole_space_shard, monkeypatch):
+        """All walks failing gives (None, −∞), not a crash."""
         from dreamer.search.methods.flatland import parallel_eval as pe
         monkeypatch.setattr(pe, "_pool_walk", lambda args: (args[0], pe.WalkError("boom")))
         method = SmallAngleSearch(whole_space_shard, e, use_LIReC=False)

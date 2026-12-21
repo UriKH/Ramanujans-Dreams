@@ -93,7 +93,7 @@ def _stub_walk(monkeypatch, shard):
 
 class TestEvalStatsUnit:
     def test_buckets_and_summary(self):
-        """Stored ids count as reused; others as revisited; stale ⊂ new."""
+        """Stored ids count as reused; others as revisited; stale ⊂ new; the (empty) summary line is well formed."""
         stats = EvalStats({"stored": {"e": {}}, "other-constant": {"pi": {}}}, "e")
         stats.scored("stored")
         stats.scored("fresh-this-run")
@@ -109,9 +109,6 @@ class TestEvalStatsUnit:
         line = stats.summary()
         assert line.startswith("8 evaluations → 1 reused · 1 revisited")
         assert "2 new (1 replacing stale rows)" in line and "2 outside the cone" in line
-
-    def test_empty_summary(self):
-        """Boundary: nothing evaluated still gives a well-formed line."""
         assert EvalStats({}, "e").summary() == "0 evaluations → 0 reused · 0 revisited · 0 new"
 
 
@@ -187,25 +184,24 @@ class TestBatchCounting:
 
 
 class TestWiring:
-    @pytest.mark.parametrize("cls_path", [
-        "dreamer.search.methods.annealing.annealing_scan:SimulatedAnnealingSearch",
-        "dreamer.search.methods.genetic_search.genetic_scan:GeneticSearch",
-        "dreamer.search.methods.gradient_ascent.grad_ascent_scan:GradientAscentSearch",
-        "dreamer.search.methods.gradient_ascent.spsa_adam_ascent:HybridSPSASearch",
-        "dreamer.search.methods.small_angle.small_angle_scan:SmallAngleSearch",
-    ])
-    def test_every_method_accepts_stats(self, cls_path):
+    def test_every_method_accepts_stats(self):
+        """Every optimiser's run() takes the counter (a method without it would count nothing)."""
         import importlib
-        mod, name = cls_path.split(":")
-        cls = getattr(importlib.import_module(mod), name)
-        assert "stats" in inspect.signature(cls.run).parameters
+        for cls_path in (
+            "dreamer.search.methods.annealing.annealing_scan:SimulatedAnnealingSearch",
+            "dreamer.search.methods.genetic_search.genetic_scan:GeneticSearch",
+            "dreamer.search.methods.gradient_ascent.grad_ascent_scan:GradientAscentSearch",
+            "dreamer.search.methods.gradient_ascent.spsa_adam_ascent:HybridSPSASearch",
+            "dreamer.search.methods.small_angle.small_angle_scan:SmallAngleSearch",
+        ):
+            mod, name = cls_path.split(":")
+            cls = getattr(importlib.import_module(mod), name)
+            assert "stats" in inspect.signature(cls.run).parameters, cls_path
 
-    @pytest.mark.parametrize("mod", [
-        "annealing_mod", "genetic_search_mod", "gradient_ascent_mod",
-        "small_angle_mod", "spsa_adam_mod", "micro_climb_finalize",
-    ])
-    def test_every_search_module_logs_the_summary(self, mod):
+    def test_every_search_module_logs_the_summary(self):
         """Regression trap: a module that stops passing / logging the counter."""
         import importlib
-        src = inspect.getsource(importlib.import_module(f"dreamer.search.searchers.{mod}"))
-        assert "EvalStats(" in src and "stats=stats" in src and "log_eval_stats(" in src
+        for mod in ("annealing_mod", "genetic_search_mod", "gradient_ascent_mod",
+                    "small_angle_mod", "spsa_adam_mod", "micro_climb_finalize"):
+            src = inspect.getsource(importlib.import_module(f"dreamer.search.searchers.{mod}"))
+            assert "EvalStats(" in src and "stats=stats" in src and "log_eval_stats(" in src, mod

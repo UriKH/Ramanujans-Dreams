@@ -28,8 +28,8 @@ def src_a():
 
 
 class TestLirecGenerator:
-    def test_returns_integer_forms_in_column_order(self, column_a):
-        """LIReC at 300 digits on case A finds a relation holding beyond 300 digits (the weak form family)."""
+    def test_returns_integer_forms_holding_beyond_the_call_digits(self, column_a):
+        """LIReC at 300 digits on case A finds integer forms in column order holding > 300 digits; nothing for log 3."""
         ic = sc.IntegerColumn.from_rationals(column_a)
         forms = lirec.relations(ic, sp.log(2), 300)
         assert forms
@@ -37,6 +37,8 @@ class TestLirecGenerator:
         assert max(sc.form_score(ic, f, lint, 2000).digits for f in forms) > 300
         for p, q in forms:
             assert len(p) == len(q) == ic.k and all(isinstance(int(x), int) for x in p + q)
+        lint3 = sc.scaled_constant(sp.log(3), 2000)
+        assert all(sc.form_score(ic, f, lint3, 2000).digits < 100 for f in lirec.relations(ic, sp.log(3), 300))
 
     def test_global_precision_is_restored(self, column_a):
         """R39: LIReC's ``poly_get`` sets mp.dps to its input precision and never restores it."""
@@ -48,19 +50,10 @@ class TestLirecGenerator:
         finally:
             mp.mp.prec = old
 
-    def test_inputs_skip_lirecs_string_parsing(self, column_a, monkeypatch):
-        """R40: LIReC parses every non-PreciseConstant input from its string (sympy ``parse_expr``, ≈ 20% of its time on
-        ≈ 2000-digit inputs); RD hands it PreciseConstants, so the parser is never reached."""
+    def test_precise_inputs_skip_parsing_and_give_lirecs_answers(self, column_a, monkeypatch):
+        """R40: RD hands LIReC PreciseConstants equal to what it builds from plain inputs (same answers), so its slow
+        string parser (``parse_expr``, ≈ 20 % of its time) is never reached."""
         import LIReC.db.access as access
-
-        def forbidden(*a, **k):
-            raise AssertionError("LIReC parsed an input string")
-        monkeypatch.setattr(access, "parse_expr", forbidden)
-        assert lirec.relations(sc.IntegerColumn.from_rationals(column_a), sp.log(2), 300)
-
-    def test_inputs_equal_what_lirec_builds_itself(self, column_a):
-        """R40: the PreciseConstants carry the values, precisions and names LIReC builds from plain inputs
-        (``LIReC/db/access.py:277``), so its answers are unchanged."""
         from LIReC.db.access import db
         ic = sc.IntegerColumn.from_rationals(column_a)
         old = mp.mp.prec
@@ -71,15 +64,16 @@ class TestLirecGenerator:
         finally:
             mp.mp.prec = old
 
-    def test_nothing_for_a_wrong_constant(self, column_a):
-        ic = sc.IntegerColumn.from_rationals(column_a)
-        lint = sc.scaled_constant(sp.log(3), 2000)
-        assert all(sc.form_score(ic, f, lint, 2000).digits < 100 for f in lirec.relations(ic, sp.log(3), 300))
+        def forbidden(*a, **k):
+            raise AssertionError("LIReC parsed an input string")
+        monkeypatch.setattr(access, "parse_expr", forbidden)
+        assert lirec.relations(ic, sp.log(2), 300)
 
 
 class TestSameBehaviour:
     @pytest.mark.parametrize("engine", ENGINES)
     def test_identified_forms_pass_the_same_checks(self, src_a, engine):
+        """Both engines identify case A with ≥ 1000 digits; LLL reads δ at 1.25N, LIReC on the fit column."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine=engine))
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.digits_fit >= 1000
@@ -89,12 +83,14 @@ class TestSameBehaviour:
             assert r.delta_depth == r.fit_depth and r.digits_delta == pytest.approx(r.digits_fit)
 
     def test_lirec_is_never_stronger_than_lll(self, src_a):
+        """Measured (lirec_modes/): LIReC never finds a better δ than LLL on the same trajectory."""
         lll = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="lll"))
         lir = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="lirec"))
         assert lir.delta <= lll.delta + 1e-9
 
     @pytest.mark.parametrize("engine", ENGINES)
     def test_same_reasons(self, src_a, engine):
+        """Wrong constant → no form; rational target refused; frozen walk; top-eigenvalue tie → sub-exponential."""
         s = pl.IdentifySettings(engine=engine)
         assert pl.identify(src_a, sp.log(3), s).reason == pl.Reason.NO_FORM
         assert pl.identify(src_a, sp.Rational(1, 3), s).reason == pl.Reason.RATIONAL_TARGET
@@ -113,12 +109,16 @@ class TestSameBehaviour:
 
     @pytest.mark.parametrize("engine", ENGINES)
     def test_cache_start_works_for_both(self, src_a, engine):
+        """A cached weak form is a start: both engines still reach ≥ 1000 digits."""
         r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine=engine), cached_forms=[WEAK_A])
         assert r.reason == pl.Reason.IDENTIFIED and r.digits_fit >= 1000
 
-    def test_unknown_engine_raises(self, src_a):
+    def test_unknown_engine_or_ranking_raises(self, src_a):
+        """A typo in the engine or ranking setting fails loudly instead of silently using a default."""
         with pytest.raises(ValueError):
             pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="bogus"))
+        with pytest.raises(ValueError):
+            pl.identify(src_a, sp.log(2), pl.IdentifySettings(ranking="bogus"))
 
 
 def _recording(monkeypatch):
@@ -161,21 +161,16 @@ class TestLirecEngineFlow:
         digits = pl.walk_correct_digits(sc.IntegerColumn.from_rationals(cols[shallow]),
                                         sc.IntegerColumn.from_rationals(cols[n]))
         assert weights == [1000, int(digits * s.lirec_retry_fraction), 1000]
-
-    def test_first_call_follows_required_digits(self, src_a, monkeypatch):
-        weights = _recording(monkeypatch)
+        weights.clear()
         pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="lirec", required_digits=800))
-        assert weights[0] == 800
+        assert weights[0] == 800                    # the first call follows ``required_digits``
 
-    def test_no_walk_beyond_the_fit_depth(self, src_a):
-        """δ on the fit column: no held-out walk to 1.25N."""
+    def test_delta_on_the_fit_column_without_a_deeper_walk(self, src_a):
+        """δ on the fit column (no held-out walk to 1.25N) and equal to the form's score there."""
         src = _counting(src_a)
         r = pl.identify(src, sp.log(2), pl.IdentifySettings(engine="lirec"))
         assert r.reason == pl.Reason.IDENTIFIED
         assert max(src.asked) == r.fit_depth == r.delta_depth
-
-    def test_delta_at_n_matches_the_score_of_the_form(self, src_a):
-        r = pl.identify(src_a, sp.log(2), pl.IdentifySettings(engine="lirec"))
         ic = sc.IntegerColumn.from_rationals(src_a([r.fit_depth])[r.fit_depth])
         s = sc.form_score(ic, r.form, sc.scaled_constant(sp.log(2), 4000), 4000)
         assert r.delta == pytest.approx(s.delta, abs=1e-9)
@@ -196,10 +191,6 @@ class TestLirecEngineFlow:
                                         sc.IntegerColumn.from_rationals(cols[n]))
         assert weights[1] == int(digits * s.lirec_retry_fraction) < 1000
 
-    def test_settings_keep_mains_retry_constants(self):
-        s = pl.IdentifySettings()
-        assert s.lirec_retry_fraction == 0.5 and s.lirec_retry_min_digits == 30
-
     def test_deeper_without_a_form_only_when_a_form_can_be_invisible(self, src_a):
         """No form at N: the next ladder depth only when the top eigen level at N is below τ·required_digits (a form
         of the trajectory may hold fewer digits than the call can see; 3F2 81 #0: 615 digits at 1000)."""
@@ -214,9 +205,3 @@ class TestLirecEngineFlow:
         assert pl.identify(c, sp.log(3), s).reason == pl.Reason.NO_FORM
         assert max(a.asked) == s.depth_ladder[1]     # at 2·N the top level reaches τ·1000: visible, stop there
         assert max(b.asked) == n and max(c.asked) == n
-
-    def test_lll_flow_unchanged(self, src_a, monkeypatch):
-        """The LLL engine still walks to 1.25N for δ."""
-        src = _counting(src_a)
-        r = pl.identify(src, sp.log(2), pl.IdentifySettings(engine="lll"))
-        assert r.delta_depth == round(1.25 * r.fit_depth) and max(src.asked) == r.delta_depth

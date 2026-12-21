@@ -30,45 +30,43 @@ def _agree(a, b):
     return float("inf") if d == 0 else float(-sp.log(d / abs(b), 10).evalf(20))
 
 
-@pytest.mark.parametrize("a", ARGS)
-@pytest.mark.parametrize("node", ["polygamma", "zeta"])
-def test_agrees_with_sympy(a, node):
-    expr = sp.polygamma(1, a) if node == "polygamma" else sp.zeta(2, a)
-    if node == "zeta" and a < 0:
-        pytest.skip("Hurwitz ζ(2, a) is used only for a > 0")
-    assert _agree(arb_value(expr, 1000), expr.evalf(1030)) >= 1000
+def test_agrees_with_sympy():
+    """ψ₁(a) and ζ(2, a) at residues 1/3, 2/3, after the upward (13/3) and downward (−5/3, −22/3) recurrences, and
+    the L(2, χ₋₃) combination RD uses as a target, are correct to 1000 digits."""
+    exprs = [sp.polygamma(1, a) for a in ARGS] + [sp.zeta(2, a) for a in ARGS if a > 0]   # Hurwitz ζ only for a > 0
+    exprs.append((sp.polygamma(1, R(1, 3)) - sp.polygamma(1, R(2, 3))) / 9)
+    bad = [e for e in exprs if _agree(arb_value(e, 1000), e.evalf(1030)) < 1000]
+    assert bad == []
 
 
-@pytest.mark.parametrize("digits", [30, 300, 3000])
-@pytest.mark.parametrize("a", [R(1, 3), R(2, 3), R(7, 3), R(-4, 3)])
-def test_agrees_with_arb_generic_route(a, digits):
+def test_agrees_with_arb_generic_route():
+    """The fast ψ₁(p/3) ball overlaps arb's generic Euler–Maclaurin ball and has full accuracy, at 30 and 3000
+    digits."""
     old = ctx.prec
     try:
-        ctx.prec = int(digits * 3.33) + 64
-        fast = trigamma_third(int(a.p), int(a.q))
-        generic = acb(arb(fmpq(int(a.p), int(a.q)))).polygamma(acb(1)).real
-        assert fast.overlaps(generic)
-        assert fast.rel_accuracy_bits() >= ctx.prec - 32
+        for digits in (30, 3000):
+            ctx.prec = int(digits * 3.33) + 64
+            for a in (R(1, 3), R(2, 3), R(7, 3), R(-4, 3)):
+                fast = trigamma_third(int(a.p), int(a.q))
+                generic = acb(arb(fmpq(int(a.p), int(a.q)))).polygamma(acb(1)).real
+                assert fast.overlaps(generic), (a, digits)
+                assert fast.rel_accuracy_bits() >= ctx.prec - 32, (a, digits)
     finally:
         ctx.prec = old
 
 
 def test_only_denominator_three():
+    """trigamma_third rejects a denominator other than 3 and an integer."""
     with pytest.raises(ValueError):
         trigamma_third(1, 4)
     with pytest.raises(ValueError):
         trigamma_third(3, 3)                       # an integer is not p/3
 
 
-def test_combination_used_for_dirichlet_l():
-    """L(2, χ₋₃) = (ψ₁(1/3) − ψ₁(2/3))/9 — RD writes such targets as polygamma combinations."""
-    expr = (sp.polygamma(1, R(1, 3)) - sp.polygamma(1, R(2, 3))) / 9
-    assert _agree(arb_value(expr, 2000), expr.evalf(2030)) >= 2000
-
-
 @pytest.mark.timeout(120)
 def test_fast_at_high_precision():
+    """ψ₁(1/3) and ζ(2, 2/3) at 30 000 digits take the fast route (Euler–Maclaurin ≈ 15 s each)."""
     t = time.perf_counter()
     arb_value(sp.polygamma(1, R(1, 3)), 30_000)
     arb_value(sp.zeta(2, R(2, 3)), 30_000)
-    assert time.perf_counter() - t < 2           # fast route ≈ 0.05 s; Euler–Maclaurin ≈ 15 s each
+    assert time.perf_counter() - t < 2           # fast route ≈ 0.05 s

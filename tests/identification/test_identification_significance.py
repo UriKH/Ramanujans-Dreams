@@ -19,12 +19,10 @@ from identification_cases import STRONG_A, WEAK_A
 
 
 class TestLookElsewhere:
-    def test_k_value(self):
-        """K = n(ψ(H+3/2) − ψ(3/2)): 166 for n = 6, H = 10^12 (notebook)."""
+    def test_k_value_and_threshold(self):
+        """K = n(ψ(H+3/2) − ψ(3/2)) = 166 for n = 6, H = 10^12; E* = log10(K·M/α) = 8.2 per trajectory, 14.2 per run
+        of 10^6 lattices (α = 1e−6) — the notebook's numbers."""
         assert sg.look_elsewhere(6, 10 ** 12) == pytest.approx(166, abs=1)
-
-    def test_threshold_for_alpha(self):
-        """E* = log10(K·M/α): 8.2 per trajectory, 14.2 per run of 10^6 lattices (α = 1e−6, n = 6, H = 10^12)."""
         assert sg.required_excess(6, 10 ** 12, lattices=1, alpha=1e-6) == pytest.approx(8.2, abs=0.05)
         assert sg.required_excess(6, 10 ** 12, lattices=10 ** 6, alpha=1e-6) == pytest.approx(14.2, abs=0.05)
 
@@ -39,25 +37,24 @@ class TestGlobalPrecision:
         yield
         mp.mp.prec = old
 
-    def test_same_value_at_any_global_precision(self):
+    def test_independent_of_and_fast_at_any_global_precision(self):
+        """Same K at dps 3, 15, 1000; fast at 20 000 (ψ there takes seconds) and the caller's dps left unchanged."""
         values = []
         for dps in (3, 15, 1000):
             mp.mp.dps = dps
             values.append(sg.look_elsewhere(6, 10 ** 6 + dps))
         mp.mp.dps = 15
         assert values == [sg.look_elsewhere(6, 10 ** 6 + d) for d in (3, 15, 1000)]
-
-    def test_fast_at_a_huge_global_precision(self):
-        """ψ at 20 000 digits takes seconds; the threshold needs a float."""
         mp.mp.dps = 20000
         t0 = time.perf_counter()
         sg.look_elsewhere(6, 10 ** 9 + 7)
         assert time.perf_counter() - t0 < 0.5
-        assert mp.mp.dps == 20000                    # the caller's precision is left as it was
+        assert mp.mp.dps == 20000
 
 
 class TestExcess:
     def test_genuine_forms_are_significant(self, column_a):
+        """Case A: excess 1794 (strong) and ≈ 527 (weak), as in the notebook."""
         ic = sc.IntegerColumn.from_rationals(column_a)
         lint = sc.scaled_constant(sp.log(2), 4000)
         strong = sg.excess(ic, STRONG_A, lint, 4000)
@@ -107,6 +104,7 @@ class TestCapFactor:
     guarantee for any search pattern at a cost of ≤ ~1 digit (user-approved 2026-11-20)."""
 
     def test_cap_costs_at_most_about_one_digit(self):
+        """The cap factor raises the bar by > 0 and ≤ 1.1 digits for H_cap = 10^700."""
         plain = sg.required_excess(6, 10 ** 3, lattices=10 ** 8, alpha=1e-6)
         capped = sg.required_excess(6, 10 ** 3, lattices=10 ** 8, alpha=1e-6, height_cap=10 ** 700)
         assert 0 < capped - plain <= 1.1

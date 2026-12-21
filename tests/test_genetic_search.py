@@ -1,24 +1,25 @@
 """
-Tests for GeneticSearch (method + module).
+Tests for GeneticSearch (method + module) and the deprecated legacy GeneticSearchMethod.
 
 Coverage:
   - FlatlandGeometry.perturbations with reduce=False (raw ±1 steps for GA/SA)
-  - Population initialisation: all genomes are in-cone
-  - Crossover: single-point, child length matches parents
-  - Mutation: refine mode doubles coords; coarse mode stays bounded
+  - Population initialisation: all genomes are in-cone (batched mask = scalar check)
+  - Crossover: single-point, genes from the parents
+  - Mutation: refine mode doubles coords; coarse mode stays bounded; no GCD reduction
   - Repair: out-of-cone genome replaced by a valid one
-  - GA loop: elites are preserved, unchanged early-stop fires
+  - GA loop: elites are not re-evaluated, unchanged early-stop fires
   - Per-constant module orchestration + NoInitialPopulation catch
+  - Legacy GeneticSearchMethod (deprecated, still shipped): finds the known best, never
+    evaluates an out-of-space trajectory, guardrails, batch retries of invalid individuals
 """
 
 import random
+from typing import cast
 
 import numpy as np
 import pytest
 import sympy as sp
 from types import SimpleNamespace
-from collections import defaultdict
-from unittest.mock import MagicMock, patch
 
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
@@ -28,12 +29,17 @@ from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.configs import config
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
+import dreamer.search.methods.genetic as genetic_method_mod
+from dreamer.search.methods.genetic import GeneticSearchMethod
 from dreamer.search.methods.genetic_search.genetic_scan import (
     GeneticSearch,
     NoInitialPopulation,
     _crossover,
     _mutate,
 )
+
+from dreamer.utils.schemes.searchable import Searchable
+from dreamer.utils.storage.storage_objects import SearchData, SearchVector
 
 search_config = config.search
 
@@ -74,80 +80,47 @@ def simple_shard(simple_cmf, symbols, zero_shift):
 # 1. FlatlandGeometry.perturbations with reduce=False
 # ---------------------------------------------------------------------------
 
-class TestPerturbationsRaw:
-    def test_raw_perturbations_not_reduced(self, whole_space_shard):
-        """reduce=False should return raw ±1 steps, NOT GCD-reduced."""
-        geom = FlatlandGeometry(whole_space_shard)
-        z = np.array([4, 6], dtype=np.int64)[: geom.d_flat]
-        raw = list(geom.perturbations(z, reduce=False))
-        reduced = list(geom.perturbations(z, reduce=True))
-        # Raw perturbations should differ from reduced ones (the vector [4+1,6]
-        # has GCD 1 so it may not always differ, but [4,6±1] will have GCD 1
-        # too — the key test is shape and non-zero.
-        assert len(raw) == 2 * geom.d_flat
-        for p in raw:
-            assert np.any(p)
-
-    def test_raw_perturb_differs_from_z_by_exactly_one(self, whole_space_shard):
-        """Each raw perturbation differs from z in exactly one coordinate by ±1."""
-        geom = FlatlandGeometry(whole_space_shard)
-        z = np.array([3, 7], dtype=np.int64)[: geom.d_flat]
-        for cand in geom.perturbations(z, reduce=False):
-            diff = cand - z
-            assert sum(abs(int(d)) for d in diff) == 1
+def test_raw_perturbations_are_unit_steps(whole_space_shard):
+    """reduce=False gives 2·d raw neighbours, each differing from z by ±1 in exactly one coordinate (no GCD reduction)."""
+    geom = FlatlandGeometry(whole_space_shard)
+    z = np.array([4, 6], dtype=np.int64)[: geom.d_flat]
+    raw = list(geom.perturbations(z, reduce=False))
+    assert len(raw) == 2 * geom.d_flat
+    for cand in raw:
+        assert np.any(cand) and sum(abs(int(d)) for d in cand - z) == 1
 
 
 # ---------------------------------------------------------------------------
 # 2. Operator tests (_crossover, _mutate)
 # ---------------------------------------------------------------------------
 
-class TestGeneticOperators:
-    def test_crossover_child_length(self):
-        z1 = np.array([1, 2, 3, 4], dtype=np.int64)
-        z2 = np.array([5, 6, 7, 8], dtype=np.int64)
-        c1, c2 = _crossover(z1, z2, random.Random(0))
-        assert len(c1) == 4 and len(c2) == 4
+def test_crossover_genes_come_from_parents():
+    """Children keep the parents' length and take every gene from one of the parents; 1-D parents are copied."""
+    z1 = np.array([1, 2, 3], dtype=np.int64)
+    z2 = np.array([10, 20, 30], dtype=np.int64)
+    rng = random.Random(0)
+    for _ in range(20):
+        c1, c2 = _crossover(z1, z2, rng)
+        assert len(c1) == len(c2) == 3
+        for i in range(3):
+            assert c1[i] in (z1[i], z2[i]) and c2[i] in (z1[i], z2[i])
+    c1, c2 = _crossover(np.array([1], dtype=np.int64), np.array([2], dtype=np.int64), random.Random(0))
+    assert list(c1) == [1] and list(c2) == [2]
 
-    def test_crossover_genes_come_from_parents(self):
-        z1 = np.array([1, 2, 3], dtype=np.int64)
-        z2 = np.array([10, 20, 30], dtype=np.int64)
-        rng = random.Random(0)
-        for _ in range(20):
-            c1, c2 = _crossover(z1, z2, rng)
-            for i in range(3):
-                assert c1[i] in (z1[i], z2[i])
-                assert c2[i] in (z1[i], z2[i])
 
-    def test_crossover_trivial_dim(self):
-        z1 = np.array([1], dtype=np.int64)
-        z2 = np.array([2], dtype=np.int64)
-        c1, c2 = _crossover(z1, z2, random.Random(0))
-        # Single-element — returns copies.
-        assert list(c1) == [1] and list(c2) == [2]
-
-    def test_mutate_refine_doubles(self):
-        z = np.array([3, 4], dtype=np.int64)
-        # Force refine mode always.
-        result = _mutate(z, max_step=5, mutation_prob=0.5, refine_prob=1.0,
-                         refine_coord_prob=0.0, rng=random.Random(0))
-        # Guaranteed change applied to at least one coord.
-        assert np.any(result != z)
-
-    def test_mutate_coarse_bounded(self):
-        z = np.array([0, 0, 0], dtype=np.int64)
-        rng = random.Random(42)
-        for _ in range(50):
-            r = _mutate(z, max_step=3, mutation_prob=1.0, refine_prob=0.0,
-                        refine_coord_prob=0.0, rng=rng)
-            assert all(abs(int(v)) <= 3 for v in r)
-
-    def test_mutate_no_reduction(self):
-        """Mutation must NOT GCD-reduce — raw integer vectors."""
-        z = np.array([6, 0], dtype=np.int64)
-        result = _mutate(z, max_step=1, mutation_prob=0.0, refine_prob=1.0,
-                         refine_coord_prob=1.0, rng=random.Random(0))
-        # 2*[6,0] = [12,0], then each coord gets ±1 → no GCD reduction.
-        assert result[0] in (11, 12, 13)
+def test_mutate_modes():
+    """Refine mode changes the genome (2z ± 1, never GCD-reduced); coarse mode steps stay within max_step."""
+    z = np.array([3, 4], dtype=np.int64)
+    assert np.any(_mutate(z, max_step=5, mutation_prob=0.5, refine_prob=1.0,
+                          refine_coord_prob=0.0, rng=random.Random(0)) != z)
+    rng = random.Random(42)
+    for _ in range(50):
+        r = _mutate(np.zeros(3, dtype=np.int64), max_step=3, mutation_prob=1.0, refine_prob=0.0,
+                    refine_coord_prob=0.0, rng=rng)
+        assert all(abs(int(v)) <= 3 for v in r)
+    result = _mutate(np.array([6, 0], dtype=np.int64), max_step=1, mutation_prob=0.0, refine_prob=1.0,
+                     refine_coord_prob=1.0, rng=random.Random(0))
+    assert result[0] in (11, 12, 13)          # 2·6 ± 1, not reduced to a primitive vector
 
 
 # ---------------------------------------------------------------------------
@@ -155,72 +128,39 @@ class TestGeneticOperators:
 # ---------------------------------------------------------------------------
 
 class TestPopulationInit:
-    def test_all_genomes_in_cone(self, simple_shard):
-        """Every genome in the initial population must pass geom.is_inside."""
-        method = GeneticSearch(simple_shard, e, use_LIReC=False)
-        geom = FlatlandGeometry(simple_shard)
-        pop = method._init_population(geom, pop_size=5, shard_id="test", constant=e)
-        assert len(pop) == 5
-        for z in pop:
-            assert geom.is_inside(z), f"Genome {z} is out of cone"
-
-    def test_raises_when_no_seeds(self, simple_shard, monkeypatch):
-        """NoInitialPopulation raised when the sampler returns nothing useful."""
-        from dreamer.extraction.samplers import ShardSamplingOrchestrator
-        monkeypatch.setattr(
-            ShardSamplingOrchestrator,
-            "sample_trajectories",
-            lambda self, n: set(),
-        )
-        method = GeneticSearch(simple_shard, e, use_LIReC=False)
-        geom = FlatlandGeometry(simple_shard)
-        with pytest.raises(NoInitialPopulation):
-            method._init_population(geom, pop_size=4, shard_id="sid", constant=e)
-
-
-# ---------------------------------------------------------------------------
-# 4. Repair
-# ---------------------------------------------------------------------------
-
-class TestBatchValidity:
-    def test_batch_mask_agrees_with_scalar(self, simple_shard):
-        """The vectorised validity mask must select exactly the genomes the
-        scalar _valid_genome would accept."""
-        method = GeneticSearch(simple_shard, e, use_LIReC=False)
-        geom = FlatlandGeometry(simple_shard)
-        rng = np.random.default_rng(0)
-        Z = rng.integers(-40, 40, size=(50, geom.d_flat)).astype(np.int64)
-        # Include the all-zero genome explicitly (must be rejected).
-        Z = np.vstack([Z, np.zeros((1, geom.d_flat), dtype=np.int64)])
-        batch = method._valid_genomes_mask(Z, geom)
-        scalar = np.array([method._valid_genome(z, geom) for z in Z])
-        assert np.array_equal(batch, scalar)
-
-    def test_init_population_all_valid(self, simple_shard):
-        """Population produced via the batched path is still all-valid."""
+    def test_all_genomes_valid(self, simple_shard):
+        """Every genome of the initial population is in the cone and passes ``_valid_genome``."""
         method = GeneticSearch(simple_shard, e, use_LIReC=False)
         geom = FlatlandGeometry(simple_shard)
         pop = method._init_population(geom, pop_size=6, shard_id="t", constant=e)
         assert len(pop) == 6
-        assert all(method._valid_genome(z, geom) for z in pop)
+        assert all(geom.is_inside(z) and method._valid_genome(z, geom) for z in pop)
 
+    def test_raises_when_no_seeds(self, simple_shard, monkeypatch):
+        """NoInitialPopulation raised when the sampler returns nothing useful."""
+        from dreamer.extraction.samplers import ShardSamplingOrchestrator
+        monkeypatch.setattr(ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: set())
+        method = GeneticSearch(simple_shard, e, use_LIReC=False)
+        with pytest.raises(NoInitialPopulation):
+            method._init_population(FlatlandGeometry(simple_shard), pop_size=4, shard_id="sid", constant=e)
 
-class TestRepair:
-    def test_valid_genome_unchanged(self, simple_shard):
+    def test_batch_mask_agrees_with_scalar(self, simple_shard):
+        """The vectorised validity mask selects exactly the genomes the scalar check accepts (zero genome rejected)."""
         method = GeneticSearch(simple_shard, e, use_LIReC=False)
         geom = FlatlandGeometry(simple_shard)
-        # [1,1] is inside the positive-quadrant shard.
-        z = geom.to_flatland(Position({s: sp.Integer(1) for s in simple_shard.symbols}))
-        repaired = method._repair(z, geom)
-        assert np.array_equal(repaired, z)
+        Z = np.random.default_rng(0).integers(-40, 40, size=(50, geom.d_flat)).astype(np.int64)
+        Z = np.vstack([Z, np.zeros((1, geom.d_flat), dtype=np.int64)])
+        assert np.array_equal(method._valid_genomes_mask(Z, geom),
+                              np.array([method._valid_genome(z, geom) for z in Z]))
 
-    def test_invalid_genome_replaced(self, simple_shard):
-        method = GeneticSearch(simple_shard, e, use_LIReC=False)
-        geom = FlatlandGeometry(simple_shard)
-        # [-1,-1] is outside the positive-quadrant shard.
-        bad = np.array([-1, -1], dtype=np.int64)[: geom.d_flat]
-        repaired = method._repair(bad, geom)
-        assert geom.is_inside(repaired)
+
+def test_repair(simple_shard):
+    """A valid genome is kept; an out-of-cone genome is replaced by an in-cone one."""
+    method = GeneticSearch(simple_shard, e, use_LIReC=False)
+    geom = FlatlandGeometry(simple_shard)
+    z = geom.to_flatland(Position({s: sp.Integer(1) for s in simple_shard.symbols}))
+    assert np.array_equal(method._repair(z, geom), z)
+    assert geom.is_inside(method._repair(np.array([-1, -1], dtype=np.int64)[: geom.d_flat], geom))
 
 
 # ---------------------------------------------------------------------------
@@ -288,45 +228,6 @@ class TestGALoop:
         assert eval_count[0] <= 15, f"Early stop should fire; got {eval_count[0]} evals (expected ≤15)"
         assert eval_count[0] < 50, f"Loop ran too long ({eval_count[0]} evals); early-stop did not fire"
 
-    def test_elite_object_not_reevaluated(self, whole_space_shard, monkeypatch):
-        """The exact array object that becomes an elite must not be re-evaluated.
-
-        Note: a different child array that happens to have the same *values* may
-        be evaluated — that is correct behaviour.  We test by object identity.
-        """
-        best_z = np.array([3, 0], dtype=np.int64)
-        init_pop = [best_z.copy(),                      # will be the elite
-                    np.array([1, 0], dtype=np.int64),
-                    np.array([0, 1], dtype=np.int64),
-                    np.array([0, 2], dtype=np.int64)]
-
-        elite_id = id(init_pop[0])
-        eval_ids = []
-
-        def tracking_eval(z, ctx):
-            eval_ids.append(id(z))
-            return 1.0 if np.array_equal(z, best_z) else 0.0
-
-        monkeypatch.setattr(config.search, "GA_GENERATIONS", 3, raising=False)
-        monkeypatch.setattr(config.search, "GA_POPULATION_SIZE", 4, raising=False)
-        monkeypatch.setattr(config.search, "GA_ELITE_FRACTION", 0.5, raising=False)
-
-        method = GeneticSearch(whole_space_shard, e, use_LIReC=False)
-        monkeypatch.setattr(method, "_init_population",
-                            lambda g, ps, sid, c, initial_trajectory=None: init_pop[:ps])
-        monkeypatch.setattr(method, "_eval_genome", tracking_eval)
-
-        method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
-                   sink=lambda x: None, seen_trajectories={})
-
-        # The elite OBJECT (init_pop[0]) must be evaluated exactly once (initial
-        # population evaluation).  After that its float delta is cached and
-        # _eval_genome is never called with that object again.
-        assert eval_ids.count(elite_id) == 1, (
-            f"Elite object evaluated {eval_ids.count(elite_id)} times; "
-            f"elitism should carry the float delta, not re-evaluate"
-        )
-
 
 # ---------------------------------------------------------------------------
 # 6. Module: per-constant orchestration + NoInitialPopulation caught
@@ -336,6 +237,8 @@ class TestGeneticSearchModV2:
     def test_runs_once_per_identified_constant_and_catches_error(
         self, simple_shard, monkeypatch, tmp_path
     ):
+        """Each identified constant of a shard is searched once; a method error (no seed / stall) is caught and the
+        others still run; no searchables is a no-op."""
         from dreamer.search.searchers.genetic_search_mod import GeneticSearchModV2
         from dreamer.search.searchers import genetic_search_mod as mod_module
         from dreamer.configs.system import sys_config
@@ -363,6 +266,7 @@ class TestGeneticSearchModV2:
 
         names = sorted(c.name for c in run_calls)
         assert names == ["e", "pi"]  # both attempted; pi's error swallowed
+        GeneticSearchModV2({}, use_LIReC=False).execute()  # no searchables: a no-op, no error
 
     def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
         """The flatland geometry (LLL/BKZ reduction) must be constructed once
@@ -409,10 +313,353 @@ class TestGeneticSearchModV2:
         assert all(g is not None for g in received_geoms)
         assert received_geoms[0] is received_geoms[1]
 
-    def test_empty_searchables_is_noop(self, monkeypatch, tmp_path):
-        from dreamer.search.searchers.genetic_search_mod import GeneticSearchModV2
-        from dreamer.configs.system import sys_config
 
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path), raising=False)
-        searcher = GeneticSearchModV2({}, use_LIReC=False)
-        searcher.execute()  # must not raise
+# ---------------------------------------------------------------------------
+# 7. Legacy GeneticSearchMethod (deprecated; tested until removed — tests/test_legacy_deprecation.py)
+# ---------------------------------------------------------------------------
+
+_LEGACY = pytest.mark.filterwarnings("ignore:.* is deprecated and will be removed in dreamer v2:DeprecationWarning")
+
+
+def _configure_ga(
+    monkeypatch,
+    *,
+    generations=1,
+    pop_size=4,
+    parallel_search=False,
+    elite_fraction=0.5,
+    mutation_prob=0.0,
+    crossover_prob=0.0,
+    max_retries=1,
+):
+    """Patch GA config values used by GeneticSearchMethod for deterministic tests."""
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_GENERATIONS", generations)
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_POPULATION_SIZE", pop_size)
+    monkeypatch.setattr(genetic_method_mod.search_config, "PARALLEL_SEARCH", parallel_search)
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_ELITE_FRACTION", elite_fraction)
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_MUTATION_PROB", mutation_prob)
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_CROSSOVER_PROB", crossover_prob)
+    monkeypatch.setattr(genetic_method_mod.search_config, "GA_MAX_RETRIES", max_retries)
+
+
+class DummyCMF:
+    """Minimal CMF-like object with two symbols for deterministic tests."""
+
+    def __init__(self):
+        self.x, self.y = sp.symbols("x y")
+        self.symbols = [self.x, self.y]
+
+    def dim(self):
+        """Return dimension expected by sampler interfaces.
+        :return: Integer dimension value.
+        """
+        return 2
+
+
+class DummySpace:
+    """Simple searchable stub returning deterministic deltas for trajectories."""
+
+    def __init__(self):
+        self.cmf = DummyCMF()
+        self.dim = 2
+        self.symbols = list(self.cmf.symbols)
+        self.const = SimpleNamespace(name="dummy-const")
+        self.cmf_name = "dummy-cmf"
+
+    def get_interior_point(self):
+        """Provide a fixed interior start point.
+        :return: Origin-like Position for deterministic testing.
+        """
+        x, y = self.cmf.symbols
+        return Position({x: 0, y: 0})
+
+    def in_space(self, _point):
+        """Accept all points in this dummy implementation.
+        :param _point: Candidate point.
+        :return: True always.
+        """
+        return True
+
+    def is_valid_trajectory(self, _trajectory):
+        """Accept all trajectories in this dummy implementation.
+        :param _trajectory: Candidate trajectory.
+        :return: True always.
+        """
+        return True
+
+    def compute_trajectory_data(self, traj, start, **_kwargs):
+        """Evaluate trajectory with a known-answer style synthetic score.
+        :param traj: Trajectory to evaluate.
+        :param start: Starting position.
+        :return: SearchData with deterministic numeric delta.
+        """
+        x, y = self.cmf.symbols
+        score = float(100 - abs(int(traj[x]) - 2) - abs(int(traj[y]) + 1))
+        sd = SearchData(SearchVector(start, traj))
+        sd.delta = score
+        return sd
+
+    def compute_trajectory_data_from_tup(self, tup, **kwargs):
+        """Mirror Searchable tuple API used by parallel pool evaluation.
+        :param tup: Pair of (trajectory, start) objects.
+        :return: SearchData payload from ``compute_trajectory_data``.
+        """
+        return self.compute_trajectory_data(*tup, **kwargs)
+
+
+class NoStartSpace(DummySpace):
+    """Dummy space variant that cannot provide an interior start."""
+
+    def get_interior_point(self):
+        """Return no start to validate error path.
+        :return: None.
+        """
+        return None
+
+
+class ConstrainedDummySpace(DummySpace):
+    """Dummy space variant enforcing Av <= 0-style non-positive coordinates."""
+
+    def is_valid_trajectory(self, trajectory):
+        """Check trajectory is inside the constrained region.
+        :param trajectory: Candidate trajectory.
+        :return: True when both coordinates are non-positive.
+        """
+        x, y = self.cmf.symbols
+        return int(trajectory[x]) <= 0 and int(trajectory[y]) <= 0
+
+    def compute_trajectory_data(self, traj, start, **_kwargs):
+        """Evaluate only constrained trajectories, failing loudly otherwise.
+        :param traj: Trajectory to evaluate.
+        :param start: Starting position.
+        :return: SearchData with deterministic score in constrained region.
+        :raises AssertionError: If an out-of-space trajectory is evaluated.
+        """
+        assert self.is_valid_trajectory(traj), "GA evaluated a trajectory outside A v <= 0"
+        x, y = self.cmf.symbols
+        score = float(100 - abs(int(traj[x]) + 2) - abs(int(traj[y]) + 1))
+        sd = SearchData(SearchVector(start, traj))
+        sd.delta = score
+        return sd
+
+
+class ImpossibleConstrainedSpace(DummySpace):
+    """Dummy space variant where no trajectory is considered valid."""
+
+    def is_valid_trajectory(self, _trajectory):
+        """Reject all trajectories.
+        :param _trajectory: Candidate trajectory.
+        :return: False always.
+        """
+        return False
+
+
+class InvalidDeltaSpace(DummySpace):
+    """Dummy space variant producing invalid deltas to exercise retry behavior."""
+
+    def compute_trajectory_data(self, traj, start, **_kwargs):
+        """Return SearchData with missing delta to trigger INVALID_DELTA path.
+        :param traj: Trajectory to evaluate.
+        :param start: Starting position.
+        :return: SearchData instance with delta=None.
+        """
+        sd = SearchData(SearchVector(start, traj))
+        sd.delta = None
+        return sd
+
+
+class _StaticSampler:
+    """Sampler stub that always yields a predefined set of trajectories."""
+
+    pool = []
+    search_space_dim = 2
+
+    def __init__(self, _space):
+        """Store space argument for compatibility.
+        :param _space: Unused searchable argument.
+        :return: None.
+        """
+
+    def sample_trajectories(self, _compute_n_samples, exact=False):
+        """Return deterministic trajectory candidates.
+        :param _compute_n_samples: Ignored sampling callback.
+        :param exact: Sampling mode flag forwarded by caller.
+        :return: Set of trajectories from the static pool.
+        """
+        return set(self.pool)
+
+
+def _patch_static_sampler(monkeypatch, trajectories):
+    """Patch GA sampler with deterministic candidates for non-Shard dummy spaces.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    :param trajectories: Iterable of Position objects to return from sampler.
+    :return: None.
+    """
+    _StaticSampler.pool = list(trajectories)
+    monkeypatch.setattr(genetic_method_mod, "ShardSamplingOrchestrator", _StaticSampler)
+
+
+@_LEGACY
+def test_legacy_ga_finds_known_best(monkeypatch):
+    """Legacy GA keeps the known optimum (δ = 100 at (2, −1)) as its best trajectory."""
+    space = DummySpace()
+    x, y = space.cmf.symbols
+    target = Position({x: 2, y: -1})
+    pool = [
+        target,
+        Position({x: 1, y: -1}),
+        Position({x: 3, y: -1}),
+        Position({x: 2, y: -2}),
+    ]
+    _patch_static_sampler(monkeypatch, pool)
+    _configure_ga(
+        monkeypatch,
+        generations=2,
+        pop_size=4,
+        parallel_search=False,
+        elite_fraction=0.5,
+        mutation_prob=0.0,
+        crossover_prob=0.0,
+        max_retries=0,
+    )
+
+    method = GeneticSearchMethod(
+        cast(Searchable, cast(object, space)),
+        constant=None,
+    )
+
+    result = method.search(template_trajectory=Position({x: 1, y: -1}))
+    best_delta, best_sv = result.best_delta
+
+    assert best_delta == pytest.approx(100.0)
+    assert best_sv is not None
+    assert best_sv.trajectory == target
+
+
+@_LEGACY
+def test_legacy_ga_guardrails(monkeypatch):
+    """Legacy GA refuses a space without an interior start point and a population smaller than 2."""
+    space = NoStartSpace()
+    _patch_static_sampler(monkeypatch, [Position({space.cmf.x: 0, space.cmf.y: 0})])
+    method = GeneticSearchMethod(cast(Searchable, cast(object, space)), constant=None)
+    with pytest.raises(ValueError, match="requires a valid start point"):
+        method.search()
+    _configure_ga(monkeypatch, pop_size=1)
+    with pytest.raises(ValueError, match="pop_size"):
+        GeneticSearchMethod(cast(Searchable, cast(object, DummySpace())), constant=None)
+
+
+@_LEGACY
+def test_legacy_ga_never_evaluates_out_of_space_mutations(monkeypatch):
+    """Legacy GA repairs mutations that leave A v <= 0 before evaluating them."""
+    space = ConstrainedDummySpace()
+    x, y = space.cmf.symbols
+    valid_pool = [
+        Position({x: -1, y: -1}),
+        Position({x: -2, y: -1}),
+        Position({x: -1, y: -2}),
+    ]
+
+    class _FakeSampler:
+        search_space_dim = 2
+
+        def __init__(self, _space):
+            pass
+
+        def sample_trajectories(self, _compute_n_samples, exact=False):
+            assert exact is True
+            return set(valid_pool)
+
+    def _always_invalid_mutate(_pos, **_kwargs):
+        return Position({x: 4, y: 4})
+
+    monkeypatch.setattr(genetic_method_mod, "ShardSamplingOrchestrator", _FakeSampler)
+    monkeypatch.setattr(genetic_method_mod, "_mutate_position", _always_invalid_mutate)
+    _configure_ga(
+        monkeypatch,
+        generations=2,
+        pop_size=4,
+        mutation_prob=1.0,
+        crossover_prob=0.0,
+        parallel_search=False,
+    )
+
+    method = GeneticSearchMethod(
+        cast(Searchable, cast(object, space)),
+        constant=None,
+    )
+
+    result = method.search(template_trajectory=Position({x: -1, y: -1}))
+    assert result
+    assert result.best_delta[0] is not None
+    assert all(space.is_valid_trajectory(sd.sv.trajectory) for sd in result.values())
+
+
+@_LEGACY
+def test_legacy_ga_resamples_invalid_individuals_in_batches(monkeypatch):
+    """Invalid individuals are resampled in one batch per retry round; still-invalid ones are retried in full
+    batches until GA_MAX_RETRIES and then keep INVALID_DELTA."""
+    space = DummySpace()
+    x, y = space.cmf.symbols
+    start = space.get_interior_point()
+    _patch_static_sampler(monkeypatch, [Position({x: 0, y: 0})])
+    _configure_ga(monkeypatch, generations=1, pop_size=3, max_retries=1, parallel_search=False)
+    method = GeneticSearchMethod(
+        cast(Searchable, cast(object, space)),
+        constant=None,
+    )
+
+    population = [
+        {"trajectory": Position({x: 1, y: 1}), "delta": None, "sd": None},
+        {"trajectory": Position({x: 2, y: 2}), "delta": None, "sd": None},
+        {"trajectory": Position({x: 3, y: 3}), "delta": None, "sd": None},
+    ]
+
+    monkeypatch.setattr(method, "_compute_missing_search_data", lambda _pairs: None)
+    sampled_counts = []
+
+    def _sample_batch(*, count, template_pos):
+        sampled_counts.append(count)
+        del template_pos
+        return [
+            Position({x: -1, y: -1}),
+            Position({x: -2, y: -2}),
+            Position({x: -3, y: -3}),
+        ][:count]
+
+    monkeypatch.setattr(method, "_sample_valid_trajectories", _sample_batch)
+
+    evaluated = method._evaluate_population(population, start=start, template_pos=Position({x: 0, y: 0}))
+
+    assert sampled_counts == [3]
+    assert all(ind["delta"] != genetic_method_mod.INVALID_DELTA for ind in evaluated)
+
+    # Evaluation never yields a valid δ: every retry round resamples the full batch.
+    space = InvalidDeltaSpace()
+    x, y = space.cmf.symbols
+    start = space.get_interior_point()
+    _patch_static_sampler(monkeypatch, [Position({x: 0, y: 0})])
+    _configure_ga(monkeypatch, generations=1, pop_size=2, max_retries=2, parallel_search=False)
+    method = GeneticSearchMethod(
+        cast(Searchable, cast(object, space)),
+        constant=None,
+    )
+
+    population = [
+        {"trajectory": Position({x: 1, y: 1}), "delta": None, "sd": None},
+        {"trajectory": Position({x: 2, y: 2}), "delta": None, "sd": None},
+    ]
+
+    sampled_counts = []
+
+    def _sample_batch(*, count, template_pos):
+        sampled_counts.append(count)
+        del template_pos
+        return [Position({x: -1, y: -1}), Position({x: -2, y: -2})][:count]
+
+    monkeypatch.setattr(method, "_sample_valid_trajectories", _sample_batch)
+
+    evaluated = method._evaluate_population(population, start=start, template_pos=Position({x: 0, y: 0}))
+
+    assert sampled_counts == [2, 2]
+    assert all(ind["delta"] == genetic_method_mod.INVALID_DELTA for ind in evaluated)

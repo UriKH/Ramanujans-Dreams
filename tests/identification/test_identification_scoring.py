@@ -26,30 +26,25 @@ def _mp_digits(col, form, dps):
 
 class TestIntegerColumn:
     def test_common_denominator_is_exact(self):
+        """Exact integers over one common denominator; an all-zero column is refused."""
         col = [sp.Integer(1), sp.Rational(1, 3), sp.Rational(-5, 6)]
         ic = sc.IntegerColumn.from_rationals(col)
         assert ic.a == [6, 2, -5] and ic.denominator == 6
-
-    def test_zero_column_raises(self):
         with pytest.raises(ValueError):
             sc.IntegerColumn.from_rationals([sp.Integer(0), sp.Integer(0)])
 
 
 class TestFormDigits:
-    @pytest.mark.parametrize("form", [STRONG_A, WEAK_A])
-    def test_matches_mpmath(self, column_a, form):
+    def test_matches_mpmath(self, column_a):
+        """Integer scoring equals an independent mpmath evaluation to 1e-6 digits: strong ≈ 1814, weak ≈ 535."""
         ic = sc.IntegerColumn.from_rationals(column_a)
         P = 4000
-        s = sc.form_score(ic, form, sc.scaled_constant(sp.log(2), P), P)
-        assert s.resolved
-        assert s.digits == pytest.approx(_mp_digits(column_a, form, 5000), abs=1e-6)
-
-    def test_strong_and_weak_accuracy(self, column_a):
-        """The two forms of case A hold ≈ 1814 and ≈ 535 digits (meeting_followup.md)."""
-        ic = sc.IntegerColumn.from_rationals(column_a)
-        lint = sc.scaled_constant(sp.log(2), 4000)
-        assert sc.form_score(ic, STRONG_A, lint, 4000).digits == pytest.approx(1814, abs=3)
-        assert sc.form_score(ic, WEAK_A, lint, 4000).digits == pytest.approx(535, abs=3)
+        lint = sc.scaled_constant(sp.log(2), P)
+        for form, expected in ((STRONG_A, 1814), (WEAK_A, 535)):
+            s = sc.form_score(ic, form, lint, P)
+            assert s.resolved
+            assert s.digits == pytest.approx(_mp_digits(column_a, form, 5000), abs=1e-6)
+            assert s.digits == pytest.approx(expected, abs=3)
 
     def test_unresolved_below_precision(self, column_a):
         """At P below the form's accuracy the error is the constant's rounding: digits are only a lower bound."""
@@ -58,6 +53,7 @@ class TestFormDigits:
         assert not s.resolved and s.digits >= 1000 - 1
 
     def test_zero_denominator_is_none(self):
+        """q·v = 0: no score (never a division by zero or a fake δ)."""
         ic = sc.IntegerColumn.from_rationals([sp.Integer(1), sp.Integer(1)])
         assert sc.form_score(ic, ((1, 0), (1, -1)), sc.scaled_constant(sp.log(2), 50), 50) is None
 
@@ -86,6 +82,7 @@ class TestFlintArithmetic:
         return sc.IntegerColumn(a=[rnd.randrange(10 ** (digits - 1), 10 ** digits) for _ in range(k)], denominator=1)
 
     def test_form_score_delta_equals_python_gcd(self):
+        """FLINT reduced denominator of p·v/q·v equals Python's gcd on 50k-digit integers."""
         col = self._column(1)
         form = ((3, -7, 11), (5, 2, -9))
         lint = sc.scaled_constant(sp.log(2), 3000)
@@ -103,6 +100,7 @@ class TestFlintArithmetic:
         assert s.denominator == 24
 
     def test_form_converges_equals_python_cross_products(self):
+        """FLINT convergence test equals the exact Fraction comparison on 50k-digit columns."""
         from fractions import Fraction
         from dreamer.utils.identification.pipeline import form_converges
         cols = {d: self._column(d) for d in (900, 950, 999, 1000)}

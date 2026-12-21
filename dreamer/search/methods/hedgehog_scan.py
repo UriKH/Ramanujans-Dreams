@@ -88,7 +88,7 @@ class SerialSearcher(SearchMethod):
                     find_gcd_slope=find_gcd_slope
                 )
 
-                iterator = pool.imap_unordered(process_data, pairs, chunksize=search_config.SEARCH_VECTOR_CHUNK)
+                iterator = pool.imap_unordered(process_data, pairs)
                 for r in SmartTQDM(
                     iterator, total=len(pairs), desc="Evaluating trajectories", **sys_config.TQDM_CONFIG
                 ):

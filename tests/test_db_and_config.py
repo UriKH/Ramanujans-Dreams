@@ -1,11 +1,6 @@
 """Tests for the SQLite database round-trip (DB v1).
 
-Covers:
-- insert / select round-trip for pFq
-- duplicate insert raises error
-- update and replace operations
-- delete operations
-- select missing constant
+Covers insert / select, a missing constant, duplicate inserts, and config defaults / metadata export.
 """
 import pytest
 from dataclasses import fields
@@ -42,26 +37,17 @@ def tmp_db(tmp_path):
 # ---------------------------------------------------------------------------
 class TestDBInsertSelect:
 
-    def test_insert_and_select_one(self, tmp_db, log2):
-        fmt = pFq(log2, 2, 1, -1)
-        tmp_db.insert(log2, [fmt])
+    def test_insert_and_select(self, tmp_db, log2):
+        """All formatters inserted for a constant are selected back as their CMFs (2F1 → 3 axes, 3F1 → 4)."""
+        tmp_db.insert(log2, [pFq(log2, 2, 1, -1), pFq(log2, 3, 1, -1)])
+        assert sorted(d.cmf.dim() for d in tmp_db.select(log2)) == [3, 4]   # 2F1 and 3F1
 
-        results = tmp_db.select(log2)
-        assert len(results) == 1
-
-    def test_insert_and_select_multiple(self, tmp_db, log2):
-        fmt1 = pFq(log2, 2, 1, -1)
-        fmt2 = pFq(log2, 3, 1, -1)
-        tmp_db.insert(log2, [fmt1, fmt2])
-
-        results = tmp_db.select(log2)
-        assert len(results) == 2
-
-    def test_select_nonexistent_returns_empty(self, tmp_db, const_pi):
+    def test_select_nonexistent_raises(self, tmp_db, const_pi):
+        """Selecting a constant that is not in the DB raises ConstantDoesNotExist."""
         from dreamer.loading.errors import ConstantDoesNotExist
 
         with pytest.raises(ConstantDoesNotExist) as exc_info:
-            results = tmp_db.select(const_pi)
+            tmp_db.select(const_pi)
         assert ConstantDoesNotExist.message_prefix in str(exc_info.value)
 
 
@@ -71,6 +57,7 @@ class TestDBInsertSelect:
 class TestDBDuplicates:
 
     def test_duplicate_insert_raises(self, tmp_db, log2):
+        """Inserting the same formatter twice raises."""
         fmt = pFq(log2, 2, 1, -1)
         tmp_db.insert(log2, [fmt])
 
@@ -83,25 +70,19 @@ class TestDBDuplicates:
 # ---------------------------------------------------------------------------
 class TestConfigConsistency:
 
-    def test_analysis_trajectory_func_returns_positive(self):
+    def test_default_callables_are_sane(self):
+        """Default trajectory counts are positive for dims 1–4 and the default walk depth is in [1, 1500]."""
         from dreamer.configs.analysis import analysis_config
-        for d in range(1, 5):
-            n = analysis_config.NUM_TRAJECTORIES_FROM_DIM(d)
-            assert n > 0, f"dim={d}: trajectory count should be > 0, got {n}"
-
-    def test_search_trajectory_func_returns_positive(self):
         from dreamer.configs.search import search_config
         for d in range(1, 5):
-            n = search_config.NUM_TRAJECTORIES_FROM_DIM(d)
-            assert n > 0, f"dim={d}: trajectory count should be > 0, got {n}"
-
-    def test_search_depth_func_returns_bounded(self):
-        from dreamer.configs.search import search_config
+            assert analysis_config.NUM_TRAJECTORIES_FROM_DIM(d) > 0, d
+            assert search_config.NUM_TRAJECTORIES_FROM_DIM(d) > 0, d
         for traj_len in [1, 10, 100, 1000]:
             depth = search_config.DEPTH_FROM_TRAJECTORY_LEN(traj_len, 3)
             assert 1 <= depth <= 1500, f"Depth {depth} out of range for len={traj_len}"
 
     def test_all_config_fields_have_non_empty_description_metadata(self):
+        """Every config field documents itself (the description is exported with the run configuration)."""
         from dreamer.configs import config
 
         for section_name, section_cfg in config.iter_sections():
@@ -112,6 +93,7 @@ class TestConfigConsistency:
                 )
 
     def test_export_configurations_with_metadata_preserves_values(self):
+        """The metadata export carries the same values as the plain export, each with a description."""
         from dreamer.configs import config
 
         values_only = config.export_configurations()

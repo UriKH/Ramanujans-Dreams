@@ -345,7 +345,6 @@ class GeneticSearchMethod(SearchMethod):
                         find_gcd_slope=self.find_gcd_slope
                     ),
                     missing_pairs,
-                    chunksize=search_config.SEARCH_VECTOR_CHUNK
                 )
                 for r in SmartTQDM(
                         iterator, total=len(missing_pairs), desc="Evaluating trajectories", **sys_config.TQDM_CONFIG
