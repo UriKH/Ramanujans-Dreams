@@ -22,6 +22,10 @@ from typing import Optional, Sequence
 import numpy as np
 from scipy.optimize import LinearConstraint, milp, Bounds
 
+#: Longest one HiGHS call may run (user 2026-12-21).  The extractors' deadlines are checked only between calls, so
+#: without it one hard instance could hang a stage.
+MILP_TIME_LIMIT_SECONDS = 15
+
 
 def find_integer_point(
     A: np.ndarray,
@@ -49,7 +53,9 @@ def find_integer_point(
         satisfies the strict cell constraints; for genuinely unbounded
         cells a tiny ``bound`` (e.g. ``10``) is enough -- larger only
         helps when the cell's interior is shifted far from the origin.
-    :return: Integer point of shape ``(D,)`` or :data:`None`.
+    :return: Integer point of shape ``(D,)`` or :data:`None`.  Out of time (:data:`MILP_TIME_LIMIT_SECONDS`) with a
+        feasible point found, that point (valid, maybe not L1-minimal); with none, :data:`None` and a
+        ``milp_time_limit`` warning event (the cell could not be witnessed, which is not the same as empty).
     :raises ValueError: If shapes are inconsistent or
         ``sign_vector`` contains a non ``+/-1`` entry.
     """
@@ -121,8 +127,17 @@ def find_integer_point(
         constraints=constraints,
         bounds=bounds,
         integrality=integrality,
+        options={"time_limit": MILP_TIME_LIMIT_SECONDS},
     )
-    if not result.success or result.x is None:
+    if result.status == 1 and result.x is None:
+        from dreamer.utils.logger import Logger
+        Logger.event(
+            "milp_time_limit",
+            f"The integer-point search of cell {s.tolist()} ran out of its {MILP_TIME_LIMIT_SECONDS} s limit without a "
+            f"point; this cell is skipped (it may hold a shard).",
+            Logger.Levels.warning, sign_vector=s.tolist())
+        return None
+    if result.x is None or not (result.success or result.status == 1):
         return None
     # Decision vector is [x_1..x_D, t_1..t_D] under L1 minimisation —
     # the trailing D slacks encode |x_i| and are not part of the witness.
