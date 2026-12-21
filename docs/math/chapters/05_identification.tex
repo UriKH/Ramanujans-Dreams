@@ -1,22 +1,806 @@
 \chapter{Identification of the limit}\label{ch:identification}
 
-% Status: outline only.
+% Chapter-local macros (prefix \id...).
+\newcommand{\idv}{\mathbf{v}}            % walk column (rational)
+\newcommand{\ida}{\mathbf{a}}            % walk column (integers)
+\newcommand{\idp}{\mathbf{p}}
+\newcommand{\idq}{\mathbf{q}}
+\newcommand{\idc}{\mathbf{c}}
+\newcommand{\idx}{\mathbf{x}}
+\newcommand{\idu}{\mathbf{u}}
+\newcommand{\idDep}{\mathcal{D}}         % set of column dependences
+\newcommand{\idamax}{\lVert\ida\rVert_\infty}
 
-\section{The problem: integer relations}
-\emph{To be written.}
+This chapter explains how RD decides that a trajectory converges to a known constant $L$, which integer form it
+reports, and how the $\delta$ of \cref{ch:delta} is read from that form. The code lives in
+\code{dreamer/utils/identification/}. Its knobs form the \code{identification} config section
+(\code{dreamer/configs/identification.py}), and two knobs come from \code{search}.
 
-\section{The LLL pipeline}
-\emph{To be written.}
+The pipeline is \emph{LLL-only} (ledger R2): candidate forms come from lattice reduction of one walk column. Each
+candidate must then pass these checks:
+\begin{itemize}
+  \item structural checks;
+  \item a rank safeguard;
+  \item significance against chance relations;
+  \item convergence;
+  \item a required number of correct digits;
+  \item a held-out check at a deeper walk.
+\end{itemize}
+A fixed order of preferences picks one form. A canonical representative then makes the reported form independent
+of how it was found. The candidate generator can be swapped (LIReC is the second engine), and every other step is
+the same.
 
-\section{Weights and the dependence finder}
-\emph{To be written.}
+The rules come from measurements on real CMF trajectories (2F1, 3F2, 4F3, Meijer-G, 6F5, 8F7). Each section says
+whether a rule is \emph{proved}, \emph{derived under a heuristic}, \emph{measured}, or a \emph{decision} of the
+project; \cref{sec:id-basis} collects them.
 
-\section{The held-out line rule}
-\emph{To be written.}
+%=====================================================================================================================
+\section{The problem: forms of a walk column}\label{sec:id-problem}
 
-\section{Significance}
-\emph{To be written.}
+\paragraph{The column.}
+A trajectory (start $\vs$, direction $\vd$) of a CMF has a step matrix $\Mat(n)$ and a walk $W_N$
+(\cref{ch:cmf_walks}). RD walks $W_N^{-T}$ (walk type~1, the default) or $W_N$ (type~2). It then fixes \emph{one}
+column $j$ of the walked matrix. The rule takes the first column whose top entry is non-zero and none of whose
+entries vanish. If there is none, it takes the first column with a non-zero top entry. That column is divided by its
+top entry:
+\[
+  \idv_N \;=\; \frac{(W_N)_{\cdot j}}{(W_N)_{1j}} \;\in\; \Q^k .
+\]
+Forms are homogeneous, so RD keeps the column as integers $\ida_N = \idv_N\cdot \mathrm{lcm}(\text{denominators})$. All
+the checks below are exact integer arithmetic on $\ida_N$.
+\impl{dreamer/utils/storage/trajectory_attributes.py}
+(method \code{TrajectoryAttributesHandler._projection_column_rule}).
 
-\section{Engines}
-\emph{To be written.}
+\begin{definition}[Form, approximant, digits]\label{def:id-form}
+A \emph{form} is a pair $(\idp,\idq)\in\Z^k\times\Z^k$ that is primitive (the gcd of all $2k$ entries is $1$), with
+$\idq\cdot\ida_N\neq 0$ and $\idp\nparallel\idq$. Its \emph{approximant} at depth $N$ is the rational number
+\[
+  r_N \;=\; \frac{\idp\cdot\ida_N}{\idq\cdot\ida_N} \;=\; \frac{P_N}{Q_N}\quad\text{in lowest terms.}
+\]
+It \emph{holds} $D_N = -\log_{10}|r_N-L|$ \emph{digits}, and its $\delta$ at depth $N$ is
+\[
+  \delta_N \;=\; -1+\frac{D_N}{\log_{10} Q_N},\qquad\text{i.e.}\quad |r_N-L| = Q_N^{-(1+\delta_N)}.
+\]
+\end{definition}
+For $k=2$ the approximant is a Möbius transformation of the ratio $v_2/v_1$. For larger $k$ it is a
+linear-fractional function of the column. $P_N$ and $Q_N$ are fixed integer combinations of one solution of the
+trajectory's linear recurrence, so they are again solutions of it. $\delta$ measures how fast they approximate $L$
+relative to their size (\cref{ch:delta}).
 
+\paragraph{The identification problem.}
+The input is the exact columns $\ida_N$ at a few depths and the target $L$ to high precision. The task is to find a
+form whose approximants converge to $L$, that holds at least \code{REQUIRED_DIGITS} digits at the fit depth, and that
+is a property of the trajectory. It must not depend on the depth or on the order in which RD met the trajectories. At
+one depth this is an \emph{integer relation} problem: find $\idc=(\idq,\idp)$ with
+\[
+  \idp\cdot\idx-L\,\idq\cdot\idx\;\approx\;0,\qquad \idx=\ida_N/\idamax .
+\]
+Any finite-precision vector has such relations by chance (Dirichlet's pigeonhole principle; \cref{sec:id-signif}).
+So the pipeline must separate a relation of the trajectory from a relation of one depth's numbers.
+
+\paragraph{Joint targets.}
+For $m$ constants $L_1,\dots,L_m$, a \emph{joint form} $(\idq;\idp_1,\dots,\idp_m)$ has one common denominator form and
+one numerator form per member. Every pair $(\idp_j,\idq)$ is an ordinary form and must pass every single-constant
+check (``rule S'', \cref{sec:id-signif}). The rest of the chapter describes the scalar case; where the joint case
+differs, the text says so.
+
+\paragraph{Exact scoring.}
+Let $L_{\mathrm{int}}=\operatorname{round}(L\cdot10^P)$, so $|L_{\mathrm{int}}-L\,10^P|\le 1$. With
+\[
+  e \;=\; \bigl|(\idp\cdot\ida)\,10^P-L_{\mathrm{int}}\,(\idq\cdot\ida)\bigr|
+  \quad\text{one has}\quad
+  |r-L|\,|\idq\cdot\ida|\,10^P\in\bigl[e-|\idq\cdot\ida|,\;e+|\idq\cdot\ida|\bigr].
+\]
+The score is \emph{resolved} when $e\ge 2|\idq\cdot\ida|$. The true error is then within a factor
+$[\tfrac12,\tfrac32]$ of the measured one, and $D = P+\log_{10}|\idq\cdot\ida|-\log_{10}e$ is correct to
+$\log_{10}2\approx0.3$ digits. An unresolved score is a lower bound $\approx P$. In that case the scorer doubles $P$,
+starting from a caller's hint, until the score is resolved or $P$ exceeds $4\log_{10}|\idq\cdot\ida|+100$.
+
+That cap assumes no form holds more than $4\log_{10}Q$ digits ($\delta\le3$). The proved bounds on the irrationality
+measure do not guarantee this for every constant: for $\pi$ the bound is $7.10$ \cite{c05:zeilberger-zudilin2020}, for
+$\zeta(3)$ it is $5.51$ \cite{c05:rhin-viola2001}, while the conjectured value is 2. The cap only stops escalation. A
+form beyond it keeps an unresolved score, which is a lower bound. Computing $\delta$ needs the reduced denominator,
+which costs one big gcd (FLINT), so $\delta$ is computed only when needed.
+\impl{dreamer/utils/identification/scoring.py::form_score}
+\impl{dreamer/utils/identification/pipeline.py::score}
+
+\paragraph{Running example (verified).}
+Take $L=\log2={}_2F_1(1,1;2;-1)$ and the ramanujantools CMF \code{pFq(2,1,-1)}, with start $(x_0,x_1,y_0)=(1,1,2)$,
+direction $(1,1,1)$, walk type~1 and $N=600$. The pipeline returns the form $\idp=(1,0)$, $\idq=(2,2)$, i.e.\
+$r_N = a_1/(2a_1+2a_2)$. It holds $183.699342$ digits at $N$ and $228.950320$ at $1.25N$, with
+$\delta_{750}=-0.581545$. An independent mpmath evaluation at 2000 digits gives the same digits and $\delta$ to all
+printed places. The script \code{verify_2f1_log2.py} and its output are in the folder\newline
+\code{context/investigations/finalize/math_checks/05_identification/}.\newline
+The chapter returns to this example several times.
+
+%=====================================================================================================================
+\section{The pipeline}\label{sec:id-pipeline}
+
+\Cref{alg:id-identify} is the default flow (engine \code{"lll"}, ranking \code{"level"}, scalar target). The
+following sections define each step.
+
+\begin{algorithm}[ht]
+\caption{\code{identify}: one trajectory, one constant (LLL engine, level ranking)}\label{alg:id-identify}
+\begin{algorithmic}[1]
+\If{$L$ is rational} \Return \textsc{rational target} \EndIf
+\If{exact eigen data: top tie and no lower level} \Return \textsc{sub-exponential} \EndIf
+\State $\mathcal{F}\gets$ the shard's cached forms (``P4 start'')
+\For{$N$ in \code{DEPTH_LADDER} (default $1000,2000,4000$)}
+  \State walk once; columns at $0.9N,\,0.95N,\,N-1,\,N$ \Comment{failure: \textsc{walk failed}}
+  \If{the column's direction is identical at all four depths} \Return \textsc{frozen walk} \EndIf
+  \State $\idDep\gets$ column dependences at $N$ (\cref{sec:id-deps})
+  \State weights $\mathcal{W}$, step bound $\gets$ \textsc{Schedule} (\cref{sec:id-schedule})
+  \State accept the cached forms that pass the checks; window steps from the best one
+  \If{the best cached form is not certified at the top eigen level}
+     \State LLL at every $w\in\mathcal{W}$ above its digits, then at every eigen level; window steps
+  \EndIf
+  \If{no candidate} \Return \textsc{no form} \EndIf
+  \If{no candidate holds \code{REQUIRED_DIGITS}}
+     \If{a linear extension of its digits cannot reach them in the ladder} \Return \textsc{low precision} \EndIf
+     \State seed the next depth with the strongest candidate; \textbf{continue}
+  \EndIf
+  \If{no candidate's ratio converges (\cref{sec:id-conv})} \Return \textsc{not converging} \EndIf
+  \State walk on to $N_\delta=1.25N$ (\code{DELTA_DEPTH_FACTOR})
+  \State choice $\gets$ \textsc{LevelChoice} with held-out check and line rule (\cref{sec:id-heldout,sec:id-choice})
+  \If{nothing passes} seed the next depth; \textbf{continue} \EndIf
+  \If{the choice holds $<$ \code{REQUIRED_DIGITS} at $N$} next depth (or \textsc{low precision}) \EndIf
+  \State \Return \textsc{identified}: form, digits at $N$ and $N_\delta$, $\delta$ at $N_\delta$
+\EndFor
+\State \Return \textsc{held-out failed} if that was the last failure, else \textsc{low precision}
+\end{algorithmic}
+\end{algorithm}
+\impl{dreamer/utils/identification/pipeline.py::identify}
+
+\paragraph{Outcomes.}
+The outcomes are the \code{Reason} enum. Only \textsc{identified} stores a form and a $\delta$; every other outcome
+stores $\delta=-\infty$ and the reason.
+\begin{itemize}
+  \item \textsc{rational target}: a rational $L$ admits exact relations of a rational column that pass every check.
+  \item \textsc{sub-exponential}: every Poincaré root has the top modulus. No form converges geometrically. A
+        convergent walk then converges like $e^{-c\sqrt n}$ (Euler--Gompertz; \cref{ch:delta}), and $\delta\to-1$.
+  \item \textsc{walk failed}, \textsc{frozen walk}, \textsc{not converging}, \textsc{no form},
+        \textsc{low precision}, \textsc{held-out failed}: explained where they arise below.
+  \item \textsc{shifted start}: the column has a vanishing entry and was not identified. The handler then retries
+        on the walk's other normalisable columns, and after that from the start shifted one step along $\vd$. A
+        shifted-start result is stored as its own row, with the original start noted.
+\end{itemize}
+\impl{dreamer/utils/storage/trajectory_attributes.py}
+(method \code{TrajectoryAttributesHandler._vanishing_entry_fallback}).
+
+\paragraph{Why LLL and not LIReC (R2).}
+Before R2, RD called LIReC's PSLQ-based \code{identify} at 1000 digits. The measurements behind the switch
+(2026-11-20) were:
+\begin{itemize}
+  \item LLL on $[\idv,\,L\idv]$ found the best form on 314 of 318 identified stored rows. LIReC at 1000 digits found
+        it on only 26--33\,\% of the 3F2/4F3 rows.
+  \item LLL was 3--4.5 times faster on identified rows and about 100 times faster on rows that do not identify.
+  \item In the shard-scan replay (2026-12-03; 52 shards, 216 trajectories) the LLL pipeline identified 114
+        trajectories against LIReC's 74. Of the 72 identified by both, LLL gave the better $\delta$ on 46.
+\end{itemize}
+LLL also returns a reduced \emph{basis} of short relations, and the lattice weight controls which forms appear
+(\cref{sec:id-lattice}). PSLQ returns one relation at a time \cite{c05:pslq1999}. LIReC is still available as an
+engine (\cref{sec:id-engines}).
+
+%=====================================================================================================================
+\section{The relation lattice}\label{sec:id-lattice}
+
+\paragraph{Construction.}
+Let $\idx=\ida/\idamax$ (so $\lVert\idx\rVert_\infty=1$) have $k$ entries, and let the constants be
+$L_1,\dots,L_m$. The unknowns are $\idu=(\idq,\idp_1,\dots,\idp_m)\in\Z^{(m+1)k}$, with residuals
+$\rho_j(\idu)=\idp_j\cdot\idx-L_j\,\idq\cdot\idx$. The lattice $\Lambda_w\subset\Z^{(m+1)k+m}$ has one basis row per
+unknown:
+\[
+  \text{row } q_i:\;\bigl(e_i \;\big|\; -\lfloor 10^wL_jx_i\rceil\bigr)_{j=1..m},\qquad
+  \text{row } p_{j,i}:\;\bigl(e_{jk+i}\;\big|\;\lfloor10^wx_i\rceil\text{ in residual column }j\bigr).
+\]
+A lattice vector is $(\idu,\;\approx10^w\rho_1(\idu),\dots,10^w\rho_m(\idu))$, of squared length
+$\lVert\idu\rVert^2+10^{2w}\sum_j\rho_j(\idu)^2$. It is short only if its coefficients are small \emph{and} every
+residual is below $\approx10^{-w}$. LLL \cite{c05:lll1982}, in fplll's implementation \cite{c05:fplll}, reduces the
+basis. Each reduced row is divided by its gcd and oriented so that $\idq\cdot\ida>0$. Rows with $\idq\cdot\ida=0$ or
+$\idp_j\parallel\idq$ are dropped. The remaining rows are the \emph{candidates} at weight $w$.
+\impl{dreamer/utils/identification/lattice.py::joint_relations}
+
+\paragraph{Truncation (exact bound).}
+An entry needs absolute accuracy of only about one unit, since rounding already costs that much. Keep the leading
+$b$ bits of every $a_i$ and of $\idamax$. Then $|\tilde a_i/\widetilde{\idamax}-x_i|\le2^{2-b}$, so the entry error is at
+most $10^w(1+\max|L_j|)\,2^{2-b}\le\tfrac12$ for
+\[
+  b=\bigl\lceil w\log_210+\log_2(1+\max_j|L_j|)\bigr\rceil+3 ,
+\]
+and $L$ is needed to $w+1$ digits. Building and reducing the lattice therefore costs the same for any column size,
+even when the column's integers have $10^5$ digits. Verified on the running example at $w=20,100,300$: every entry
+is within 1 of the exact $\lfloor10^wx_i\rceil$.
+\impl{dreamer/utils/identification/lattice.py::_lattice_entries}
+
+\paragraph{The window model (heuristic).}
+Take $m=1$, so the lattice has $n=2k$ vectors. Consider a form with Euclidean coefficient norm
+$\lVert\idc\rVert=10^h$ that holds $D$ digits. Its lattice residual is $10^w|\idq\cdot\idx|\,10^{-D}$, so its length is
+\[
+  \ell_{\idc}(w)\;\approx\;\max\bigl(10^h,\;10^{\,w-D}\,|\idq\cdot\idx|\bigr).
+\]
+The covolume is $\approx10^w$. By the Gaussian heuristic, ``chance'' lattice vectors have length about $10^{w/n}$, up
+to the factors $\sqrt{n/2\pi e}$ and $\lVert\idx\rVert\sqrt{1+L^2}$. LLL returns a vector within $2^{(n-1)/2}$ of the
+shortest, i.e.\ within $\approx0.15(n-1)$ digits. The form is therefore among the reduced rows only for weights in a
+\emph{window}:
+\begin{equation}\label{eq:id-window}
+  n\,h \;\lesssim\; w \;\lesssim\; \frac{n}{n-1}\Bigl(D-\log_{10}|\idq\cdot\idx|\Bigr).
+\end{equation}
+Below the window the coefficients are longer than chance vectors; above it the residual is.
+
+On real columns the window usually starts later. A \emph{slower} form (fewer digits $D_s$) is shorter until its
+own residual outgrows the faster form's coefficients $10^{h_f}$. That happens at
+$w\approx D_s+h_f-\log_{10}|\idq_s\cdot\idx|$. So a form of eigen level $\ell_k$ (\cref{ch:delta}) is visible for
+$w\in(\ell_{k-1}+O(h),\;\tfrac{n}{n-1}\ell_k)$.
+
+\begin{example}[Window of the $\log2$ form]
+For the running example, $n=4$, $D=183.70$, $h=\log_{10}\sqrt8=0.477$ and $\log_{10}|\idq\cdot\idx|=0.159$. One
+reduction at every integer weight $2\le w<1.6D$ returns the form exactly for $w\in[3,244]$.
+\Cref{eq:id-window} predicts $1.9\lesssim w\lesssim\tfrac43(183.70-0.16)=244.7$. The measured end ratio $244/D=1.328$
+matches $n/(n-1)=1.333$.
+\end{example}
+
+The model was measured on the 114 multi-level forms of the CMF test sets (2026-12):
+\begin{itemize}
+  \item Window end divided by $D$: 1.09--1.20 for 3F2 ($n=6$, model 1.20) and 1.06--1.16 for 4F3 ($n=8$, model 1.14).
+  \item Window start: median 1.05--1.06 times the slower level, about the coefficient size plus 5 digits above it.
+  \item Five of the 114 forms are never returned by a single reduction. The family lattice and level combinations
+        of \cref{sec:id-choice} find them.
+\end{itemize}
+The model is a \emph{heuristic}: it rests on the Gaussian heuristic and on LLL's approximation factor
+\cite{c05:nguyen-stehle2006}. Its uses below are verified on the test sets, not proved.
+
+%=====================================================================================================================
+\section{Column dependences}\label{sec:id-deps}
+
+\begin{definition}
+A \emph{dependence} of the column is an integer vector $\mathbf d\in\Z^k$ with $\mathbf d\cdot\idv_N\to0$ relative to
+$\lVert\idv_N\rVert$, as a property of the walk rather than of one depth. It \emph{holds}
+$D(\mathbf d)=\log_{10}\idamax-\log_{10}|\mathbf d\cdot\ida|$ digits, and it is \emph{exact} when
+$\mathbf d\cdot\ida=0$.
+\end{definition}
+In the Poincaré--Perron picture (\cref{ch:delta}) the column is $\sum_jc_j\lambda_j^N\mathbf u_j(1+o(1))$. A vector
+$\mathbf d\perp\mathbf u_1,\dots,\mathbf u_{i}$ gives
+$\mathbf d\cdot\idv_N/\lVert\idv_N\rVert\approx\sum_{j>i}c'_j(\lambda_j/\lambda_1)^N$, so it holds the $i$-th digit
+level. A vanishing column entry is the dependence $\mathbf d=e_i$. Dependences matter for three reasons:
+\begin{enumerate}
+  \item Up to $\max_{\mathbf d}D(\mathbf d)$ digits the column lies on a rational subspace and carries no information
+        about $L$. A lattice below that weight sees only the dependences (3F2(½) shard 27: 1282 digits at depth 2000).
+        The schedule therefore puts weights above every dependence level.
+  \item If $(\idp,\idq)$ is a form and $\mathbf d$ a dependence, then $(\idp+\mathbf d,\idq)$ approximates almost as
+        well. Forms come in classes, and the member that is reported must be fixed (\cref{sec:id-choice}).
+  \item The rank safeguard uses them (below).
+\end{enumerate}
+
+\paragraph{Finder (R43, R44).}
+Dependences come from LLL on the column alone: rows $e_i\,|\,\lfloor10^wx_i\rceil$, a $k\times(k+1)$ lattice. The
+weights form a geometric ladder:
+\[
+  w_i = m\Bigl(\frac{k}{k-1}\Bigr)^i,\qquad i=0,1,\dots\ \text{until the first }w_i>T,\qquad
+  T=\min\bigl(\log_{10}\idamax,\;\ell_{\mathrm{top}}+m\bigr).
+\]
+Here $m=$ \code{DIGIT_MARGIN}, and $\ell_{\mathrm{top}}$ is the top exact eigen level at $N$ when it is known. The
+ladder rests on two arguments:
+\begin{itemize}
+  \item \emph{Covering argument.} By the window model with $n=k$, a dependence is visible on
+        $(D_{\mathrm{slow}}+h,\;\tfrac{k}{k-1}(D+h))$, an interval of ratio at least $k/(k-1)$. So one weight of the
+        ladder lies in it, whatever was found before.
+  \item \emph{The top.} Every inexact integer relation has $|\mathbf d\cdot\ida|\ge1$, so
+        $D(\mathbf d)\le\log_{10}\idamax$ (proved), and no window starts above the last weight. With eigen data, no
+        dependence of the walk holds more than the top level. That caps the ladder: the column of z5-brown-zudilin has
+        80\,000 digits, its top level about 50\,700.
+\end{itemize}
+Each reduction is warm-started from the previous unimodular transform. On the largest columns this is 2.3--2.5
+times faster, with the same accepted relations.
+\impl{dreamer/utils/identification/pipeline.py::dependence_weights}
+\impl{dreamer/utils/identification/lattice.py::column_relations_ladder}
+
+\paragraph{Which relations are dependences.}
+A relation of one depth's integers is not a dependence. Every integer column has exact relations of height about
+$\idamax^{1/(k-1)}$. In 4F3(½) shard 690 at depth 1000 they had coefficients $10^{1227}$. With $k-1$ of them accepted,
+the rank safeguard rejected every form. So a candidate $\mathbf d$ from weight $w$ is kept only if one of the
+following holds, with $f=\min$ \code{convergence_fractions} $=0.9$:
+\begin{enumerate}
+  \item it is exact at both $N$ and $fN$. Such a relation is structural, e.g.\ $e_i$ for a zero entry. A relation
+        exact at only one depth is rejected;
+  \item it is inexact at both depths, significant at both by the chance count of \cref{sec:id-signif} (with $n=k$ and
+        the look-elsewhere cap at $H_{\mathrm{cap}}=10^{w+1}$), and its excess at $N$ exceeds its excess at $fN$.
+\end{enumerate}
+An exact relation enters the significance count with $\log_{10}\idamax$ digits, the most an inexact relation can
+hold. It never counts as infinitely significant.
+
+The rule deliberately does not use a ``line through the origin'' at $fN$. Digits that grow faster than linearly
+lie below such a line. A Gompertz $G^{0,2}_{2,1}(1)$ ray held 2562 digits at $N$ and 2264 at $0.9N$, against 2305 on
+the line. Limitation: a genuine dependence that is barely significant at $N$ may fail at $fN$ and be dropped.
+\impl{dreamer/utils/identification/pipeline.py::is_column_dependence}
+
+\paragraph{Rank safeguard.}
+Let $D$ be the matrix whose rows are the dependences. A form is \emph{rational-limit} when
+$\rank[\idp;\idq;D]=\rank D+1$. Then $\idp=\alpha\mathbf u+(D\text{-part})$ and $\idq=\beta\mathbf u+(D\text{-part})$ for
+one $\mathbf u$, so $r_N\to\alpha/\beta\in\Q$. Such forms are rejected. Forms with $\idp,\idq\in\operatorname{span}D$
+(``0/0'') are kept, because they can carry $L$ at the next order.
+
+The safeguard is needed for rational targets, which are now refused before any LLL. For irrational $L$ it is
+redundant whenever $2k>\mu+1$: a rational-limit form holds $\lesssim\mu h$ digits, and significance demands
+$\gtrsim(2k-1)h$. Measured: it never decided an outcome on 275 trajectories. The project kept it on 2026-12-03 as a
+cheap guard (exact FLINT ranks).
+\impl{dreamer/utils/identification/pipeline.py::is_rational_limit_form}
+
+%=====================================================================================================================
+\section{The weight schedule and the window search}\label{sec:id-schedule}
+
+The form search runs LLL at a short list of weights derived from the window model. This is R43; it replaced the
+fixed ladder $30,100,300,1000$ and the window margin 30. The schedule uses three quantities:
+\begin{itemize}
+  \item $s$, the walk's own correct digits. It is computed as
+        $s=\lfloor-\log_{10}\max_i|\Delta(a_i/a_{\mathrm{ref}})|/|a_i/a_{\mathrm{ref}}|\rfloor$, the worst relative change
+        of the column ratios between $0.9N$ and $N$.
+  \item $\ell_1<\dots<\ell_K$, the exact eigen levels at $N$, if known.
+  \item $\lambda_1<\lambda_2<\dots$, the dependence levels $D(\mathbf d)$, merged when closer than $m$.
+\end{itemize}
+Then
+\begin{equation}\label{eq:id-schedule}
+  \mathcal W=\bigl\{\max(s,1),\;R\bigr\}\;\cup\;\{\lfloor\ell_k\rfloor\}_k\;\cup\;\{\lfloor\lambda_i+m\rfloor\}_i ,
+  \qquad R=\text{\code{REQUIRED_DIGITS}}
+\end{equation}
+($m$ replaces $s$ when $s$ is undefined). The window search takes at most $(K\text{ or }k)+\#\{\lambda_i\}+1$ steps.
+Each weight has a role:
+\begin{itemize}
+  \item $s$: the column's direction converges at the slowest level $\ell_1$, which lies inside the slowest form's
+        window.
+  \item $R$: every acceptable form holds $D\ge R$, so $R<\tfrac{n}{n-1}D$ lies in its window unless a slower form
+        also holds $R$ digits. This weight is needed when the column's direction converges only polynomially, or
+        rotates, while a form converges. Then $s$ says nothing about the forms.
+  \item $\ell_k$: one weight inside each level's window (the ``eigen rungs''). With the level ranking they always
+        run, even below a cached form's digits. A weight between two levels is the only one that shows the faster
+        level's form.
+  \item $\lambda_i+m$: one weight above every dependence level, not only the highest. A form between two levels is
+        visible only just above the lower one. In 4F3(½) shard 3450 at depth 5493, the dependences held 1162 and 6032
+        digits and the form held 2986.
+\end{itemize}
+The ladder has no early stop. A weaker form can win the low weights while the strong form appears only higher: in
+4F3(½) shard 2070 a 389-digit form won at weight 300, while the 4527-digit form appeared at 1000.
+\impl{dreamer/utils/identification/pipeline.py::schedule}
+
+\paragraph{Window steps.}
+Let the best-ranked accepted form have $D$ digits and Euclidean coefficient norm $10^h$, and let
+$h_r=h-\log_{10}|\idq\cdot\idx|$. A window step runs LLL at
+\[
+  w = \lfloor D\rfloor+\bigl\lceil h+\max(h_r,0)+m\bigr\rceil .
+\]
+If a better-ranked form appears, the search steps again from it; otherwise it stops. By the window model, a faster
+form with coefficients $10^{h_f}$ becomes shorter than the found one at $w>D+h_f-\log_{10}|\idq\cdot\idx|$. For
+$h_r\ge0$ the step equals $2h-\log_{10}|\idq\cdot\idx|+m$. It therefore covers faster forms with $h_f\le2h$, with $m$
+digits of noise to spare; the measured median start was the coefficient size plus 5 digits.
+
+The steps start from the best-ranked form, not from the form with the \emph{most} digits. The latter can be a form
+tuned along a dependence, which starts the search above the genuine form (4F3(½) shard 7590). With exact eigen data
+the search stops once a form holds the top level. By Poincaré--Perron no form converges faster.
+\impl{dreamer/utils/identification/pipeline.py::step_margin}
+\impl{dreamer/utils/identification/pipeline.py::_Search.window}
+
+\paragraph{Shard cache (P4) and the certified top level.}
+The forms already found in the shard are offered first. They pass the same checks and are never a shortcut: window
+steps always follow. The ladder and the rungs are skipped only if the best cached form is \emph{certified at the top
+eigen level}. Certification needs three conditions:
+\begin{itemize}
+  \item exact eigen data without a top tie;
+  \item a resolved top level, $(u_K-u_{K-1})N\ge m$ with $u_k=\ell_k/N$;
+  \item the form's digits per step at $1.25N$ are nearest to $u_K$.
+\end{itemize}
+By Poincaré--Perron with distinct root moduli, no form's digits grow faster than $u_K$ per step. So the skipped
+weights cannot return a faster form (proved). The level assignment at finite depth is measured: the same results
+and forms per shard on 1373 trajectories. The cache saves 6.5\,\% of identification time and 18\,\% of LLL calls.
+\impl{dreamer/utils/identification/pipeline.py::_certified_top_level}
+
+\paragraph{Running example.}
+For the $\log2$ column at $N=600$: $s=165$; $R=100$; and one level, $\ell_1=180.6$. That level is $\log_{10}2$ digits
+per step, from the Poincaré polynomial $\tfrac12x^2-\tfrac32x+1$ with roots $1$ and $2$. So $\mathcal W=\{100,165,180\}$
+and the step bound is 2; the pipeline used 3 LLL calls. The dependence ladder was $10,20,40,80,160,320$ ($k=2$,
+ratio 2), and no dependence was found.
+
+%=====================================================================================================================
+\section{Significance}\label{sec:id-signif}
+
+A candidate must hold more digits than a chance relation of the same size. This section summarises a longer
+note in the folder \code{context/investigations/identify_lll/}. The derivation is the file
+\code{significance/derivation.tex}. The calibration is in \code{significance_assumptions/}.
+
+\paragraph{The chance count.}
+Let $\idc=(\idp,\idq)\in\Z^n$, $n=2k$, have height $H=\max|c_i|$. It acts on $\idx=(\hat\idv,-L\hat\idv)$ with
+$\hat\idv=\idv/\max|v_i|$, and holds $D=-\log_{10}|\idc\cdot\idx|$ digits. The null hypothesis is that $\idx$
+satisfies no relation, and that the values $\idc\cdot\idx$ spread like those of random coefficient vectors. Two
+counts follow:
+\begin{itemize}
+  \item there are $\approx(2H+1)^n/(2\zeta(n))$ primitive vectors up to sign;
+  \item $\idc\cdot\idx$ has variance $\lVert\idx\rVert_2^2\,H(H+1)/3$, so by the central limit theorem its density at 0
+        is $1/(\sqrt{2\pi H(H+1)/3}\,\lVert\idx\rVert_2)$.
+\end{itemize}
+The expected number of chance relations holding at least $D$ digits is then $10^{-E}$, with the \emph{excess}
+\begin{equation}\label{eq:id-excess}
+  E \;=\; D-n\log_{10}(2H+1)+\log_{10}\Bigl(\zeta(n)\sqrt{2\pi H(H+1)/3}\;\lVert\idx\rVert_2\Bigr)\;\approx\;D-(n-1)\log_{10}H.
+\end{equation}
+Dirichlet's principle and Minkowski's linear-forms theorem guarantee chance relations with $E\approx0$. By the
+Khintchine--Groshev theorem, generic $\idx$ do not do much better \cite{c05:cassels1957,c05:schmidt1980}.
+
+Verified by brute force: over all primitive $\idc\in[-12,12]^4$ up to sign and 400 random $\idx$, the observed
+number with $D\ge4.5$ was $0.360$ per $\idx$, and \cref{eq:id-excess} predicts $0.359$.
+
+\paragraph{Evidence.}
+The lattice measures $D=-\log_{10}|\idc\cdot\idx|$, while the approximant holds $D_r=D+\log_{10}(|\idq\cdot\idx|)$. A
+0/0 form can make $|\idc\cdot\idx|$ tiny while $r_N$ approximates nothing. So $\min(D,D_r)$ is what enters
+\cref{eq:id-excess}.
+\impl{dreamer/utils/identification/significance.py::excess_from_score}
+
+\paragraph{Look-elsewhere and the acceptance rule.}
+The height is chosen after looking. Summing over the shells $\max|c_i|=h$, $h\le H$, bounds the expected number of
+chance relations with excess $\ge e$ by $K(H)\,10^{-e}$, with
+\[
+  K(H)=n\bigl(\psi(H+\tfrac32)-\psi(\tfrac32)\bigr)\approx n\ln(2H).
+\]
+One lattice is also searched at several weights. In simulations $K(H)$ alone undercounted by 1.9--3.0 times at 40
+weights. A log-scale union over heights restores the bound through the cap factor
+$\mathrm{cap}=1+\ln\bigl(K(H_{\mathrm{cap}})/K(1)\bigr)$, with $H_{\mathrm{cap}}=10^{P}$ and $P=D+100$ for forms. It costs
+at most about one digit. Let $M$ be a fixed bound on the lattices of a run and $\alpha$ the accepted probability of
+one false identification per run. A candidate is accepted iff
+\begin{equation}\label{eq:id-accept}
+  K(H)\cdot\mathrm{cap}\cdot M\cdot10^{-E}<\alpha
+  \iff E>E^*=\log_{10}\frac{K(H)\,\mathrm{cap}\,M}{\alpha}\approx16\text{--}18 .
+\end{equation}
+The defaults are $\alpha=10^{-6}$ (\code{ALPHA}) and $M=10^8$ (\code{MAX_LATTICES}: about $10^7$ trajectories times at
+most 10 lattices). $K$ is computed at a fixed 30 digits, whatever mpmath's global precision; LIReC can leave that at
+thousands of digits (R39). For the $\log2$ form: $H=2$, $K=4.27$, $\mathrm{cap}=7.89$, $E^*=15.53$ and $E=181.4$.
+\impl{dreamer/utils/identification/significance.py::required_excess}
+
+\paragraph{What the bar means in digits.}
+\Cref{tab:id-dmin} lists the digits a form needs to be significant. It is computed from the code with
+$\lVert\idx\rVert_2=1$ and $H_{\mathrm{cap}}=10^{1100}$. The genuine forms seen so far have coefficients of at most
+$10^{13}$. At $R=1000$ it is therefore the precision requirement, not significance, that binds for them.
+Significance decides against large tuned forms and at shallow depths.
+\begin{table}[ht]\centering
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{5}{c}{$D_{\min}$ at height $H$} & $H$ where a chance\\\cmidrule(lr){2-6}
+$n$ & $10$ & $10^{3}$ & $10^{6}$ & $10^{10}$ & $10^{15}$ & relation holds 1000 digits\\\midrule
+4 (2-entry column) & 20 & 26 & 36 & 48 & 63 & $10^{333}$\\
+6 (3F2) & 23 & 33 & 49 & 69 & 94 & $10^{200}$\\
+8 (4F3) & 26 & 40 & 61 & 89 & 125 & $10^{143}$\\
+16 (8F7) & 37 & 67 & 112 & 172 & 247 & $10^{67}$\\\bottomrule
+\end{tabular}
+\caption{Digits needed to pass \cref{eq:id-accept} ($M=10^8$, $\alpha=10^{-6}$);
+\code{math_checks/05_identification/dmin_table.py}.}\label{tab:id-dmin}
+\end{table}
+
+\paragraph{Joint targets (rule S).}
+Each member's pair $(\idp_j,\idq)$ must pass \cref{eq:id-accept} on its own, with $M$ counting (trajectory, member)
+pairs. The alternative was one count for the whole joint vector. As a test it sums the excesses, so in every
+partial-null simulation a genuine member carried a chance one. Under rule S, 0 of 50\,000 null lattices were
+accepted.
+
+\paragraph{Calibration and limits.}
+On random null columns, with the cap factor, the false rate per lattice was 0.07--0.6 times nominal. No value of $M$
+in $1$--$10^9$ changes an identification at depth 1000. Significance is \emph{not sufficient} on real columns:
+dependences, 0/0 forms, vanishing entries and exact relations of finite columns all exceed the bar. So it is applied
+together with the structural checks, the rank safeguard and the held-out check. With all of them in place, no wrong
+target was accepted at any bar $\ge6$.
+
+%=====================================================================================================================
+\section{Convergence, precision and the depth ladder}\label{sec:id-conv}
+
+\paragraph{Frozen walks.}
+Two integer columns have the same direction iff $a_ib_j=a_jb_i$ for all $i$ and one fixed $j$. A column with the same
+direction at $0.9N$, $0.95N$, $N-1$ and $N$ approaches nothing. An example is a pFq start that keeps a parameter on a
+non-positive integer. Such a walk is stopped before any LLL; the test is exact.
+\impl{dreamer/utils/identification/pipeline.py::_frozen}
+
+\paragraph{Convergence of the form.}
+RD's convergence rule is applied to each candidate's \emph{ratio} $r_d$ at $d\in\{0.9N,0.95N,N-1,N\}$, not to the
+column. Consecutive values must differ by less than $b=$ \code{search.LIMIT_DIFF_ERROR_BOUND} ($10^{-10}$), and they
+must not all be equal. The test is exact: $|n_1d_2-n_2d_1|\,b_q<b_p\,|d_1d_2|$ for $b=b_p/b_q$.
+
+The ratio is tested rather than the column for a reason. A column's direction can converge only polynomially, or
+rotate, while the form's ratio converges; 12 stored trajectories with good forms had been rejected by a column check.
+Having $N-1$ next to $N$ catches an exact period of any length (proved: consecutive depths differ in parity). The
+bound never binds on accepted candidates in practice: the smallest agreement measured was 43.5 digits.
+\impl{dreamer/utils/identification/pipeline.py::form_converges}
+
+\paragraph{Required digits and the depth ladder.}
+A form and its $\delta$ are stored only from an approximation that holds $R=$ \code{REQUIRED_DIGITS} ($1000$) digits at
+the fit depth (project decision, 2026-11-20). If no candidate holds $R$, the walk goes on to the next rung of
+\code{DEPTH_LADDER}. It continues from the stored product without re-walking, seeded with the strongest form.
+
+First, though, the pipeline checks whether $R$ is reachable. Digits grow at most linearly in depth: each step
+multiplies the error by a bounded factor, and sub-exponential convergence is slower. So
+\[
+  D(N)+\max\Bigl(0,\frac{D(N)-D(0.9N)}{0.1N}\Bigr)\bigl(N_{\max}-N\bigr)
+\]
+is an upper estimate at the deepest rung $N_{\max}$. If even that is below $R$, the result is \textsc{low precision}.
+This skips the deeper walks of slow (Gompertz-class) trajectories, which hold about 54 digits at depth 1000. A
+trajectory with no candidate at all stops at once, because deeper walks never rescued such trajectories.
+\impl{dreamer/utils/identification/pipeline.py::_can_reach}
+
+\paragraph{The walk's correct digits.}
+The $s$ of \cref{eq:id-schedule} is the walk's own accuracy,
+\[
+  s=\Bigl\lfloor-\log_{10}\max_{i}\Bigl|\frac{b_i/b_{\mathrm{ref}}-a_i/a_{\mathrm{ref}}}{a_i/a_{\mathrm{ref}}}\Bigr|\Bigr\rfloor,
+\]
+where $\mathbf b$ is the column at the shallow depth and $\mathrm{ref}$ its first non-zero entry. The shallower column is the less accurate one, so $s$ bounds the error at $N$ from
+above.
+\impl{dreamer/utils/identification/pipeline.py::walk_correct_digits}
+
+%=====================================================================================================================
+\section{The held-out check and the line rule}\label{sec:id-heldout}
+
+A form found by LLL at depth $N$ is fitted to the integers of that depth. A \emph{tuned} form is a genuine form plus a
+large multiple of a dependence. At $N$ it can hold more digits than the genuine form without being a form of the
+trajectory. The held-out depth $N_\delta=\lceil1.25N\rfloor$ (\code{DELTA_DEPTH_FACTOR}) gives a column the form was not
+fitted to, and nothing is searched there. Each candidate must pass three tests at $N_\delta$:
+\begin{enumerate}
+  \item \emph{gain}: $D(N_\delta)>D(N)$;
+  \item \emph{significance for one fixed vector}: $E(N_\delta)>\log_{10}(Mm/\alpha)$, with no $K$ and no cap, because
+        nothing is searched;
+  \item \emph{the line rule}: the \emph{line deficit}
+        \[
+          \beta=\tfrac{N_\delta}{N}\,D(N)-D(N_\delta)
+        \]
+        must satisfy $\beta\le\tau(H)=\text{\code{LINE_MARGIN}}+(\tfrac{N_\delta}{N}-1)\log_{10}H$. By default
+        $\tau=10+0.25\log_{10}H$.
+\end{enumerate}
+
+\paragraph{Why a line through the origin.}
+A genuine form's digits grow like $D(d)=u\,d+b$. The slope $u$ is its eigen level per step, and $b$ is a constant
+offset (the prefactor). Its deficit is therefore $(N_\delta/N-1)\,b=0.25\,b$, a few digits. A form tuned to $N$ falls
+back at $N_\delta$ to the digits of the genuine form it was tuned from, so it misses its tuning.
+
+The rule is one-sided. Faster-than-linear growth gives a negative deficit and passes; 1F1 forms pass by hundreds of
+digits. The tolerance grows with $\log_{10}H$ because a genuine form's offset $b$ grows with its coefficient size. A
+6F5(1) $\zeta(5)$ form with $H=10^{65.5}$ has deficit 13--15 at $N=500$--$2000$, and it is the same form at every
+depth.
+
+\paragraph{Measured separation.}
+In the line-rule study (\code{identify_lll/line_rule/}), genuine forms missed at most 3.8
+digits and tuned forms at least 24, a gap of about 17 digits. Two tuned examples:
+\begin{itemize}
+  \item 4F3(½) shard 7590: $H\approx10^{11}$, deficit $\approx31$ against a tolerance of 13;
+  \item 3F2(½) shard 13: $H=10^{471}$, deficit 350 against a tolerance of 128.
+\end{itemize}
+
+\paragraph{History.}
+The user chose the line from $N$ to $1.25N$ on 2026-11-25/26 (``the line should be from N to 1.25N''). A coefficient
+stability check (the same form at $N$, $2N$ and $4N$) was rejected for production as too expensive. It is used only
+as a validation experiment. The rule was first planned as report-only (2026-11-26) and made mandatory on 2026-11-28:
+with it off, 3F2(½) shard 13 chose a form with coefficients $10^{471}$ tuned to $N$. The term $0.25\log_{10}H$ was
+added on 2026-11-28. \code{LINE_MARGIN = None} reports the deficit without rejecting.
+
+Limitation: growth like $\sqrt d$ would show a deficit of about $0.14\,D(N)$ and be rejected. No such form has been
+seen.
+\impl{dreamer/utils/identification/pipeline.py::line_tolerance}
+\impl{dreamer/utils/identification/pipeline.py::_held_scores}
+
+For the $\log2$ form, $\beta=1.25\cdot183.699-228.950=0.674$ against $\tau=10.08$.
+
+%=====================================================================================================================
+\section{The choice: one form per trajectory}\label{sec:id-choice}
+
+Usually several candidates pass. They are forms of different convergence levels, or members of one level that
+differ by dependences or by other forms of that level. The default ranking \code{"level"} chooses a form that should
+depend only on the trajectory's recurrence. In the user's words (2026-11-26): ``only the linear recurrence the
+trajectory produces describes the approximation and not the current depth''. Throughout, $m=$ \code{DIGIT_MARGIN}.
+
+\begin{algorithm}[ht]
+\caption{\textsc{LevelChoice} (scalar target)}\label{alg:id-level}
+\begin{algorithmic}[1]
+\State \textbf{held-out-guided weights:} for each candidate whose deficit exceeds its tolerance, LLL at
+       $\lfloor D(N_\delta)/1.25-m\rfloor$, the digits at $N$ of the genuine form it was tuned from (3 largest)
+\State \textbf{family lattice:} LLL-reduce the rows $(\idp,\idq)$ of all candidates together with $(\mathbf d,0)$ and
+       $(0,\mathbf d)$ for $\mathbf d\in\idDep$; offer each reduced row (or its negative) to the checks
+\State \textbf{top level:} pool $\gets$ candidates passing the held-out check, the line rule and convergence; keep the top level
+\State \quad (with eigen data: nearest unit level to $D(N_\delta)/N_\delta$; else gain $D(N_\delta)-D(N)$ within $m$ of the largest)
+\State LLL once at the level's smallest digits $-m$; offer all $\{-1,0,1\}$-combinations of the level's reduced basis ($\le4$ vectors)
+\State \textbf{reduced denominator, then size:} if $\log_{10}Q(N_\delta)$ spreads by $>m$ in the level, keep those within $m$ of the smallest; then smallest $H$, then lexicographic
+\State \textbf{representative:} move $\idp$, $\idq$ to nearby points of the lattice of the dependences holding $\ge D-m$ digits; among those passing within $m$ digits, the same denominator rule, then smallest Euclidean norm
+\State \textbf{canonical member} modulo the exact dependences (below)
+\end{algorithmic}
+\end{algorithm}
+\impl{dreamer/utils/identification/pipeline.py::_choose_by_level}
+
+\paragraph{Why each step.}
+\begin{itemize}
+  \item \emph{Level first.} A faster level gives the best $\delta$ asymptotically. The level is measured over the span
+        $N\to N_\delta$, never extrapolated. At depth 8000, two forms of one level extrapolated to 7975.5 and 7967.8
+        digits but agreed within 2 digits over the span. Exact eigen levels separate close levels at every depth: in
+        4F3(½) shard 4140 the levels are 3.0363 and 3.0622 digits per step, only 8 digits apart over the span at
+        $N=1000$. The earlier default, ranking by excess, chose the slower form at shallow depths (4F3(½) shard 4830).
+  \item \emph{Denominator.} Within one level the smallest reduced denominator gives the best $\delta$. User decision,
+        2026-11-25: ``pick one with better delta at 1.25N''.
+  \item \emph{Family lattice and combinations.} LLL returns a basis of a level, not necessarily the member with the
+        smallest coefficients. In 4F3(½) shard 4830 one level had three forms ($10^{7.49}$, $10^{7.6}$, $10^{7.71}$),
+        and the smallest was missing at some depths.
+  \item \emph{Representative} (R6, R44(d)). Forms that differ by a dependence agree in digits up to that dependence's
+        accuracy. The choice among them must not depend on the depth, the candidate pool or the margin. In 4F3(1)
+        shard 1838 four trajectories had four equivalent $(\idp,\idq)$; they now report one form.
+\end{itemize}
+
+\paragraph{Canonical member (exact; R44(d)).}
+Let $\Lambda_0$ be the integer span of the dependences that are exact on every column used. Forms in one coset of
+$\Lambda_0$ have the same ratio at every depth, hence the same digits, reduced denominator and $\delta$. For $\idp$
+and $\idq$ separately, the chosen form is replaced by the coset member of smallest Euclidean norm. Ties go to the
+lexicographically smallest vector.
+
+The member is found by exact enumeration around an LLL-reduced basis of $\Lambda_0$. Babai's rounding
+\cite{c05:babai1986} gives an upper bound, and fplll's enumeration \cite{c05:fincke-pohst1985} lists every point within
+it. The result is normalised (primitive, sign) and the step is repeated until stable. It is a function of the coset
+alone. Verified on 30 random cosets in $\Z^4$ against brute force, and against a different representative of each
+coset as input.
+\impl{dreamer/utils/identification/pipeline.py::canonical_mod}
+
+\paragraph{Unresolved faster level.}
+The next faster exact level may lie within $m$ digits of the chosen form's level at $N$, i.e.\
+$(u_{k+1}-u_k)N<m$. No weight then separates the two levels. The result is stored with a note (lower assurance) and
+the walk does not go deeper; the user chose this on 2026-11-26 to avoid deep walks in production.
+
+\paragraph{Path-independent stored numbers.}
+The digits move by about $10^{-12}$ with the scoring precision. So the stored digits, deficit, excess and $\delta$ are
+rescored at $P=2(\lfloor D/100\rfloor\cdot100+100)+100$, a precision set by the form alone. A sequential and a
+concurrent search then store identical rows, unless $D$ lies within that noise of a multiple of 100.
+\impl{dreamer/utils/identification/pipeline.py::reported_score}
+
+\paragraph{Other rankings.}
+\code{RANKING} can also be \code{"excess"}, \code{"digits"}, \code{"held_out_digits"} or \code{"delta"}. These rankings
+order the candidates on the fit column (or by held-out digits or $\delta$), check the required digits, and run the
+held-out check in rank order. Joint targets always take this path, with \code{"excess"}.
+
+\paragraph{Congruence-constrained LLL (off).}
+With \code{MODULAR_LCM_FACTORS} $=(k_1,\dots)$, the choice adds one LLL call per $k_i$ with
+$\idp\cdot\ida\equiv\idq\cdot\ida\equiv0\pmod{\mathrm{lcm}(1,\dots,k_iN)}$. This finds same-level forms whose $P_N$,
+$Q_N$ share that factor; in 4F3(½) shard 4140, $\delta$ went from $-0.07$ to $+0.15$. It is off by default: it is a
+heuristic tested on two shards, and the common-factor structure is open research (R37, \cref{ch:delta}).
+\impl{dreamer/utils/identification/lattice.py::relations_modular}
+
+%=====================================================================================================================
+\section{Precision and the constant cache}\label{sec:id-precision}
+
+The lattice at weight $w$ needs $L$ to $w+1$ digits. A score needs $P$ above the form's accuracy, reached by doubling
+from a hint (\cref{sec:id-problem}). Each worker keeps \emph{one} binary value per constant, at the largest
+precision asked for so far plus 10 guard digits:
+\begin{itemize}
+  \item for a lower $P$ it derives $\operatorname{round}(L\,10^P)$ by one multiplication and a shift;
+  \item for a higher $P$ it re-evaluates once, at $\max(P,1.5P_{\max})$, so slowly rising precisions do not
+        re-evaluate every time.
+\end{itemize}
+The reason is measured. Holding $L$ costs about 0.42 bytes per digit (26\,KB at 60\,000 digits). Re-evaluating costs
+up to 0.17\,s for ordinary constants, and seconds to minutes, and gigabytes, for polygamma or Hurwitz forms
+(\cref{ch:constants}). An evaluation that grows the process by more than 100\,MB is logged, so the run can switch to
+a series form of the constant. This follows the user's memory goal (2026-11-20): $\le100$\,MB is acceptable, 1\,GB per
+process is not.
+\impl{dreamer/utils/identification/constants.py::ConstantCache}
+
+%=====================================================================================================================
+\section{Engines and extension points}\label{sec:id-engines}
+
+\paragraph{LIReC engine (R42).}
+With \code{ENGINE = "lirec"} and a scalar target, candidates come from LIReC's \code{identify}
+\cite{c05:ramanujan-machine2021,c05:lirec}. RD passes the constant and the column ratios $v_i/v_{\mathrm{ref}}$ as
+pre-built \code{PreciseConstant}s (R40), and parses each linear-fractional answer back into $(\idp,\idq)$. LIReC's
+PSLQ tolerance is $2^{-\tau\cdot\mathrm{prec}}$, with $\tau=$ \code{PRECISION_RATIO}. A call at $w$ digits therefore
+reports only relations holding at least $\tau w$ digits.
+
+The engine follows main's call pattern:
+\begin{itemize}
+  \item one call at $R$ digits;
+  \item if that finds nothing, one retry at $f s$ digits, where $f=$ \code{LIREC_RETRY_FRACTION}; only for walks
+        with $s_0\le s<R$, where $s_0=$ \code{LIREC_RETRY_MIN_DIGITS};
+  \item a deeper rung only when the top eigen level is below $\tau R$.
+\end{itemize}
+The choice is made on the fit column, with $\delta$ at $N$ and no held-out walk (user decision, 2026-12-01). The walk,
+the frozen check, the dependences, significance, convergence and the required digits are the same as in the LLL flow.
+mpmath's precision is restored after LIReC, which leaks it (R39). Measured: on the paper benchmark the engine
+identified 52 trajectories, all with LLL's form. On the multi-level test it identified 64, against LLL's 114.
+\impl{dreamer/utils/identification/pipeline.py::_identify_lirec}
+\impl{dreamer/utils/identification/lirec.py::relations}
+
+\paragraph{New CMF kinds (R38).}
+The pipeline never sees the CMF. It needs a \emph{column source}, which maps depths to exact rational columns (or
+reports failure). Optionally it takes \code{EigenInfo}: the exact top-tie flag and the unit digit levels
+$\log_{10}|\lambda_1/\lambda_k|$. Any ramanujantools CMF works through \code{trajectory_matrix}.
+
+Without eigen data the generic path runs. It has no exact tie test, no eigen rungs, no early stop at the top level
+and no certified cache skip, and it compares levels by measured gains. Exact eigen data exists for pFq and Meijer-G
+(\code{EIGEN = "auto"}). \code{"force"} runs the generic Newton-polygon path for any rational step matrix up to
+dimension 6 (\cref{ch:delta}). To add a kind, return the exact characteristic polynomial of its limit in the handler's
+\code{_eigen_info}.
+
+\paragraph{A new candidate generator.}
+Implement \code{_Search._generate(weight)} to return integer forms $(\idq,(\idp_1,\dots))$, and add the engine's name
+to the check in \code{identify}. Every candidate then passes the same checks and the same choice.
+\impl{dreamer/utils/identification/pipeline.py::_Search}
+
+%=====================================================================================================================
+\section{Shard consolidation}\label{sec:id-consolidation}
+
+The shard cache shows a trajectory only the forms found before it. With parallel workers the result would therefore
+depend on the order of identification. To remove that dependence, a consolidation pass runs after a shard's search.
+It offers every identified row the shard's other forms, using the row's stored integer columns, settings, eigen
+levels and dependences. A form enters only if it passes, on that row's own columns, every check an LLL candidate
+passes:
+\begin{itemize}
+  \item the structural checks, the rank safeguard, and significance at $N$. Significance charges for coefficient
+        size, so a form with hundreds of digits in its coefficients cannot pass on a short column;
+  \item at least $R$ digits at $N$;
+  \item the held-out gain, significance and line rule at $N_\delta$;
+  \item convergence.
+\end{itemize}
+The passing form with the highest $\delta$ at $N_\delta$ wins. Ties go to the smallest height, and the winner is
+replaced by its canonical member. The row changes only if this beats its own $\delta$ by more than $10^{-9}$ (float
+rounding), so a row's $\delta$ never drops. That is the user's rule of 2026-12-05 (``choice A'').
+
+The pass needs no walk, and no LLL call when the dependences were stored. It is on by default
+(\code{search.CONSOLIDATE_SHARD_FORMS}), and \code{search.CONSOLIDATION_MAX_FORMS} $=0$ offers all forms. In 4F3(½)
+shard 4140 a sibling's form raised $\delta$ from $-0.070$ to $+0.152$; that form's $P,Q$ share a factor $10^{877}$.
+Over 638\,140 record-search rows, the earlier version of the pass changed 367 rows and no shard's best $\delta$ (R50).
+The pass itself is \code{consolidate_shard}; the per-row choice is \code{choose_best_delta}.
+\impl{dreamer/utils/identification/pipeline.py::choose_best_delta}
+\impl{dreamer/search/searchers/shard_consolidation.py}
+
+%=====================================================================================================================
+\section{Parameters, cost and what each rule rests on}\label{sec:id-basis}
+
+\begin{table}[ht]\centering\small
+\begin{tabular}{p{5.7cm}p{2.1cm}p{6.8cm}}
+\toprule
+Knob & Default & Effect\\\midrule
+\code{ENGINE} & \code{"lll"} & candidate generator (\code{"lirec"}: \cref{sec:id-engines})\\
+\code{REQUIRED_DIGITS} & 1000 & $R$: digits at $N$ before a form and $\delta$ are stored\\
+\code{DEPTH_LADDER} & (1000, 2000, 4000) & fit depths, walked only as deep as needed\\
+\code{DELTA_DEPTH_FACTOR} & 1.25 & held-out depth $N_\delta/N$; $\delta$ is read there\\
+\code{ALPHA}, \code{MAX_LATTICES} & $10^{-6}$, $10^8$ & significance, \cref{eq:id-accept}\\
+\code{RANKING} & \code{"level"} & choice rule (\cref{sec:id-choice})\\
+\code{LINE_MARGIN} & 10 & line rule constant; \code{None} = report only\\
+\code{DIGIT_MARGIN} & 10 & digit noise margin $m$ (levels, denominators, weights)\\
+\code{MODULAR_LCM_FACTORS} & () & congruence-constrained calls (off)\\
+\code{EIGEN} & \code{"auto"} & exact eigen data: pFq/Meijer-G; \code{"off"}; \code{"force"}\\
+\code{LIREC_RETRY_FRACTION}, \code{LIREC_RETRY_MIN_DIGITS} & 0.5, 30 & LIReC engine retry\\
+\code{search.LIMIT_DIFF_ERROR_BOUND} & $10^{-10}$ & convergence bound on the form's ratio\\
+\code{search.CONSOLIDATE_SHARD_FORMS} & True & consolidation pass\\\bottomrule
+\end{tabular}
+\caption{Knobs of identification (the \code{identification} section unless prefixed).}
+\end{table}
+
+\paragraph{Cost.}
+\begin{itemize}
+  \item A reduction of the $2k$-dimensional relation lattice costs about 0.1\,s; a column-only reduction costs under
+        1\,ms at small weights. Thanks to truncation, building the lattice does not depend on the column's size.
+  \item Scoring is a few FLINT products of numbers with up to $10^5$ digits, plus one gcd for $\delta$.
+  \item The derived schedule makes 33--50\,\% fewer LLL calls than the fixed ladder, with the same forms.
+\end{itemize}
+A typical trajectory needs a few LLL calls, one extra walk to $1.25N$ if it found a form, and the constant at about
+twice the form's digits.
+
+\paragraph{What each rule rests on.}
+\begin{itemize}
+  \item \emph{Exact or proved}: scoring and the frozen and convergence checks (exact integers); $N-1$ next to $N$
+        catches any period; the exact eigen-tie test (certified roots, \cref{ch:delta});
+        $D(\mathbf d)\le\log_{10}\idamax$ for inexact relations; the canonical member; nothing faster than the top level
+        (Poincaré--Perron).
+  \item \emph{Derived under a heuristic}: the significance count (null hypothesis of a generic column; calibrated on
+        null columns); the window model and every weight derived from it (Gaussian heuristic, LLL approximation factor;
+        verified to give the same forms on the test sets as the fixed schedule).
+  \item \emph{Measured}: the line-rule tolerance (genuine $\le3.8$ digits, tuned $\ge24$); \code{DIGIT_MARGIN} (no
+        identification changes for 5--40, and forms change only below 5, the genuine noise); the rank safeguard never
+        decides; the level assignment of a certified cached form.
+  \item \emph{Decisions}: $R=1000$, the depth ladder, $N_\delta=1.25N$, $\alpha$ and $M$, the line rule in production,
+        no deeper walk for an unresolved level, LIReC without the held-out walk, and a consolidation that never
+        lowers $\delta$.
+\end{itemize}
+
+\paragraph{Known limitations.}
+\begin{itemize}
+  \item A form never returned by a single reduction, and missed by the family lattice and the combinations, is
+        missed. Of 114 measured forms, 5 are reached only through those steps.
+  \item A dependence that is barely significant at $N$ may be dropped (\cref{sec:id-deps}).
+  \item Digits growing like $\sqrt d$ would fail the line rule.
+  \item Close eigen levels at the fit depth give an identification with a note, not certainty about the level.
+  \item Without exact eigen data, levels are compared by measured gains over $N\to1.25N$.
+  \item An exact top tie with no lower level stops before any LLL (\textsc{sub-exponential}). Other slowly converging
+        trajectories end as \textsc{low precision} when they cannot reach $R$ digits within the ladder, even if a
+        correct form exists.
+\end{itemize}

@@ -4,8 +4,10 @@
 \usepackage{amsmath,amssymb,amsthm,mathtools}
 \usepackage{algorithm}
 \usepackage[noend]{algpseudocode}
+\numberwithin{algorithm}{chapter}
 \usepackage{booktabs}
 \usepackage{xcolor}
+\usepackage{url}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
 \usepackage[nameinlink]{cleveref}
@@ -32,4 +34,6 @@
 \DeclareMathOperator{\rank}{rank}
 \DeclareMathOperator{\sign}{sign}
 % "Where in the code" margin pointer
-\newcommand{\impl}[1]{\par\noindent\textit{Implementation:} \code{#1}\par}
+% \impl{path::name}: breakable at . / _ :  (reads its argument verbatim, so not for captions/titles)
+\DeclareUrlCommand\implcode{\urlstyle{tt}}
+\newcommand{\impl}{\par\noindent\textit{Implementation:} \implcode}

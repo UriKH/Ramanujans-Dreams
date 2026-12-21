@@ -1,25 +1,614 @@
 \chapter{Hyperplanes, shards and extraction}\label{ch:shards_extraction}
 
-% Status: outline only.
+% Chapter-local macros (prefix \ctwo...).
+\newcommand{\ctwoshift}{\boldsymbol{\sigma}}   % per-coordinate shift of the CMF lattice
+\newcommand{\ctwoy}{\mathbf{y}}                % relative (shifted) lattice coordinates
+\newcommand{\ctwosig}{\mathbf{s}}              % sign vector of a cell
+\newcommand{\ctwoH}{\mathcal{H}}               % the arrangement
+\newcommand{\ctworec}{\operatorname{rec}}      % recession cone
+\begingroup\sloppy % long \code{} identifiers: allow loose lines instead of overfull ones
 
-\section{Walls: zeros and poles of the CMF}
-\emph{To be written.}
+The extraction stage turns a CMF into the list of regions in which RD searches: the
+\emph{shards}. It has four parts.
+\begin{enumerate}
+  \item \textbf{Walls} (\cref{sec:c2:walls}): the hyperplanes on which a matrix of the CMF has a pole or a
+        vanishing determinant.
+  \item \textbf{Shards} (\cref{sec:c2:shards}): the unbounded cells of the arrangement of walls that contain a
+        lattice point, each with one integer start point (\cref{sec:c2:milp}).
+  \item \textbf{Finding the shards}: exactly by reverse search (\cref{sec:c2:exact}), heuristically by ray
+        shooting (\cref{sec:c2:heuristic}), or by trying the first and falling back to the second
+        (\cref{sec:c2:strategy}).
+  \item \textbf{Seeds}: start points and trajectories given by the user, the shard each one belongs to, and the
+        exact check of what a walk can read from its start (\cref{sec:c2:start,sec:c2:inside}).
+\end{enumerate}
+Trajectory sampling inside a shard is \cref{ch:sampling}; walks, walk types and the exact prefix through a pole are
+\cref{ch:cmf_walks}. The \emph{shard consolidation pass} of the search stage (a row may take an identified form found
+on another trajectory of its shard) is not part of extraction; see \cref{ch:search}.
 
-\section{Shards as cells of a hyperplane arrangement}
-\emph{To be written.}
+\paragraph{Setting.} A CMF in RD is a ramanujantools object with axes (symbols) $x_1,\dots,x_D$ and one matrix
+$\Mat_k(\vx)$ per axis, whose entries are rational functions of $\vx$. RD walks it on the shifted lattice
+\[
+  \ctwoshift + \Z^D,\qquad \ctwoshift \in \Q^D \text{ (the CMF's \code{shift})},
+\]
+and writes a point as $\vx = \ctwoy + \ctwoshift$ with \emph{relative} coordinates $\ctwoy\in\Z^D$. The shard
+finders work in relative coordinates; the shards' start points are stored in absolute coordinates $\vx$.
 
-\section{Exact extraction (reverse search)}
-\emph{To be written.}
+% =====================================================================================================================
+\section{Walls: zeros and poles of the CMF}\label{sec:c2:walls}
 
-\section{Heuristic extraction (ray shooting)}
-\emph{To be written.}
+\begin{definition}[Walls]\label{def:c2:walls}
+For each axis $k$ let $P_k$ be the set of irreducible factors of the numerator of $\det \Mat_k(\vx)$ and of the
+denominators of the entries of $\Mat_k(\vx)$. A \emph{wall} is the zero set $\{h=0\}$ of a factor $h\in\bigcup_k P_k$
+that is a polynomial of degree one with rational coefficients. RD requires every factor to be of this kind.
+\end{definition}
 
-\section{Integer points in a shard (MILP)}
-\emph{To be written.}
+Off the walls every step matrix is finite and invertible. On a wall a matrix has a pole (an entry's denominator
+vanishes), or its determinant vanishes, so the walk either cannot be evaluated or loses rank. A trajectory that never
+lands on a wall avoids both. The poles of $\det\Mat_k$ need no separate treatment: they are poles of entries.
 
-\section{Start points and the exact start check}
-\emph{To be written.}
+\subsection{The determinant}
+The determinant is the expensive part. RD takes it from a closed form whenever the CMF family has one:
+\begin{itemize}
+  \item \textbf{${}_pF_q$}: ramanujantools' \code{pFq.determinant(p, q, z, axis)}, already in factored form.
+        Example: for ${}_2F_1(z=\tfrac12)$, $\det \Mat_{x_0} = 2(x_0-y_0+1)/x_0$ and
+        $\det \Mat_{y_0} = -y_0^2/((x_0-y_0)(x_1-y_0))$.
+  \item \textbf{Meijer-$G$}: RD's own closed form (below). A generic symbolic \code{Matrix.det()} did not finish
+        in more than 4 minutes for the first axis of \code{MeijerG(5, 2, 5, 5, 1)}; the closed form takes seconds.
+  \item \textbf{Any other CMF}: \code{sympy}'s \code{Matrix.det()}.
+\end{itemize}
+The factors are then found by \code{sympy.solve}. For a factored polynomial in several symbols, \code{solve} returns
+one solution per factor, solved for one of its variables. For example, $(x_0-y_0)(x_0+x_1+1)$ gives
+$\{x_1=-x_0-1\}$ and $\{y_0=x_0\}$. For the poles, each denominator is solved for each of its free symbols, and the
+duplicates are removed.
 
-\section{Seeds inside a hyperplane}
-\emph{To be written.}
+\paragraph{The Meijer-$G$ determinant.}
+ramanujantools builds the Meijer-$G$ CMF $G^{m,n}_{p,q}(z)$ from the differential equation $P(\theta)=0$, where
+$\theta = z\,\tfrac{d}{dz}$ and
+\begin{equation}\label{eq:c2:meijer_de}
+  P(\theta) = (-1)^{p-m-n}\, z \prod_{i=0}^{p-1}(\theta - a_i + 1) \;-\; \prod_{j=0}^{q-1}(\theta - b_j).
+\end{equation}
+Let $d=\deg_\theta P$, let $C$ be the companion matrix of the monic polynomial $P/\mathrm{LC}(P)$, and let
+$s=\pm1$ be the axis sign used by \code{MeijerG.construct_matrix}: $s=-1$ for $a_i$ with $i\ge n$, $s=+1$ for
+$a_i$ with $i<n$; $s=+1$ for $b_j$ with $j\ge m$, $s=-1$ for $b_j$ with $j<m$. The $b_j$ axis matrix is
+$\Mat_{b_j} = s\,(C - b_j I)$. The $a_i$ axis matrix is the inverse of the lowering matrix $s\,(C-(a_i-1)I)$, taken
+after the shift $a_i\to a_i+1$. Substituting the contiguous relation of the axis into $P$ gives the characteristic
+polynomial of the shift, hence
+\begin{align}
+  \det \Mat_{b_j} &= (-s)^d\cdot \frac{P}{\mathrm{LC}(P)}\Big|_{\theta=b_j},\label{eq:c2:det_b}\\
+  \det \Mat_{a_i} &= \left[(-s)^d\cdot \frac{P}{\mathrm{LC}(P)}\Big|_{a_i\to a_i+1,\;\theta=a_i}\right]^{-1}.
+  \label{eq:c2:det_a}
+\end{align}
+The shift $a_i\to a_i+1$ also applies to $\mathrm{LC}(P)$. That matters in the case below, where the leading
+coefficient depends on the $a$'s.
 
+\paragraph{The degree-drop wall ($p=q$, $(-1)^{p-m-n}z=1$).}
+For $p=q$ and $(-1)^{p-m-n}z = 1$, the $\theta^{p}$ terms of \eqref{eq:c2:meijer_de} cancel, and $\theta^{p-1}$ has
+the coefficient
+\begin{equation}\label{eq:c2:lc}
+  \mathrm{LC}(P) = -\Big(\sum_i a_i - \sum_j b_j - p\Big).
+\end{equation}
+Dividing by $\mathrm{LC}(P)$ to form the companion matrix puts this factor in the denominators. This gives the walls
+\[
+  \textstyle\sum_i a_i - \sum_j b_j = p \quad\text{(pole)},\qquad
+  \sum_i a_i - \sum_j b_j = p-1 \quad\text{(from \eqref{eq:c2:det_a}, the $a$ axes)},
+\]
+besides the walls $a_i - b_j = 0$ and $a_i - b_j = 1$. On the first of these walls the differential equation loses a
+degree. For \code{MeijerG(5, 2, 5, 5, 1)} these are $\Sigma a - \Sigma b = 5$ and $4$; Sheevy's construction for
+$\zeta(3),\zeta(4)$ lies inside the second (\cref{sec:c2:inside}). The analogous walls of ${}_pF_q(1)$ come from
+ramanujantools' closed form. For ${}_3F_2(1)$ these are $x_0+x_1+x_2-y_0-y_1+1=0$ and $\ldots+2=0$.
+\impl{dreamer/extraction/meijer_g_determinant.py::meijer_g_determinant}
+
+\subsection{Canonical form, lattice filter and order}
+Each wall is put into a canonical form (\code{Hyperplane.__post_init__}):
+\begin{enumerate}
+  \item check that every partial derivative is a number. Otherwise raise \code{ValueError("Expression is not
+        linear")};
+  \item multiply by the l.c.m.\ of the coefficient denominators and divide by the g.c.d.\ of the coefficients:
+        $h(\vx) = \mathbf{a}\cdot\vx + c$ with $\mathbf{a}\in\Z^D$, $c\in\Z$, $\gcd(\mathbf a, c)=1$;
+  \item multiply by $-1$ if the leading coefficient (in \code{sympy}'s default monomial order) is negative.
+\end{enumerate}
+A wall is kept only if it contains a point of the walked lattice. Write $h(\ctwoy+\ctwoshift)$ in canonical form as
+$\mathbf a\cdot\ctwoy + c'$. The wall $\mathbf a\cdot\ctwoy + c' = 0$ has an integer solution if and only if
+$\gcd(\mathbf a)\mid c'$ (\code{is_in_integer_shift}). A wall without lattice points is never met by a lattice walk,
+so it is not used to cut the lattice. Finally the walls are sorted by the string of their canonical expression. This
+fixes their order $h_1,\dots,h_N$, so a shard's sign vector (\cref{sec:c2:shards}) means the same thing in every run
+and in the shard cache.
+\impl{dreamer/extraction/extractor.py::extract_cmf_hyperplanes}
+\impl{dreamer/extraction/hyperplanes.py::Hyperplane}
+
+\begin{remark}[Factors that are not linear, R51]\label{rem:c2:r51}
+On this branch \emph{every} irreducible factor must be linear with rational coefficients. A factor such as
+$20x^2-8x+1$ (Eskandari's Catalan CMF) produces a linear expression with non-real coefficients after \code{solve},
+and extraction fails with \code{ValueError}. Request R51 (skip a factor only when it provably has no real zero, e.g.\
+a definite quadratic) is implemented on branch \code{feat/r51-nonreal-factors} and is not on \code{main}.
+\end{remark}
+
+\paragraph{Cost.} One determinant per axis (closed form for ${}_pF_q$ and Meijer-$G$), one \code{solve} per
+determinant and per entry denominator, and one canonicalisation per solution. All of this is symbolic and runs once
+per CMF.
+
+% =====================================================================================================================
+\section{Shards as cells of a hyperplane arrangement}\label{sec:c2:shards}
+
+In relative coordinates the $N$ walls form an arrangement
+$\ctwoH = \{H_i\}_{i=1}^N$, $H_i=\{\ctwoy\in\R^D: \mathbf a_i\cdot\ctwoy + c_i = 0\}$, with $A\in\Z^{N\times D}$ (rows
+$\mathbf a_i$) and $\mathbf c\in\Z^N$.
+
+\begin{definition}[Cells and sign vectors]
+For $\ctwosig\in\{-1,+1\}^N$ let
+\[
+  C(\ctwosig) = \{\ctwoy\in\R^D:\ s_i(\mathbf a_i\cdot\ctwoy + c_i) > 0,\ i=1,\dots,N\}.
+\]
+The non-empty sets $C(\ctwosig)$ are the (open, full-dimensional) \emph{cells} of $\ctwoH$, and $\ctwosig$ is the
+cell's \emph{sign vector} (in RD: the shard's \emph{encoding}). $s_i=+1$ means ``above'' $H_i$ in its canonical
+orientation.
+\end{definition}
+
+\begin{definition}[Recession cone]
+The recession cone of a non-empty cell is
+$\ctworec C(\ctwosig) = \{\vd\in\R^D:\ s_i\,\mathbf a_i\cdot\vd \ge 0\ \forall i\}$. The constants $c_i$ do not
+enter.
+\end{definition}
+
+\begin{definition}[Shard]
+A \emph{shard} is a cell $C(\ctwosig)$ that (i)~is unbounded, i.e.\ $\ctworec C(\ctwosig)\ne\{0\}$, and (ii)~contains
+a lattice point $\ctwoy\in\Z^D$. RD stores it as the system $A_{\ctwosig}\ctwoy < \mathbf b_{\ctwosig}$ with rows
+$-s_i\mathbf a_i$ and right-hand sides $s_i c_i$, together with one lattice start point (\cref{sec:c2:milp}). When
+there are no walls, the whole space is a single shard.
+\end{definition}
+
+A \emph{trajectory} of a shard is a direction $\vd\in\Z^D\setminus\{0\}$ with $A_{\ctwosig}\vd\le 0$, i.e.\ a
+non-zero vector of the \emph{closed} recession cone (\code{Shard.is_valid_trajectory}, with tolerance $10^{-9}$).
+\begin{proposition}\label{prop:c2:ray_inside}
+If $\vs$ is a point of the open cell $C(\ctwosig)$ and $\vd\in\ctworec C(\ctwosig)$, then $\vs + t\vd\in
+C(\ctwosig)$ for every $t\ge 0$. In particular, no lattice point $\vs+n\vd$ ($n\in\Z_{\ge0}$) of the ray lies on a
+wall.
+\end{proposition}
+\begin{proof}
+$s_i(\mathbf a_i\cdot(\vs+t\vd)+c_i) = s_i(\mathbf a_i\cdot \vs + c_i) + t\, s_i\mathbf a_i\cdot \vd > 0$.
+\end{proof}
+This is why only unbounded cells are shards: a bounded cell has $\ctworec C=\{0\}$, so it has no trajectory. A
+direction with $s_i\mathbf a_i\cdot\vd=0$ runs parallel to $H_i$ and stays inside, which is why the closed cone is
+used. The guarantee covers the lattice points of the ray. Between two of them, ramanujantools multiplies axis
+matrices along a staircase path (\cref{ch:cmf_walks}).
+
+\paragraph{Size.} An arrangement of $N$ hyperplanes in $\R^D$ has at most $\sum_{k=0}^{D}\binom Nk$ cells, with
+equality in general position. Of these, at most $2\sum_{k=0}^{D-1}\binom{N-1}{k}$ are unbounded
+\cite{c02:zaslavsky1975,c02:stanley2007}. For $N$ lines in general position in $\R^2$ this is $1+N+\binom N2$ cells,
+of which $2N$ are unbounded. The walls of RD's CMFs are far from general position. They come in parallel families
+such as $x_i - y_j = 0$ and $x_i - y_j + 1 = 0$, and the cells between two parallel walls are \emph{slabs}. A slab is
+unbounded, but its recession cone is not full-dimensional, and a slab of width one has no lattice point in its
+interior.
+
+\subsection{Symmetry groupings}\label{sec:c2:symmetry}
+Some CMF families are invariant under permutations of their axes. A symmetry $\pi$ maps shards onto shards, and two
+such shards give the same constants along corresponding trajectories, so it is enough to search one of them. With
+\code{IGNORE_DUPLICATE_SEARCHABLES = True}, the extractors keep one shard per orbit.
+\begin{itemize}
+  \item ${}_pF_q$: $S_p\times S_q$ (permute $x_0..x_{p-1}$; permute $y_0..y_{q-1}$);
+  \item $G^{m,n}_{p,q}$: $S_n\times S_{p-n}\times S_m\times S_{q-m}$ on the blocks $a_{:n}$, $a_{n:}$, $b_{:m}$,
+        $b_{m:}$ (axes ordered $a_0..a_{p-1},b_0..b_{q-1}$).
+\end{itemize}
+Each declared block is split further by the fractional part of the shift. Swapping two coordinates with different
+fractional shifts does not map the lattice $\ctwoshift+\Z^D$ to itself. Before use, every group is \emph{verified}
+on the CMF: a group of columns $g_0<g_1<\dots$ is kept only if every adjacent transposition $\sigma=(g_t\,g_{t+1})$
+satisfies
+\[
+  \Mat_{\sigma(k)}(\sigma\vx) = \Mat_k(\vx)\qquad\text{for every axis }k,
+\]
+exactly at two generic rational points. Adjacent transpositions generate the full symmetric group. A group that
+fails is dropped with a warning. A wrong declaration can therefore only weaken the deduplication: it never merges two
+shards that are not symmetric.
+
+\emph{Canonical teleportation.} The symmetry is applied to points, never to the arrangement. The map
+$\pi_{\mathrm{can}}$ (\code{BlockSortSymmetry.apply}) sorts each group of coordinates of the \emph{absolute} point
+$\ctwoy+\ctwoshift$ in ascending order and subtracts the shift again. A cell's \emph{canonical signature} is the sign
+vector at $\pi_{\mathrm{can}}(\ctwoy)$ for an interior point $\ctwoy$. Two cells in one orbit have the same canonical
+signature.
+
+\emph{Why not cut the space by ordering walls $x_i\le x_j$?} That was tried first. Adding ordering hyperplanes broke
+the reverse-search parent tree and silently dropped cells inside the fundamental domain. In October 2026 two grouping
+bugs (indices relative to the slice, and Meijer-$G$ blocks built $b$-first) were found that \emph{lost} shards. The
+verification step exists because of them.
+\impl{dreamer/extraction/v2/symmetry.py::symmetry_for_cmf}
+\impl{dreamer/extraction/v2/symmetry.py::verify_symmetry_groups}
+\impl{dreamer/extraction/v2/symmetry.py::BlockSortSymmetry}
+
+% =====================================================================================================================
+\section{Integer points in a shard (MILP)}\label{sec:c2:milp}
+
+A shard needs a lattice start point. The exact extractor, the heuristic's optional refinement, and the check of a
+user's shard ray (\cref{sec:c2:inside}) all solve the same mixed-integer program. Because $\mathbf a_i, c_i$ and
+$\ctwoy$ are integral, the strict inequality $s_i(\mathbf a_i\cdot\ctwoy+c_i)>0$ is equivalent to
+$s_i(\mathbf a_i\cdot\ctwoy+c_i)\ge 1$. RD solves
+\begin{equation}\label{eq:c2:milp}
+\begin{aligned}
+  \min_{\ctwoy,\mathbf t}\ & \textstyle\sum_{d=1}^D t_d\\
+  \text{s.t.}\ & s_i\,\mathbf a_i\cdot \ctwoy \ \ge\ 1 - s_i c_i, && i=1,\dots,N,\\
+  & -t_d\le y_d \le t_d,\quad |y_d|\le B,\quad 0\le t_d\le B, && d=1,\dots,D,\\
+  & \ctwoy\in\Z^D,\ \mathbf t\in\R^D,
+\end{aligned}
+\end{equation}
+with box bound $B=10^6$. At the optimum $t_d=|y_d|$, so the solution is an integer point of the cell with minimal
+$\|\ctwoy\|_1$ in the box. The solver is \code{scipy.optimize.milp}, i.e.\ HiGHS \cite{c02:huangfu2018,c02:scipy2020},
+so ``minimal'' holds up to HiGHS's default relative MIP gap. The solution is rounded to integers and checked against
+the strict constraints. If the program is infeasible, or rounding put the point on a wall, the result is
+\emph{no point}, and the cell is not a shard.
+
+\emph{Why $\ell_1$-minimal?} The start point enters every walk of the shard. A small start keeps the trajectory
+matrices low-degree and the walks cheap. Plain feasibility (objective $0$, the original plan) returns an arbitrary
+vertex-like point far out. \emph{Why a box?} It keeps the MILP bounded. A cell whose lattice points all lie outside
+$[-B,B]^D$ is lost, which has not been seen for RD's walls.
+\impl{dreamer/extraction/v2/milp.py::find_integer_point}
+
+% =====================================================================================================================
+\section{Exact extraction (reverse search)}\label{sec:c2:exact}
+
+The exact extractor lists \emph{every} cell of $\ctwoH$, keeps the unbounded ones, and gives each of them an
+integer point by \eqref{eq:c2:milp}.
+
+\subsection{Cell enumeration by reverse search}
+Testing all $2^N$ sign vectors is infeasible beyond $N\approx 25$. Reverse search \cite{c02:avis1996,c02:sleumer1999}
+visits only the non-empty cells and keeps no set of visited cells. Fix a \emph{base} cell $\ctwosig^{0}$. Call
+$\ctwosig$ and $\mathrm{flip}_i(\ctwosig)$ (sign $i$ negated) \emph{neighbours} when both are cells. Call $i$
+\emph{separating} for $\ctwosig$ when $s_i\ne s^0_i$.
+\begin{definition}[Parent]
+For a cell $\ctwosig\ne\ctwosig^0$, $\mathrm{parent}(\ctwosig) = \mathrm{flip}_{i^*}(\ctwosig)$, where $i^*$ is the
+smallest separating index such that $\mathrm{flip}_{i^*}(\ctwosig)$ is a cell.
+\end{definition}
+\begin{proposition}
+Every cell $\ctwosig\ne\ctwosig^0$ has a parent, and the parent pointers form a spanning tree of the cells rooted at
+$\ctwosig^0$.
+\end{proposition}
+\begin{proof}
+Choose generic points $\mathbf p\in C(\ctwosig)$ and $\mathbf q\in C(\ctwosig^0)$. The segment $[\mathbf p,\mathbf
+q]$ crosses each hyperplane at most once. It leaves $C(\ctwosig)$ through a facet on some $H_i$, at a point that lies
+on no other hyperplane (by genericity, and because the canonical walls are pairwise distinct). Then $i$ separates,
+since $\mathbf p$ and $\mathbf q$ lie on opposite sides of $H_i$, and the cell across that facet is
+$\mathrm{flip}_i(\ctwosig)$. So a separating flip to a cell exists. The parent has Hamming distance to $\ctwosig^0$
+one less than $\ctwosig$, so following parents ends at the base.
+\end{proof}
+The tree is traversed from the root. A neighbour $\ctwosig'$ of $\ctwosig$ is a \emph{child} if and only if
+$\mathrm{parent}(\ctwosig')=\ctwosig$. Each cell has exactly one parent, so it is reached exactly once, and memory is
+$O(\text{depth})$. The parent rule here (smallest separating flip that is a cell) is simpler than Avis--Fukuda's
+original rule, which follows the segment towards an interior point of the base cell. Both give a spanning tree.
+
+\begin{algorithm}[ht]
+\caption{Exact shard extraction (serial, no symmetry)}\label{alg:c2:exact}
+\begin{algorithmic}[1]
+\Require $A\in\Z^{N\times D}$, $\mathbf c\in\Z^N$; deadline $T$
+\State $\ctwosig^0 \gets$ sign vector of a random integer point off all walls, sampled in $[-3,3]^D$ (box widened
+       $\times4$ up to $1000$ if needed)
+\State $\mathit{stack}\gets[\ctwosig^0]$; $\mathit{out}\gets\{\}$
+\While{$\mathit{stack}\neq\emptyset$}
+  \If{time $>T$} \textbf{raise} timeout carrying $\mathit{out}$ \EndIf
+  \State $\ctwosig\gets\mathit{stack}.\mathrm{pop}()$
+  \If{$\textsc{Unbounded}(\ctwosig)$ \textbf{and} $\ctwoy\gets\textsc{MILP}(\ctwosig)$ exists}
+     $\mathit{out}[\ctwosig]\gets\ctwoy$ \EndIf
+  \For{$i=1,\dots,N$}
+    \State $\ctwosig'\gets\mathrm{flip}_i(\ctwosig)$
+    \If{$\textsc{Feasible}(\ctwosig')$ \textbf{and} $\mathrm{parent}(\ctwosig')=\ctwosig$}
+       push $\ctwosig'$ \EndIf
+  \EndFor
+\EndWhile
+\State \Return $\mathit{out}$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Feasibility oracle.} $\textsc{Feasible}(\ctwosig)$ decides whether $C(\ctwosig)\neq\emptyset$ with one
+linear program. The variables are $\ctwoy\in[-10^6,10^6]^D$ and $z_i$, with the fixed constraints
+$\mathbf a_i\cdot\ctwoy+c_i-z_i=0$. A sign vector only sets the bounds of $z_i$: $z_i\ge\varepsilon$ for $s_i=+1$ and
+$z_i\le-\varepsilon$ for $s_i=-1$, with $\varepsilon = 10^{-6}$. The model is built once in CBC through python-mip
+\cite{c02:cbc}, and only bounds change between calls, so the simplex is warm-started from the previous basis.
+$\varepsilon$ is kept above CBC's feasibility tolerance ($\sim10^{-7}$). Otherwise the contradictory bounds of an
+empty cell are accepted at $z_i\approx0$. Without python-mip the oracle is a scipy/HiGHS LP per call that maximises
+the slack.
+
+\paragraph{Unboundedness oracle.} A non-empty polyhedron is unbounded if and only if its recession cone is not
+$\{0\}$ \cite{c02:schrijver1986}.
+\begin{itemize}
+  \item If $\rank A<D$, a $\vd\ne0$ with $A\vd=0$ lies in every recession cone, so \emph{every} cell is unbounded.
+        This is tested once.
+  \item If $\rank A=D$, RD maximises $f(\vd)=\sum_i s_i\,\mathbf a_i\cdot\vd$ over
+        $\ctworec C(\ctwosig)\cap[-1,1]^D$. On the cone every term is $\ge0$, and for $\vd\neq0$ some term is
+        positive, since $A\vd\neq0$. Hence $\max f>0$ if and only if the cone is not $\{0\}$. The test is
+        $\max f>10^{-6}$, on the same warm-started bound-swapping CBC model.
+\end{itemize}
+The original design asked the \code{lrs} program \cite{c02:avis2000} for each cell's V-representation and called a
+cell unbounded if the output contained a ray. One subprocess per cell cost $\sim15$\,ms against $\sim0.5$\,ms for the
+LP (2026-05, 4F3), so the LP became the default. \code{lrs} remains an optional cross-check
+(\code{EXACT_UNBOUNDED_CHECK = 'lrs'}). The enumeration itself never used \code{lrs}, although the class is still
+called \code{LrslibExtractor}.
+
+\paragraph{Parallel and symmetric variants.}
+\begin{itemize}
+  \item \code{EXACT_NUM_WORKERS} $>1$ (with the LP backend and no symmetry): the base cell's children are the roots
+        of disjoint subtrees. Each subtree is enumerated, classified and given integer points in its own process,
+        with its own solvers. A worker returns what it finished when the deadline passes.
+  \item With a symmetry (\cref{sec:c2:symmetry}) reverse search cannot be pruned: dropping a symmetric branch cuts the
+        spanning tree and loses cells that are reachable only through it. RD switches to a breadth-first search over
+        the cell graph that deduplicates by canonical signature. A cell whose signature was seen before is neither
+        emitted nor expanded. The interior point used for the signature is the \emph{slack-maximising} point (scipy
+        LP). An LP vertex can lie on a symmetry wall $x_i=x_j$ and give an inconsistent signature. The search is
+        complete because the arrangement is invariant under the group: if $g$ maps the cell $r'$ to the
+        representative $r$, it maps the neighbours of $r'$ to neighbours of $r$, so every orbit adjacent to $r$'s
+        orbit is reached from $r$. This was checked against brute force on invariant arrangements. Memory is
+        $O(\#\text{orbits})$. This search is serial.
+\end{itemize}
+
+\paragraph{Cost and limits.} Every cell costs $N$ feasibility LPs for its neighbours, plus up to $N$ more for the
+parent test of each neighbour that is a cell, plus one unboundedness LP and one MILP for each unbounded cell. The
+number of cells grows like $N^D$, and most cells are bounded and discarded. On 4F3(1) ($D=7$) the exact search had
+enumerated more than $10^5$ cells without finishing (2026-05). A Zeus run stopped at 163\,258 cells
+(2026-12-05). Cells that exist only outside the box $[-10^6,10^6]^D$, or whose largest inscribed slack is below
+$\varepsilon$, are not seen. Neither has occurred with integer walls of small height.
+\impl{dreamer/extraction/v2/cells.py::_reverse_search_iter}
+\impl{dreamer/extraction/v2/cells.py::make_unbounded_checker}
+\impl{dreamer/extraction/v2/cells.py::iter_cells_canonical}
+\impl{dreamer/extraction/v2/lrs_extractor.py::LrslibExtractor}
+
+% =====================================================================================================================
+\section{Heuristic extraction (ray shooting)}\label{sec:c2:heuristic}
+
+The heuristic finds unbounded cells directly. It shoots rays and records the cell in which each ray ends. No cell
+enumeration is done and no solver is called.
+
+\paragraph{Shooting a ray.} For an integer start $\mathbf p$ and an integer direction $\mathbf v$, the ray
+$\mathbf p+t\mathbf v$ crosses $H_i$ (if $\mathbf a_i\cdot\mathbf v\neq0$) at
+\begin{equation}\label{eq:c2:shoot}
+  t_i = -\frac{\mathbf a_i\cdot\mathbf p + c_i}{\mathbf a_i\cdot \mathbf v},\qquad
+  t_{\mathrm{esc}}=\max_i t_i,\qquad t_{\mathrm f} = \max(\lfloor t_{\mathrm{esc}}\rfloor+1,\,1),\qquad
+  \mathbf w=\mathbf p+t_{\mathrm f}\mathbf v.
+\end{equation}
+\begin{proposition}
+If $\mathbf w$ lies on no wall, the cell $C$ of $\mathbf w$ is unbounded and $\mathbf v\in\ctworec C$.
+\end{proposition}
+\begin{proof}
+For $t\ge t_{\mathrm f}$ no sign changes: each hyperplane not parallel to $\mathbf v$ was crossed before
+$t_{\mathrm f}$, and the sign at a parallel one is constant along the ray. So $\mathbf p+t\mathbf v\in C$ for all
+$t\ge t_{\mathrm f}$.
+\end{proof}
+The witness $\mathbf w$ is an integer point, and the whole batch is three NumPy operations: $VA^\top$, a safe
+division, and a row-wise maximum. A ray from the origin that lies inside a wall ($\mathbf a_i\cdot\mathbf v=0$ and
+$c_i=0$) is discarded.
+
+\paragraph{Two phases.}
+\begin{enumerate}
+  \item \emph{Generic}: $\mathbf p=0$, and $\mathbf v$ uniform in $\{-5,\dots,5\}^D\setminus\{0\}$, divided by the
+        g.c.d.\ of its entries (a primitive vector gives the smallest witness on its ray). A generic $\mathbf v$ ends
+        in the cell with signs $\sign(A\mathbf v)$. These rays therefore reach, with positive probability, exactly the
+        cells whose recession cone is full-dimensional.
+  \item \emph{Face-aligned} (\code{HEURISTIC_FACE_ALIGNED}): draw a random subset $S$ of
+        $k\in\{1,\dots,D-1\}$ walls, and take each basis vector $\mathbf v$ of the integer null space of $A_S$
+        (\code{sympy} null space, denominators cleared, made primitive). Shoot from \code{HEURISTIC_FACE_OFFSETS}
+        random offsets $\mathbf p\in\{-5,\dots,5\}^D$. The walls in $S$ are parallel to $\mathbf v$, so the offset
+        fixes their signs. This reaches slabs and tubes, whose recession cone is lower-dimensional and which no
+        origin ray ever hits.
+\end{enumerate}
+In each cell RD keeps the witness of smallest $\ell_1$ norm, the first one in batch order on ties. With
+\code{IGNORE_DUPLICATE_SEARCHABLES}, every witness is first teleported by $\pi_{\mathrm{can}}$, which keeps integer
+points integral, and its cell is taken there.
+
+\paragraph{Stopping rule: Good--Turing missing mass.} Each phase keeps its own counts. After a batch of 20\,000
+samples, let $n$ be the number of samples that landed in a cell, and $f_1$ the number of cells hit exactly once. The
+Good--Turing estimate \cite{c02:good1953} of the probability that the next sample finds a new cell is
+\[
+  \hat m = f_1/n .
+\]
+A phase stops after $3$ consecutive batches with $\hat m <$ \code{HEURISTIC_MISSING_MASS}, or when the shared budget
+runs out: wall-clock time (\code{HEURISTIC_TIMEOUT_SECONDS}), a ray cap (\code{HEURISTIC_NUM_RAYS}) or the
+deadline. Unlike the share of new cells in recent batches, $\hat m$ stays large while many cells are still
+undiscovered. It therefore does not stop on a temporary plateau that is followed by a spike of new cells (the reason
+for the change, 2026-05-30). Each phase has its own counter because the two phases sample different distributions.
+
+\paragraph{Determinism and parallelism.} Batch (or face subset) $j$ of phase $\phi$ draws from its own stream
+\code{SeedSequence([seed, phi, j])}, and results are merged strictly in index order. The output is therefore the same
+for any number of workers (\code{HEURISTIC_WORKERS}), and the pool starts only after
+\code{HEURISTIC_PARALLEL_AFTER_SECONDS}. The seed is derived per CMF from \code{GLOBAL_SEED}.
+
+\paragraph{Refinement.} With \code{HEURISTIC_REFINE_WITNESSES}, each witness whose $\ell_1$ norm exceeds
+\code{HEURISTIC_REFINE_L1_THRESHOLD} is replaced by the MILP point \eqref{eq:c2:milp} of its cell. That program is
+feasible, because the cell already holds the witness, so refinement never makes a witness worse.
+
+\paragraph{Limitations.}
+\begin{itemize}
+  \item The heuristic is not exhaustive. Thin cells, and cells far from the origin whose recession cones contain no
+        short direction, are missed more often as the dimension grows. Measured at the default missing mass
+        $5\cdot10^{-4}$: in 5-D 463 of 490 cells were found (symmetry off); in 7-D at least $6.5\%$ and in 9-D at
+        least $7.5\%$ were missed (roadmap, 2026-05).
+  \item Directions are bounded by $\|\mathbf v\|_\infty\le5$ (\code{max_coord}, not a configuration knob). A cell
+        whose recession cone contains no such direction cannot be reached by the generic phase.
+  \item The face-aligned phase shoots only along the null-space \emph{basis} vectors $\mathbf v$. It never shoots
+        along $-\mathbf v$ or along combinations of basis vectors. A slab whose recession cone contains only $-\mathbf
+        v$ is therefore missed in every run. Example: the walls $x=0$, $x=2$, $y=0$ in $\R^2$ have six unbounded
+        cells. The half-slab $\{0<x<2,\ y<0\}$, which contains lattice points, was missed with seeds 0--4, while the
+        exact extractor finds it.
+        \textbf{[check: this looks like an oversight in \code{_face_subset}, not a design choice; reported.]}
+\end{itemize}
+\emph{Alternative tried and rejected:} enumerate the cones of the central arrangement $\{A\vd=0\}$ and shoot one ray
+per cone. On ${}_2F_1(-1)$ this recovered 18 of 36 unbounded cells (2026-05-29). The parallel wall families make the
+central arrangement non-simple, and a correct version would be a substantial project.
+\impl{dreamer/extraction/v2/ray_extractor.py::RayShootingExtractor}
+
+% =====================================================================================================================
+\section{Choosing the strategy}\label{sec:c2:strategy}
+
+\code{extraction.STRATEGY} selects the shard finder:
+\begin{description}
+  \item[\code{'auto'} (default)] Run the exact extractor with the deadline
+        $T=\text{now}+\code{EXACT_TIMEOUT_SECONDS}$. If it finishes, its result is final. If it times out, keep the
+        shards it completed, run the heuristic, and return the union, where exact's (MILP) point wins for a cell found
+        by both. If the exact extractor raises any other error, or cannot be built, the heuristic's result alone is
+        returned.
+  \item[\code{'exact'}] Exact extractor only, called \emph{without} a deadline.
+  \item[\code{'heuristic'}] Ray shooting only.
+  \item[\code{'legacy'}] The original brute-force scan of $\{-R,\dots,R\}^D$ with $R=\code{INIT_POINT_MAX_COORD}$.
+        It is kept only for comparison.
+\end{description}
+The deadline is \emph{cooperative}: the enumeration checks the clock once per cell and raises. Running the exact
+extractor in a thread was rejected, because a Python thread cannot be cancelled, so the fallback would wait for the
+whole exact run to finish.
+
+With a symmetry, the union in \code{'auto'} can contain two cells of one orbit. Exact keeps the first cell of an
+orbit that it meets, while the heuristic keeps the canonical one. This only repeats work; no shard is lost.
+\impl{dreamer/extraction/v2/manager.py::ExtractionManager}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._discover_via_v2}
+
+\paragraph{After discovery.} The shards' integer points are moved back to absolute coordinates by adding
+$\ctwoshift$. With \code{LOAD_SHARD_CACHE}, extraction is skipped when a shard file for the CMF exists and its
+encodings have length $N$. A cache whose length differs comes from an older set of walls and is ignored. With
+\code{TRAJECTORY_CONSTRAINTS}, a shard whose recession cone admits no direction with the required ratios and signs is
+dropped (an LP; see \cref{ch:sampling}).
+
+% =====================================================================================================================
+\section{Start points and the exact start check}\label{sec:c2:start}
+
+\subsection{Seeds given by the user}
+A CMF may come with seeds: \code{selected_start_points} $\vs^{(j)}$ (relative to the shift), optional
+\code{selected_trajectories} $\vd^{(j)}$, and optional \code{selected_shard_rays} $\mathbf r^{(j)}$ (one entry per
+start, \code{None} where not needed). With \code{only_selected=True} only the seeds' shards are used. Otherwise the
+seeds are added to the extracted shards, and a seed's start replaces the extracted start point of its shard. In
+every case \textbf{the given start point is never moved}. A singular start can carry the best $\delta$ of its ray.
+Marcovecchio's $\log2$ ray in ${}_3F_2(\tfrac12)$ gives $\delta=0.3875$ from a start with $\det\Mat(0)=0$ and $0.058$
+one step further.
+
+\paragraph{Which shard a seed belongs to.} Let $\vx=\vs+\ctwoshift$.
+\begin{itemize}
+  \item Without a trajectory, the encoding is the sign vector at $\vx$. A start on a wall is skipped, because its
+        shard is ambiguous.
+  \item With a trajectory $\vd$, each wall's value along the ray is affine in $n$:
+        $f_i(n) = f_i(0) + n\,(f_i(1)-f_i(0))$. A wall that is not parallel to $\vd$ is met once, at
+        $n^*_i=-f_i(0)/(f_i(1)-f_i(0))$. The encoding is read at the step
+        \[
+          k = \max\!\big(1,\ \lfloor \max\{n^*_i : n^*_i>0\}\rfloor + 1\big),
+        \]
+        the first lattice step past every crossing. Past it the ray stays in one shard, because a line crosses each
+        hyperplane at most once. This handles rays that cross a wall at a later step (R61). If $\vx+k\vd$ still lies
+        on some walls, then either the whole ray lies inside them (\cref{sec:c2:inside}), or RD stops with an error
+        that asks for another trajectory or start.
+\end{itemize}
+\impl{dreamer/extraction/extractor.py::ShardExtractor.extract}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._steps_past_crossings}
+
+\subsection{The exact start check (R59)}
+Whether a start can be used depends on the walk's first factors along the ray, not on ``the start lies on a pole''
+or ``$\det \Mat(0)=0$''. Let $\Mat(n)$ be the trajectory matrix of the ray $\vx+n\vd$ (\cref{ch:cmf_walks}). A walk
+of type~2 multiplies the factors $\Mat(n)$, and a walk of type~1 multiplies $\Mat(n)^{-T}$. Only ratios of entries
+are read, so each factor matters only up to a scalar.
+
+\begin{definition}[Bad steps, exact first factors]
+A step $n\ge0$ is \emph{bad} when an unreduced denominator of $\Mat(n)$ vanishes there, or, for type~1, when
+$\det\Mat(n)=0$. These steps are the non-negative integer roots of the linear factors, computed exactly with FLINT.
+For a matrix $F(\epsilon)$ of rational functions, its \emph{exact limit} at $\epsilon=0$ is
+\[
+  L[F] = \lim_{\epsilon\to0}\epsilon^{-\nu}F(\epsilon),\qquad \nu=\min_{(i,j)}\operatorname{ord}_{\epsilon=0}F_{ij},
+\]
+the lowest-order term, i.e.\ the limit up to a scalar. Let $K$ be one more than the last bad step ($K\le64$). The
+\emph{exact prefix} is
+\[
+  \Pi = \prod_{n=0}^{K-1} L\big[\Phi(n+\epsilon)\big],\qquad \Phi=\Mat \text{ (type 2)},\ \ \Phi=\Mat^{-T}
+  \text{ (type 1)}.
+\]
+\end{definition}
+The \emph{start rank} is $\rank\Pi$. If there is no bad step it is the full size, and if $\det\Mat\equiv0$ for
+type~1 it is $0$.
+\begin{itemize}
+  \item rank $\ge2$: \emph{informative}. The walk can still move the ratios it reads.
+  \item rank $\le1$: \emph{frozen}. Every column of the walked matrix is proportional to one vector, so every depth
+        returns the same rational point.
+\end{itemize}
+For example, $\Mat(n)=\mathrm{diag}(n,1,1)$ is informative for type~2 (no bad step), and frozen for type~1, where the
+limit of $\Mat^{-T}$ at $0$ is $\mathrm{diag}(1,0,0)$, of rank $1$. A pole of $\Mat$ whose $\Mat^{-T}$ is finite is
+informative for type~1.
+
+\paragraph{What RD does.} With \code{CHECK_USER_START} (default \code{True}), every seed with a trajectory is
+checked. The check builds the trajectory matrix with the handler used by the analysis and search stages, and is
+capped at 60\,s; a check that cannot finish reports nothing. On this branch it returns
+\code{StartCheck(rank, rd_walks)}, where \code{rd_walks} says whether RD's walk to depth $4$ succeeds, using the
+exact prefix through bad steps (R61). It emits a warning event and never moves the start:
+\code{user_start_frozen} when rank $\le1$, and \code{user_start_unwalkable} when rank $\ge2$ but the walk fails.
+\impl{dreamer/utils/walk_start.py::start_rank}
+\impl{dreamer/utils/walk_start.py::walk_prefix}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._start_check}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._check_user_start}
+
+\begin{remark}[R64, not on \code{main}]
+Request R64 changes the check to decide by the exact rank alone, without the 4-step walk. The 4-step walk wrongly
+warned on a ray whose exact prefix is longer than 4 steps ($\pi/\sqrt3$, ${}_5F_4$, $c=\tfrac12$: rank 3, false
+\code{shard_side_frozen}). The change is implemented on branch \code{fix/r64-rank-only-start-check} (not merged), and
+there \code{user_start_unwalkable} is removed. This text describes \code{main}.
+\end{remark}
+
+\begin{remark}[Type 2 without a bad step]
+\code{start_rank} returns the full size when no step is bad. For type~2, a finite first factor of rank $\le1$ (no
+pole) is therefore reported as informative. Example: $\Mat(n)=\begin{psmallmatrix}n&1\\0&1\end{psmallmatrix}$ gives
+\code{start_rank} $=2$, but \code{start_factor_rank} $=1$, and the product $\Mat(0)\cdots\Mat(5)$ is
+$\begin{psmallmatrix}0&1\\0&1\end{psmallmatrix}$, which is frozen.
+\textbf{[check: possibly a gap in the start check; reported.]}
+\end{remark}
+
+% =====================================================================================================================
+\section{Seeds inside a hyperplane (R62)}\label{sec:c2:inside}
+
+If the start lies on walls and $\vd$ is parallel to them, the whole ray lies inside those walls. Stepping never
+leaves them, and the seed's shard is undetermined. Wall $i$ contains the ray if and only if
+\[
+  h_i(\vx)=0\quad\text{and}\quad \mathbf a_i\cdot\vd = 0 .
+\]
+This happens only when \emph{both} the start and the trajectory lie in the wall. Example: Sheevy's construction lies
+inside $\Sigma a-\Sigma b=4$ of \code{MeijerG(5,2,5,5,1)}.
+
+The rule (user, 2026-12-17) is that the seed ray is never dropped. RD asks for a second ray $\mathbf r$
+(\code{selected_shard_rays}) that points from the start into the intended shard, and sets
+\[
+  e_i = \sign(\mathbf a_i\cdot\mathbf r)\quad\text{for every wall } i \text{ containing the ray},
+\]
+keeping the signs found by stepping for all other walls. RD stops with an error, before any search, in three cases:
+(i)~no shard ray is given (the message names the seed and the walls); (ii)~$\mathbf a_i\cdot\mathbf r=0$ for some
+containing wall $i$, so $\mathbf r$ lies inside it as well; (iii)~the chosen cell has no lattice point, i.e.\ the
+MILP \eqref{eq:c2:milp} is infeasible.
+The seed is then walked from its given start, along $\vd$, in the chosen shard, for any number of walls. The previous
+modes (\code{'skip'}, and \code{'touching_shards'}, which searched every touching shard up to 4 walls and moved
+starts) were removed. With \code{CHECK_USER_START}, the start check of \cref{sec:c2:start} is also run along
+$\mathbf r$. If the chosen side cannot be walked into from the given start, RD emits \code{shard_side_frozen} and
+does not move the start.
+\impl{dreamer/extraction/extractor.py::ShardExtractor._hyperplanes_containing}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._shard_ray_encoding}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._check_shard_side}
+
+% =====================================================================================================================
+\section{Parameters}\label{sec:c2:params}
+
+All in \code{dreamer/configs/extraction.py} (\code{config.extraction}):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Knob & Default & Role\\
+\midrule
+\code{STRATEGY} & \code{'auto'} & \cref{sec:c2:strategy}\\
+\code{EXACT_TIMEOUT_SECONDS} & 3600 & deadline of exact under \code{'auto'}\\
+\code{EXACT_UNBOUNDED_CHECK} & \code{'lp'} & recession-cone LP, or \code{'lrs'}\\
+\code{EXACT_NUM_WORKERS} & 1 & parallel subtrees (LP backend, no symmetry)\\
+\code{HEURISTIC_TIMEOUT_SECONDS} & 3600 & time budget of ray shooting\\
+\code{HEURISTIC_NUM_RAYS} & \code{None} & optional cap on samples\\
+\code{HEURISTIC_MISSING_MASS} & $5\cdot10^{-4}$ & Good--Turing stop threshold\\
+\code{HEURISTIC_FACE_ALIGNED} & \code{True} & face-aligned phase\\
+\code{HEURISTIC_FACE_SUBSETS} / \code{_OFFSETS} & 200 / 50 & face-aligned sampling\\
+\code{HEURISTIC_WORKERS} & 0 (all cores) & shooting processes (result independent)\\
+\code{HEURISTIC_PARALLEL_AFTER_SECONDS} & 3.0 & pool start delay\\
+\code{HEURISTIC_REFINE_WITNESSES} & \code{False} & MILP polish of far witnesses\\
+\code{HEURISTIC_REFINE_L1_THRESHOLD} & 50 & which witnesses are polished\\
+\code{HEURISTIC_REFINE_WORKERS} & 0 (all cores) & refinement processes\\
+\code{IGNORE_DUPLICATE_SEARCHABLES} & \code{False} & one shard per symmetry orbit\\
+\code{CHECK_USER_START} & \code{True} & start check of seeds\\
+\code{LOAD_SHARD_CACHE} & \code{False} & reuse \code{<cmf>__shards.jsonl}\\
+\code{TRAJECTORY_CONSTRAINTS} & \code{None} & drop shards without a constrained direction\\
+\code{INIT_POINT_MAX_COORD} & 2 & \code{'legacy'} scan radius\\
+\bottomrule
+\end{tabular}
+\end{center}
+Fixed in the code: MILP box $B=10^6$; LP slack $\varepsilon=10^{-6}$; ray coordinates $|v_d|\le5$; batch $20\,000$;
+plateau patience $3$; start-check time cap $60$\,s; exact prefix $\le64$ steps.
+\endgroup
