@@ -56,8 +56,8 @@ class ExtractionConfig(Configurable):
                 "Wall-clock budget (seconds) for the exact extractor. "
                 "Under STRATEGY='auto': once this deadline passes the exact "
                 "extractor raises ExtractionTimeout and the heuristic takes "
-                "over.  Under STRATEGY='exact': the extractor raises on "
-                "timeout.  Ignored under STRATEGY='heuristic'. "
+                "over.  Under STRATEGY='exact': the run stops with an error "
+                "on timeout (no fallback).  Ignored under STRATEGY='heuristic'. "
                 "Default 3600 (1 hour)."
             )
         },
