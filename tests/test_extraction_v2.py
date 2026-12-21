@@ -518,6 +518,18 @@ class TestExtractionManager:
         with pytest.raises(RuntimeError, match="nope"):
             mgr.extract([])
 
+    def test_exact_only_has_a_deadline_and_stops_on_it(self):
+        """strategy='exact' gets the same deadline (EXACT_TIMEOUT_SECONDS, default 1 h, user 2026-12-21: "exact
+        progresses too slowly hangs so a timeout is needed"); on it the run stops with a clear error — no fallback."""
+        exact = _FakeExact(returns={(1,): np.array([1])})
+        t_before = time.time()
+        ExtractionManager(strategy="exact", exact=exact, timeout_seconds=30.0).extract([])  # type: ignore[arg-type]
+        assert exact.seen_deadline is not None and t_before + 29 <= exact.seen_deadline <= t_before + 31
+        mgr = ExtractionManager(strategy="exact", exact=_FakeExact(raises=cells.ExtractionTimeout("deadline")),
+                                timeout_seconds=0.01)  # type: ignore[arg-type]
+        with pytest.raises(RuntimeError, match="EXACT_TIMEOUT_SECONDS"):
+            mgr.extract([])
+
     def test_auto_uses_exact_with_an_absolute_deadline(self):
         """auto returns the exact result and hands exact a deadline of now + timeout (cooperative abort)."""
         exact = _FakeExact(returns={(1,): np.array([1])})
