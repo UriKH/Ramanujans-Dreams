@@ -218,3 +218,15 @@ class TestEndToEndStallFallback:
         assert method.best_delta == pytest.approx(0.42)
         # The discrete certificate ran (constant landscape -> stall -> fallback).
         assert method.used_discrete_fallback is True
+
+
+def test_update_turns_the_direction_by_the_step_size():
+    """The probes perturb the UNIT direction u, so the Adam step must be applied to u too: a step of 0.1 turns the
+    direction by ≈ atan(0.1) whatever the seed's length.  Added to the raw seed vector y (|y| = 100) it turned it by
+    only ≈ 0.001 rad, and the stall test (step vs. the minimal angle) compared a length with an angle
+    (BEHAVIOR_BUGS #9)."""
+    from dreamer.search.methods.gradient_ascent.spsa_adam_ascent import HybridSPSASearch
+    d = np.array([100.0, 0.0])
+    d_new = HybridSPSASearch._apply_step(d, np.array([0.0, 0.1]))
+    angle = np.arccos(d @ d_new / (np.linalg.norm(d) * np.linalg.norm(d_new)))
+    assert angle == pytest.approx(np.arctan(0.1), rel=1e-9)
