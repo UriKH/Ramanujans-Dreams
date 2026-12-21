@@ -3,8 +3,6 @@ import json
 import os
 from types import SimpleNamespace
 
-import pytest
-
 from dreamer.configs import config
 from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
 from dreamer.utils.storage.predicate_specs import parse_predicate_spec
@@ -59,33 +57,18 @@ def _nest(*recs):
 # Pure ranking helper
 # ---------------------------------------------------------------------------
 
-class TestRankInto:
-    def test_top_n_highest(self):
+def test_rank_into_top_n():
+    """``top N highest/lowest`` selects the N best / worst rows; rows without the metric are excluded."""
+    def rank(spec, records):
         target = set()
-        records = _nest(
-            _rec("a", "C", "S", 0.1), _rec("b", "C", "S", 0.9),
-            _rec("c", "C", "S", 0.5), _rec("d", "C", "S", 0.3),
-        )
-        sel = parse_predicate_spec("top 2 highest delta in shard")
-        Tier3PostProcessModV1._rank_into(target, records, sel, "pi")
-        assert target == {"b", "c"}
+        Tier3PostProcessModV1._rank_into(target, _nest(*records), parse_predicate_spec(spec), "pi")
+        return target
 
-    def test_top_n_lowest(self):
-        target = set()
-        records = _nest(*[_rec(k, "C", "S", d) for k, d in [("a", 0.1), ("b", 0.9), ("c", 0.5)]])
-        sel = parse_predicate_spec("top 1 lowest delta in shard")
-        Tier3PostProcessModV1._rank_into(target, records, sel, "pi")
-        assert target == {"a"}
-
-    def test_skips_missing_metric(self):
-        target = set()
-        records = _nest(
-            _rec("a", "C", "S", 0.5),
-            {"trajectory_id": "b", "constant": "pi"},  # no delta → excluded
-        )
-        sel = parse_predicate_spec("top 2 highest delta in shard")
-        Tier3PostProcessModV1._rank_into(target, records, sel, "pi")
-        assert target == {"a"}
+    rows = [_rec(k, "C", "S", d) for k, d in (("a", 0.1), ("b", 0.9), ("c", 0.5), ("d", 0.3))]
+    assert rank("top 2 highest delta in shard", rows) == {"b", "c"}
+    assert rank("top 1 lowest delta in shard", rows) == {"a"}
+    assert rank("top 2 highest delta in shard",
+                [_rec("a", "C", "S", 0.5), {"trajectory_id": "b", "constant": "pi"}]) == {"a"}
 
 
 # ---------------------------------------------------------------------------
@@ -94,18 +77,18 @@ class TestRankInto:
 
 class TestSurvivesAndContext:
     def test_survives_only_when_in_top_n(self):
+        """A trajectory survives the pre-skip only in the top-N set; a handler-only predicate always survives."""
         resolved = [("asymptotics", parse_predicate_spec("top 1 highest delta in shard"))]
         key = "top_1_highest_delta_in_shard"
         sets = {key: {"t1"}}
         assert Tier3PostProcessModV1._survives_top_n({"asymptotics"}, "t1", sets, resolved) is True
         assert Tier3PostProcessModV1._survives_top_n({"asymptotics"}, "t9", sets, resolved) is False
-
-    def test_handler_only_predicate_always_survives(self):
         resolved = [("relation", parse_predicate_spec("max_degree below 5"))]
         # Can't decide without the handler → must survive (worker decides).
         assert Tier3PostProcessModV1._survives_top_n({"relation"}, "t9", {}, resolved) is True
 
     def test_build_context_singleton_membership(self):
+        """The worker context carries only this trajectory's membership (singleton or empty), not the full set."""
         resolved = [("asymptotics", parse_predicate_spec("top 1 highest delta in shard"))]
         key = "top_1_highest_delta_in_shard"
         sets = {key: {"t1", "t2"}}
@@ -121,6 +104,7 @@ class TestSurvivesAndContext:
 
 class TestComputeTopNSets:
     def test_shard_and_cmf_scope(self, tmp_path, monkeypatch):
+        """Shard scope ranks within each shard; CMF scope pools all of the CMF's shards."""
         monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
 
         cmf = "myCMF"
@@ -148,20 +132,6 @@ class TestComputeTopNSets:
         assert sets[shard_sel.key] == {"b", "d"}
         # Whole CMF top 2 → 0.95 (d), 0.9 (b).
         assert sets[cmf_sel.key] == {"b", "d"}
-
-    def test_cmf_scope_pools_across_shards(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
-        cmf = "C2"
-        shard1 = _shard(cmf, (1, 1))
-        shard2 = _shard(cmf, (-1, -1))
-        _, sid1, _ = derive_cmf_and_shard_ids(shard1)
-        _, sid2, _ = derive_cmf_and_shard_ids(shard2)
-        _write_jsonl(os.path.join(str(tmp_path), sid1 + ".jsonl"),
-                     [_rec("a", cmf, sid1, 0.2), _rec("b", cmf, sid1, 0.3)])
-        _write_jsonl(os.path.join(str(tmp_path), sid2 + ".jsonl"),
-                     [_rec("c", cmf, sid2, 0.8), _rec("d", cmf, sid2, 0.1)])
-
-        mod = Tier3PostProcessModV1({_const("pi"): [shard1, shard2]})
-        cmf_sel = parse_predicate_spec("top 1 highest delta in cmf")
-        sets = mod._compute_top_n_sets([cmf_sel])
-        assert sets[cmf_sel.key] == {"c"}  # global max 0.8 lives in shard2
+        # Whole CMF top 1 → the global max 0.95, which lives in shard2.
+        top1 = parse_predicate_spec("top 1 highest delta in cmf")
+        assert mod._compute_top_n_sets([top1])[top1.key] == {"d"}

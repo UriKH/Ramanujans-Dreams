@@ -22,7 +22,7 @@ Process model:
     the trajectory at the row's own walk depth, seeds the handler with the
     row's Tier-1 values and computes only the missing / stale attributes
     (``attributes_patch``); tasks from all shards share the pool
-    (``chunksize`` 1 → dynamic load balancing over every core).
+    (one task at a time → dynamic load balancing over every core).
 
   Write (main process — single writer)
     Each returned patch is appended through a ``BufferedJsonlWriter`` with

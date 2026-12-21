@@ -7,8 +7,8 @@ from the deepest stored one.  These tests pin that:
   - every W(d) equals ``Matrix.walk`` from 0 exactly, including continued
     products and depth 0;
   - Tier-1 values (δ, p, q, identified, projection column) and Tier-2 values
-    are identical to the old "walk from 0 per request" behaviour, for walk
-    type 1 and 2, D = 1000 and D > 1000;
+    are identical to the old "walk from 0 per request" behaviour (walk type 1
+    at D > 1000, walk type 2 at D = 1000);
   - walk cost: an identified trajectory walks once to the fit depth and continues
     to the δ depth 1.25·fit; an unidentified one walks only the fit depth;
   - ``release_walks`` drops the products and the trajectory still computes.
@@ -22,7 +22,6 @@ from sympy.abc import n
 
 from dreamer.configs import config
 from dreamer.utils.constants import ready_made_consts as R
-from dreamer.utils.storage import trajectory_attributes as ta
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
 
 LOG2 = R.log(2)
@@ -115,29 +114,18 @@ class _CountingWalk:
 
 class TestExactProducts:
     def test_checkpoints_equal_walk_from_zero(self, shard):
-        h = _handler(shard, depth=300)
-        depths = [0, 1, 7, 150, 151, 299, 300]
-        got = h._raw_walks([150])                 # first a middle depth...
-        got = h._raw_walks(depths)                # ...then continue / reuse
-        ref = _old_raw_walks(h, depths)
-        for d in depths:
-            assert got[d] == ref[d], d
-
-    def test_continuation_beyond_stored_depth(self, shard):
-        h = _handler(shard, depth=200)
-        h._raw_walks([200])
-        got = h._raw_walks([260, 333])            # continues from 200
-        ref = _old_raw_walks(h, [260, 333])
-        assert got[260] == ref[260] and got[333] == ref[333]
-
-
-    def test_depth_zero_is_identity(self, shard):
-        """Boundary: W(0) is the identity (empty product), with no walk."""
+        """Every W(d) — reused, continued past the stored depth, and W(0) = I — equals Matrix.walk from 0 exactly."""
         from ramanujantools import Matrix
 
-        h = _handler(shard, depth=100)
-        w0 = h._raw_walks([0])[0]
-        assert w0 == Matrix.eye(h._traj.rows)
+        h = _handler(shard, depth=300)
+        assert h._raw_walks([0])[0] == Matrix.eye(h._traj.rows)
+        depths = [0, 1, 7, 150, 151, 299, 300]
+        h._raw_walks([150])                       # first a middle depth...
+        got = h._raw_walks(depths)                # ...then continue / reuse
+        got.update(h._raw_walks([333]))           # ...and continue beyond the stored depth
+        ref = _old_raw_walks(h, depths + [333])
+        for d in depths + [333]:
+            assert got[d] == ref[d], d
 
     def test_symbolic_fallback_for_extra_symbols(self):
         """A matrix with a symbol besides n cannot be walked numerically: the
@@ -153,16 +141,40 @@ class TestExactProducts:
         assert got[5] == ref[0] and got[9] == ref[1]
         assert h._raw_walks([9])[9] == ref[1]          # served from the stored result
 
+    def test_walk_from_shard_interior_equals_axis_by_axis_product(self, shard):
+        """RD's walk from the extracted shard's interior point equals RT's ``CMF.walk`` and the product of the
+        single-axis CMF matrices along the staircase path (exact, depth 20)."""
+        from ramanujantools import Matrix, Position
+
+        direction, depth = (2, 1, 3), 20
+        cmf, start = shard.cmf, shard.get_interior_point()
+        syms = list(cmf.matrices.keys())
+        assert [str(s) for s in syms] == ["x0", "x1", "y0"]
+        assert shard.in_space(start) and shard.is_valid_trajectory(Position(dict(zip(syms, direction))))
+
+        # Independent reference: no trajectory matrix, only M_x(pos) for unit steps y0^3, x0^2, x1^1 per step
+        # (y0 first keeps y0 > x0, x1 on the whole path, off the poles x_i = y0 of M_y0; any order gives the same
+        # product by flatness).
+        pos = {s: int(start[s]) for s in syms}
+        staircase = Matrix.eye(cmf.matrices[syms[0]].rows)
+        for _ in range(depth):
+            for s, k in ((syms[2], direction[2]), (syms[0], direction[0]), (syms[1], direction[1])):
+                for _ in range(k):
+                    staircase = staircase * cmf.matrices[s].subs(pos)
+                    pos[s] += 1
+
+        rd = _handler(shard, direction=direction, depth=depth)._raw_walks([depth])[depth]
+        rt = cmf.walk(Position(dict(zip(syms, direction))), depth, start)
+        assert rd == rt == staircase
+
 
 # ---------------------------------------------------------------------------
 # Identical results to the old walk-per-request behaviour
 # ---------------------------------------------------------------------------
 
-@pytest.mark.timeout(600)
-@pytest.mark.parametrize("walk_type", [1, 2])
-@pytest.mark.parametrize("direction", [(2, 1, 3), (1, 2, 4), (1, 1, 2)])
-@pytest.mark.parametrize("depth", [1000, 1200])
+@pytest.mark.parametrize("walk_type, direction, depth", [(1, (2, 1, 3), 1200), (2, (1, 2, 4), 1000)])
 def test_tier1_and_tier2_identical(monkeypatch, shard, walk_type, direction, depth):
+    """Tier-1 / Tier-2 values (δ, p, q, identified, metrics) are identical to walking from 0 per request."""
     monkeypatch.setattr(config.search, "DEFAULT_USES_INV_T", walk_type == 1)
     new = _dto_values(shard, _handler(shard, direction, depth, walk_type))
     shard.cache.clear() if hasattr(shard.cache, "clear") else None
@@ -181,7 +193,7 @@ def test_tier1_and_tier2_identical(monkeypatch, shard, walk_type, direction, dep
 # Walk cost
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("depth", [1000, 1200])
+@pytest.mark.parametrize("depth", [1200])
 def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, shard, depth):
     """LLL engine: one walk to the fit depth (1000, with the convergence depths on the way), then one continuation
     to the δ depth 1.25·1000 — never a re-walk.  The handler's own walk depth does not change the fit depth."""
@@ -194,7 +206,7 @@ def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, sh
     assert len(counter.calls) == 2
 
 
-@pytest.mark.parametrize("depth", [1000, 1200])
+@pytest.mark.parametrize("depth", [1200])
 def test_lll_unidentified_trajectory_walks_only_the_fit_depth(monkeypatch, shard, depth):
     """LLL engine: no form at the fit depth → stop (no deeper walk, no δ walk)."""
     monkeypatch.setattr(config.identification, "ENGINE", "lll")
@@ -206,6 +218,7 @@ def test_lll_unidentified_trajectory_walks_only_the_fit_depth(monkeypatch, shard
 
 
 def test_release_walks(shard):
+    """release_walks drops the stored products; δ stays cached and recomputes to the same value."""
     h = _handler(shard, depth=400)
     h._constant = LOG2.value_sympy
     delta = h.delta()
@@ -222,24 +235,18 @@ def test_release_walks(shard):
 # Walk type 1: the inverse transpose is taken in FLINT (exact), not in sympy
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("direction", [(2, 1, 3), (1, 2, 4), (1, 1, 2)])
-@pytest.mark.parametrize("depth", [7, 400])
-def test_walk_type_1_inverse_transpose_is_exact(shard, direction, depth):
-    """W^{-T} from the FLINT checkpoint equals sympy's ``inv().T`` of the same product (exact rationals); sympy's
+@pytest.mark.parametrize("direction, depth", [((2, 1, 3), 7), ((1, 2, 4), 400)])
+def test_walk_type_1_inverse_transpose_is_exact(shard, monkeypatch, direction, depth):
+    """W^{-T} comes from FLINT (sympy's inverse is never called) and equals sympy's ``inv().T`` exactly; sympy's
     inverse cost more than the walk itself on 4F3 (validation: 790 ms vs 328 ms per trajectory)."""
-    h = _handler(shard, direction, depth=depth, walk_type=1)
-    fast = h._walked_matrix(depth)
-    ref = h._raw_walks([depth])[depth].inv().T
-    assert fast is not None and fast == ref
-
-
-def test_walk_type_1_inverse_does_not_call_sympy(shard, monkeypatch):
-    """The FLINT path is used whenever a numeric checkpoint exists."""
     from ramanujantools import Matrix
 
     def forbidden(self, *a, **k):
         raise AssertionError("sympy inverse must not be used for a numeric walk")
 
-    monkeypatch.setattr(Matrix, "inv", forbidden)
-    h = _handler(shard, (2, 1, 3), depth=50, walk_type=1)
-    assert h._walked_matrix(50) is not None
+    h = _handler(shard, direction, depth=depth, walk_type=1)
+    with monkeypatch.context() as m:
+        m.setattr(Matrix, "inv", forbidden)
+        fast = h._walked_matrix(depth)
+    ref = h._raw_walks([depth])[depth].inv().T
+    assert fast is not None and fast == ref

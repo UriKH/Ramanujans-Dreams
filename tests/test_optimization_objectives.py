@@ -14,76 +14,54 @@ from dreamer.utils.storage.optimization_objectives import (
 )
 
 
-class TestRegistry:
-    def test_builtin_objectives_present_and_maximise(self):
-        for name in ("delta", "convergence_rate"):
-            assert is_valid_objective(name)
-            assert get_objective(name).direction == "max"
-
-    def test_unknown_objective_raises(self):
-        assert not is_valid_objective("not_an_objective")
-        with pytest.raises(KeyError, match="Unknown optimization objective"):
-            get_objective("not_an_objective")
-
-    def test_default_system_objective_is_valid(self):
-        from dreamer.configs.system import sys_config
-        assert is_valid_objective(sys_config.OPTIMIZATION_OBJECTIVE)
-
-    def test_objective_metric_attribute(self):
-        # δ is a core column → no extra metric to compute; others are their own key.
-        assert objective_metric_attribute("delta") is None
-        assert objective_metric_attribute("convergence_rate") == "convergence_rate"
-
-    def test_display_label(self):
-        assert objective_display_label("delta") == "δ"
-        assert objective_display_label("convergence_rate") == "convergence_rate"
+def test_registry():
+    """δ and convergence_rate are registered maximised objectives (the default is valid); unknown names raise."""
+    from dreamer.configs.system import sys_config
+    for name in ("delta", "convergence_rate"):
+        assert is_valid_objective(name)
+        assert get_objective(name).direction == "max"
+    assert is_valid_objective(sys_config.OPTIMIZATION_OBJECTIVE)
+    assert not is_valid_objective("not_an_objective")
+    with pytest.raises(KeyError, match="Unknown optimization objective"):
+        get_objective("not_an_objective")
 
 
-class TestSignedScore:
-    def test_max_passes_through(self):
-        assert signed_score("delta", 1.5) == 1.5
-
-    def test_none_propagates(self):
-        assert signed_score("delta", None) is None
-
-    def test_min_direction_is_negated(self):
-        OBJECTIVES["_tmp_min"] = Objective("_tmp_min", "min")
-        try:
-            assert signed_score("_tmp_min", 3.0) == -3.0
-        finally:
-            del OBJECTIVES["_tmp_min"]
+def test_metric_attribute_and_label():
+    """δ is a core column (no extra metric to compute, label δ); other objectives are their own column."""
+    assert objective_metric_attribute("delta") is None
+    assert objective_metric_attribute("convergence_rate") == "convergence_rate"
+    assert objective_display_label("delta") == "δ"
+    assert objective_display_label("convergence_rate") == "convergence_rate"
 
 
-class TestScoreRecord:
-    """The shared per-(trajectory, constant) flat-record scorer."""
+@pytest.fixture
+def min_objective():
+    """A temporary minimised objective."""
+    OBJECTIVES["_tmp_min"] = Objective("_tmp_min", "min")
+    yield "_tmp_min"
+    del OBJECTIVES["_tmp_min"]
 
-    def test_reads_delta_core_column(self):
-        rec = {"delta": 0.5, "identified": True}
-        assert score_record(rec, "delta") == (0.5, True)
 
-    def test_reads_flat_metric_column(self):
-        rec = {"convergence_rate": 0.4, "identified": True}
-        assert score_record(rec, "convergence_rate") == (0.4, True)
+def test_signed_score(min_objective):
+    """Scores of a max objective pass through, of a min objective are negated; None propagates."""
+    assert signed_score("delta", 1.5) == 1.5
+    assert signed_score("delta", None) is None
+    assert signed_score(min_objective, 3.0) == -3.0
 
-    def test_missing_column_returns_none(self):
-        # No convergence_rate column at all → recompute signal.
-        assert score_record({"delta": 0.1, "identified": True}, "convergence_rate") is None
 
-    def test_present_but_nonfinite_maps_to_worst(self):
-        rec = {"convergence_rate": None, "identified": False}
-        assert score_record(rec, "convergence_rate") == (float("-inf"), False)
-        rec2 = {"delta": float("-inf"), "identified": False}
-        assert score_record(rec2, "delta") == (float("-inf"), False)
+def test_score_record():
+    """A flat row is scored from its δ / metric column; a missing column means "recompute" (None); a present but
+    non-finite value is the worst score."""
+    assert score_record({"delta": 0.5, "identified": True}, "delta") == (0.5, True)
+    assert score_record({"convergence_rate": 0.4, "identified": True}, "convergence_rate") == (0.4, True)
+    assert score_record({"delta": 0.1, "identified": True}, "convergence_rate") is None
+    assert score_record({"convergence_rate": None, "identified": False}, "convergence_rate") == (float("-inf"), False)
+    assert score_record({"delta": float("-inf"), "identified": False}, "delta") == (float("-inf"), False)
 
-    def test_min_objective_record_is_negated(self):
-        OBJECTIVES["_tmp_min"] = Objective("_tmp_min", "min")
-        try:
-            rec = {"_tmp_min": 2.0, "identified": True}
-            assert score_record(rec, "_tmp_min") == (-2.0, True)
-        finally:
-            del OBJECTIVES["_tmp_min"]
 
-    def test_record_raw_value(self):
-        assert record_raw_value({"convergence_rate": 0.4}, "convergence_rate") == 0.4
-        assert record_raw_value({}, "convergence_rate") is None
-        assert record_raw_value({"convergence_rate": None}, "convergence_rate") is None
+def test_min_objective_record_and_raw_value(min_objective):
+    """A min objective's record score is negated; ``record_raw_value`` returns the stored value or None."""
+    assert score_record({min_objective: 2.0, "identified": True}, min_objective) == (-2.0, True)
+    assert record_raw_value({"convergence_rate": 0.4}, "convergence_rate") == 0.4
+    assert record_raw_value({}, "convergence_rate") is None
+    assert record_raw_value({"convergence_rate": None}, "convergence_rate") is None

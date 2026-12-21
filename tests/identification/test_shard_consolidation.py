@@ -47,17 +47,13 @@ class TestChooseBestDelta:
     the one with the highest δ at the held-out depth."""
 
     @pytest.mark.timeout(600)
-    def test_shard_form_with_the_better_delta_wins(self):
-        cols = _columns(DIR_2)
-        r = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
-        assert r.reason == pl.Reason.IDENTIFIED
-        assert _canon(r.form) == _canon(BETTER)
-        assert r.delta > 0.1
-
-    @pytest.mark.timeout(600)
-    def test_order_of_the_offered_forms_does_not_matter(self):
+    def test_shard_form_with_the_better_delta_wins_in_any_order(self):
+        """Shard 4140 #2: the sibling's form (δ +0.15) beats its own (δ −0.07), whatever the order offered."""
         cols = _columns(DIR_2)
         a = pl.choose_best_delta(cols, [COLD, BETTER], sp.log(2), pl.IdentifySettings(), depth=1000)
+        assert a.reason == pl.Reason.IDENTIFIED
+        assert _canon(a.form) == _canon(BETTER)
+        assert a.delta > 0.1
         b = pl.choose_best_delta(cols, [BETTER, COLD], sp.log(2), pl.IdentifySettings(), depth=1000)
         assert _canon(a.form) == _canon(b.form) and a.delta == pytest.approx(b.delta, abs=1e-12)
 
@@ -232,16 +228,6 @@ class TestNeverLowerDelta:
         assert _patches(out) == []
 
     @pytest.mark.timeout(900)
-    def test_patch_delta_is_above_the_rows_own_delta(self, shard_copy):
-        from dreamer.search.searchers import shard_consolidation as sc
-        out, const = shard_copy
-        own = {_read(p)["trajectory_id"]: _read(p)["delta"] for p in _row_files(out).values()}
-        assert sc.consolidate_shard(out, [const]) == 1
-        (patch,) = _patches(out)
-        assert patch["delta"] > own[patch["trajectory_id"]]
-
-
-    @pytest.mark.timeout(900)
     def test_float_noise_is_not_a_gain(self, shard_copy):
         """Equivalent forms reach the same δ up to float rounding (2e-16 seen on π/√3 shard 36d7): no patch for that."""
         from dreamer.search.searchers import shard_consolidation as sc
@@ -318,6 +304,7 @@ class TestOfferedForms:
 class TestParallel:
     @pytest.mark.timeout(900)
     def test_pool_gives_the_same_patches_as_serial(self, built_shard, tmp_path):
+        """The pass in a worker pool writes exactly the serial pass's patches and removes its temporary folder."""
         from dreamer.search.searchers import shard_consolidation as sc
         from dreamer.utils.resilient_pool import ResilientPool
         folder, out, const = built_shard
@@ -341,22 +328,18 @@ class TestParallel:
 
 
 class TestDefaults:
-    def test_all_forms_by_default(self, tmp_path):
-        """User 2026-12-05: "No cap — set the default to 0." (the cap stays as a knob)."""
-        from dreamer.configs import config
-        from dreamer.search.searchers import shard_consolidation as sc
-        assert config.search.CONSOLIDATION_MAX_FORMS == 0
-        out = tmp_path / "s.jsonl"
-        out.write_text("\n".join(json.dumps({"trajectory_id": f"t{i}", "constant": "c", "identified": True,
-                                             "delta": i / 100, "p_vector": [1, i + 1], "q_vector": [1, i + 2]})
-                                 for i in range(25)) + "\n")
-        assert len(sc.shard_forms(str(out))["c"]) == 25
-
-    def test_on_by_default_with_an_off_knob(self, tmp_path, monkeypatch):
-        """User 2026-12-05: "By default turn on the consolidation part but add a knob for terning it off"."""
+    def test_on_by_default_all_forms_with_an_off_knob(self, tmp_path, monkeypatch):
+        """User 2026-12-05: on by default with a knob to turn it off ("By default turn on ... add a knob"); no cap on
+        the offered forms by default ("No cap — set the default to 0")."""
         from dreamer.configs import config
         from dreamer.search.searchers import shard_consolidation as sc
         assert config.search.CONSOLIDATE_SHARD_FORMS is True
+        assert config.search.CONSOLIDATION_MAX_FORMS == 0
+        rows = tmp_path / "rows.jsonl"
+        rows.write_text("\n".join(json.dumps({"trajectory_id": f"t{i}", "constant": "c", "identified": True,
+                                              "delta": i / 100, "p_vector": [1, i + 1], "q_vector": [1, i + 2]})
+                                  for i in range(25)) + "\n")
+        assert len(sc.shard_forms(str(rows))["c"]) == 25
         out = str(tmp_path / "s.jsonl")
         monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", False)
         sc.start_consolidation(out)

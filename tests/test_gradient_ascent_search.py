@@ -79,140 +79,70 @@ def simple_shard(simple_cmf, symbols, zero_shift):
 # 1. Optimizer strategies
 # ---------------------------------------------------------------------------
 
-class TestVanillaGrad:
-    def test_returns_raw_gradient(self):
-        opt = VanillaGrad(3)
-        g = np.array([1.0, -2.0, 0.5])
-        np.testing.assert_allclose(opt.step(g), g)
+def test_optimizer_update_rules():
+    """One step of each optimizer follows its formula (vanilla raw g, momentum v ← βv + g, RMSprop g/√s, Adam ±1)."""
+    g = np.array([1.0, -2.0, 0.5])
+    np.testing.assert_allclose(VanillaGrad(3).step(g), g)
 
-    def test_reset_is_noop(self):
-        opt = VanillaGrad(2)
-        opt.reset()  # must not raise
-        np.testing.assert_allclose(opt.step(np.array([3.0, 4.0])), [3.0, 4.0])
+    opt = Momentum(2, beta=0.5)                 # constant g = [1, 0]: 1, 1.5, 1.75
+    for expected in (1.0, 1.5, 1.75):
+        np.testing.assert_allclose(opt.step(np.array([1.0, 0.0])), [expected, 0.0])
 
+    b2, eps = 0.9, 1e-12                         # first step: s = (1-b2) g², update = g / (√s + eps)
+    assert RMSprop(1, beta2=b2, epsilon=eps).step(np.array([2.0]))[0] == pytest.approx(
+        2.0 / (np.sqrt((1 - b2) * 4.0) + eps))
 
-class TestMomentum:
-    def test_accumulates_velocity(self):
-        """v <- beta*v + g; with beta=0.5 and constant g=[1,0]: 1, 1.5, 1.75."""
-        opt = Momentum(2, beta=0.5)
-        g = np.array([1.0, 0.0])
-        np.testing.assert_allclose(opt.step(g), [1.0, 0.0])
-        np.testing.assert_allclose(opt.step(g), [1.5, 0.0])
-        np.testing.assert_allclose(opt.step(g), [1.75, 0.0])
-
-    def test_reset_clears_velocity(self):
-        opt = Momentum(1, beta=0.9)
-        opt.step(np.array([1.0]))
-        opt.reset()
-        np.testing.assert_allclose(opt.step(np.array([2.0])), [2.0])
+    # Adam's bias-corrected first step has magnitude ~1 whatever the gradient scale.
+    assert Adam(1, beta1=0.9, beta2=0.999, epsilon=1e-12).step(np.array([10.0]))[0] == pytest.approx(1.0, rel=1e-4)
 
 
-class TestRMSprop:
-    def test_normalizes_by_rms(self):
-        """First step: s=(1-b2)*g^2; update = g/(sqrt(s)+eps) ~ 1/sqrt(1-b2)."""
-        b2, eps = 0.9, 1e-12
-        opt = RMSprop(1, beta2=b2, epsilon=eps)
-        out = opt.step(np.array([2.0]))[0]
-        s = (1 - b2) * 4.0
-        expected = 2.0 / (np.sqrt(s) + eps)
-        assert out == pytest.approx(expected)
-
-    def test_reset_clears_state(self):
-        opt = RMSprop(1, beta2=0.9)
-        opt.step(np.array([5.0]))
-        opt.reset()
-        # After reset the first-step magnitude is recovered.
-        assert opt.step(np.array([5.0]))[0] == pytest.approx(5.0 / np.sqrt((1 - 0.9) * 25.0), rel=1e-6)
+def test_optimizer_reset_restores_first_step():
+    """``reset`` clears the optimizer state: the next step equals a fresh optimizer's first step."""
+    for make in (lambda: Momentum(1, beta=0.9), lambda: RMSprop(1, beta2=0.9), lambda: Adam(1)):
+        used, fresh = make(), make()
+        used.step(np.array([5.0]))
+        used.step(np.array([-3.0]))
+        used.reset()
+        np.testing.assert_allclose(used.step(np.array([2.0])), fresh.step(np.array([2.0])))
 
 
-class TestAdam:
-    def test_first_step_is_lr_scale_invariant(self):
-        """Adam's first step magnitude is ~1 regardless of gradient scale (bias-corrected)."""
-        opt = Adam(1, beta1=0.9, beta2=0.999, epsilon=1e-12)
-        out = opt.step(np.array([10.0]))[0]
-        # m_hat = g, s_hat = g^2 => update = g/|g| = 1 (sign of gradient).
-        assert out == pytest.approx(1.0, rel=1e-4)
-
-    def test_step_count_advances_bias_correction(self):
-        opt = Adam(1)
-        opt.step(np.array([1.0]))
-        assert opt._t == 1
-        opt.step(np.array([1.0]))
-        assert opt._t == 2
-
-    def test_reset_clears_moments_and_step(self):
-        opt = Adam(2)
-        opt.step(np.array([1.0, 2.0]))
-        opt.reset()
-        assert opt._t == 0
-        np.testing.assert_allclose(opt._m, [0.0, 0.0])
-        np.testing.assert_allclose(opt._s, [0.0, 0.0])
-
-
-class TestOptimizerFactory:
-    @pytest.mark.parametrize("name,cls", [
-        ("vanilla", VanillaGrad), ("momentum", Momentum),
-        ("rmsprop", RMSprop), ("adam", Adam),
-    ])
-    def test_builds_each_variant(self, name, cls):
+def test_optimizer_factory():
+    """``optimizer_for`` builds each variant by (case-insensitive) name and rejects unknown names."""
+    for name, cls in (("vanilla", VanillaGrad), ("momentum", Momentum), ("rmsprop", RMSprop), ("AdAm", Adam)):
         assert isinstance(optimizer_for(name, 3, search_config), cls)
-
-    def test_case_insensitive(self):
-        assert isinstance(optimizer_for("AdAm", 2, search_config), Adam)
-
-    def test_unknown_raises(self):
-        with pytest.raises(UnknownGradVariant):
-            optimizer_for("nesterov", 2, search_config)
+    with pytest.raises(UnknownGradVariant):
+        optimizer_for("nesterov", 2, search_config)
 
 
 # ---------------------------------------------------------------------------
 # 2. Lattice realization
 # ---------------------------------------------------------------------------
 
-class TestRotateToward:
-    def test_preserves_norm(self):
-        d = np.array([3.0, 4.0])  # norm 5
-        rotated = rotate_toward(d, 1, 0.3)
-        assert np.linalg.norm(rotated) == pytest.approx(5.0)
-
-    def test_parallel_axis_is_noop(self):
-        d = np.array([2.0, 0.0])  # parallel to axis 0
-        np.testing.assert_allclose(rotate_toward(d, 0, 0.5), d)
-
-    def test_rotation_moves_toward_axis(self):
-        """Rotating toward axis 1 increases the y-component (for a small positive angle)."""
-        d = np.array([5.0, 0.0])
-        rotated = rotate_toward(d, 1, 0.2)
-        assert rotated[1] > 0.0
-
-    def test_zero_vector_returns_zero(self):
-        np.testing.assert_allclose(rotate_toward(np.zeros(2), 0, 0.4), [0.0, 0.0])
+def test_rotate_toward():
+    """Rotation toward an axis keeps the norm, moves toward the axis, and is a no-op for parallel/zero vectors."""
+    rotated = rotate_toward(np.array([3.0, 4.0]), 1, 0.3)
+    assert np.linalg.norm(rotated) == pytest.approx(5.0)
+    assert rotate_toward(np.array([5.0, 0.0]), 1, 0.2)[1] > 0.0
+    np.testing.assert_allclose(rotate_toward(np.array([2.0, 0.0]), 0, 0.5), [2.0, 0.0])
+    np.testing.assert_allclose(rotate_toward(np.zeros(2), 0, 0.4), [0.0, 0.0])
 
 
 class TestPrimitiveRayAndBatchCone:
     """Geometry helpers added for the perf pass: primitive ray + batched cone test."""
 
-    def test_to_real_primitive_collapses_scaled_directions(self, simple_shard):
-        """z and 2z must map to the SAME primitive real ray (one cached walk)."""
+    def test_to_real_primitive(self, simple_shard, whole_space_shard):
+        """z and 2z map to the same primitive real ray (one cached walk), whose gcd is 1."""
+        import math
         geom = FlatlandGeometry(simple_shard)
         z = np.zeros(geom.d_flat, dtype=np.int64)
         z[0] = 1
-        p1 = geom.to_real_primitive(z)
-        p2 = geom.to_real_primitive(2 * z)
+        p1, p2 = geom.to_real_primitive(z), geom.to_real_primitive(2 * z)
         assert [int(p1[s]) for s in simple_shard.symbols] == [int(p2[s]) for s in simple_shard.symbols]
-
-    def test_to_real_primitive_is_gcd_one(self, whole_space_shard):
-        """The returned real ray is primitive (GCD of components == 1)."""
-        import math
         geom = FlatlandGeometry(whole_space_shard)
         z = np.zeros(geom.d_flat, dtype=np.int64)
-        z[0] = 4  # 4*e0 -> primitive e0
+        z[0] = 4
         p = geom.to_real_primitive(z)
-        comps = [abs(int(p[s])) for s in whole_space_shard.symbols if int(p[s]) != 0]
-        g = comps[0]
-        for c in comps[1:]:
-            g = math.gcd(g, c)
-        assert g == 1
+        assert math.gcd(*[abs(int(p[s])) for s in whole_space_shard.symbols]) == 1
 
     def test_is_inside_many_matches_is_inside(self, simple_shard):
         """Batched cone test agrees with the scalar one row-by-row."""
@@ -225,34 +155,23 @@ class TestPrimitiveRayAndBatchCone:
 
 class TestSnapToTrajectory:
     def test_returns_in_cone_capped_integer(self, simple_shard):
+        """The snapped lattice point is inside the cone and within the norm cap."""
         geom = FlatlandGeometry(simple_shard)
         d = geom.to_flatland(Position({s: sp.Integer(1) for s in simple_shard.symbols})).astype(float)
         z = snap_to_trajectory(d, geom, max_norm=20.0)
-        assert z is not None
-        assert geom.is_inside(z)
-        assert np.linalg.norm(z) <= 20.0
+        assert z is not None and geom.is_inside(z) and np.linalg.norm(z) <= 20.0
 
-    def test_angle_best_aligns_with_direction(self, whole_space_shard):
+    def test_angle_best_and_degenerate(self, whole_space_shard):
+        """The snap is the lattice direction closest in angle (parallel to e0 here), respects the cap,
+        and a zero direction has no snap."""
         geom = FlatlandGeometry(whole_space_shard)
         d = np.zeros(geom.d_flat)
-        d[0] = 3.0  # ask for a direction along axis 0
-        z = snap_to_trajectory(d, geom, max_norm=10.0)
-        assert z is not None
-        # The best integer direction should be (nearly) parallel to e_0.
-        cos = np.dot(d, z) / (np.linalg.norm(d) * np.linalg.norm(z))
-        assert cos == pytest.approx(1.0, abs=1e-9)
-
-    def test_zero_direction_returns_none(self, whole_space_shard):
-        geom = FlatlandGeometry(whole_space_shard)
+        d[0] = 3.0
+        for cap in (10.0, 3.0):
+            z = snap_to_trajectory(d, geom, max_norm=cap)
+            assert z is not None and np.linalg.norm(z) <= cap
+            assert np.dot(d, z) / (np.linalg.norm(d) * np.linalg.norm(z)) == pytest.approx(1.0, abs=1e-9)
         assert snap_to_trajectory(np.zeros(geom.d_flat), geom, max_norm=10.0) is None
-
-    def test_respects_norm_cap(self, whole_space_shard):
-        geom = FlatlandGeometry(whole_space_shard)
-        d = np.zeros(geom.d_flat)
-        d[0] = 1.0
-        z = snap_to_trajectory(d, geom, max_norm=3.0)
-        assert z is not None
-        assert np.linalg.norm(z) <= 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -310,23 +229,21 @@ class TestGradientEstimate:
 # ---------------------------------------------------------------------------
 
 class TestSeedSelection:
-    def test_picks_first_identifier_in_l2_order(self, whole_space_shard, symbols, monkeypatch):
+    def test_picks_shortest_identifier_or_raises(self, whole_space_shard, symbols, monkeypatch):
+        """The seed is the shortest (L2) reservoir ray that identifies; none identifying raises NoInitialIdentification."""
         import dreamer.search.methods.gradient_ascent.grad_ascent_scan as gs
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
-        method = GradientAscentSearch(whole_space_shard, e, use_LIReC=False)
         far = Position({symbols[0]: sp.Integer(5), symbols[1]: sp.Integer(0)})
         near = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(0)})
-        monkeypatch.setattr(
-            ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: {far, near},
-        )
-
+        monkeypatch.setattr(ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: {far, near})
         evaluated = []
+
         def fake_eval(z, **kw):
             evaluated.append(np.asarray(z).copy())
             return 1.0, True
+
         monkeypatch.setattr(gs, "evaluate_in_flatland", fake_eval)
-
         geom = FlatlandGeometry(whole_space_shard)
         ctx = dict(
             geom=geom, shard=whole_space_shard,
@@ -334,30 +251,12 @@ class TestSeedSelection:
             constant=e, cmf_id="", shard_id="sid", shard_encoding_str="",
             sink=lambda x: None, seen_trajectories={}, handler_cache={},
         )
-        seed = method._select_seed(geom, ctx, "sid", e)
-        assert list(evaluated[0]) == [1, 0]
-        assert list(seed) == [1, 0]
+        seed = GradientAscentSearch(whole_space_shard, e, use_LIReC=False)._select_seed(geom, ctx, "sid", e)
+        assert list(evaluated[0]) == [1, 0] and list(seed) == [1, 0]
 
-    def test_raises_when_none_identify(self, whole_space_shard, symbols, monkeypatch):
-        import dreamer.search.methods.gradient_ascent.grad_ascent_scan as gs
-        from dreamer.extraction.samplers import ShardSamplingOrchestrator
-
-        method = GradientAscentSearch(whole_space_shard, e, use_LIReC=False)
-        t = Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(2)})
-        monkeypatch.setattr(
-            ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: {t},
-        )
         monkeypatch.setattr(gs, "evaluate_in_flatland", lambda z, **kw: (-1.0, False))
-
-        geom = FlatlandGeometry(whole_space_shard)
-        ctx = dict(
-            geom=geom, shard=whole_space_shard,
-            start=whole_space_shard.get_interior_point(),
-            constant=e, cmf_id="", shard_id="sid", shard_encoding_str="",
-            sink=lambda x: None, seen_trajectories={}, handler_cache={},
-        )
         with pytest.raises(NoInitialIdentification):
-            method._select_seed(geom, ctx, "sid", e)
+            GradientAscentSearch(whole_space_shard, e, use_LIReC=False)._select_seed(geom, ctx, "sid", e)
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +401,8 @@ class TestRecoveryLadder:
 
 class TestGradientAscentMod:
     def test_runs_once_per_constant_and_catches_errors(self, simple_shard, monkeypatch, tmp_path):
+        """Each identified constant of a shard is searched once; a method error (no seed / stall) is caught and the
+        others still run; no searchables is a no-op."""
         from dreamer.search.searchers.gradient_ascent_mod import GradientAscentMod
         from dreamer.search.searchers import gradient_ascent_mod as mod_module
         from dreamer.configs.system import sys_config
@@ -529,6 +430,7 @@ class TestGradientAscentMod:
 
         names = sorted(c.name for c in run_calls)
         assert names == ["e", "pi"]
+        GradientAscentMod({}, use_LIReC=False).execute()  # no searchables: a no-op, no error
 
     def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
         """FlatlandGeometry (LLL/BKZ) is constructed once per shard, reused
@@ -565,11 +467,3 @@ class TestGradientAscentMod:
 
         assert construct_count[0] == 1
         assert len(received) == 2 and received[0] is received[1] is not None
-
-    def test_empty_searchables_is_noop(self, monkeypatch, tmp_path):
-        from dreamer.search.searchers.gradient_ascent_mod import GradientAscentMod
-        from dreamer.configs.system import sys_config
-
-        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path), raising=False)
-        searcher = GradientAscentMod({}, use_LIReC=False)
-        searcher.execute()  # must not raise

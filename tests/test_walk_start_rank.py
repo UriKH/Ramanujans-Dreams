@@ -35,15 +35,14 @@ def marcovecchio():
     return _tm(pFq(3, 2, R(1, 2)), (1, 1, 1, 2, 1), (7, 5, 6, 2, 1))
 
 
-def test_singular_start_is_informative_for_type_2(marcovecchio):
+def test_marcovecchio_singular_start_type_2_informative_type_1_frozen(marcovecchio):
+    """M(0) singular: type 2 reads rank 2 (informative), type 1 reads rank 1 (frozen)."""
     assert start_factor_rank(marcovecchio, walk_type=2) == 2
-
-
-def test_singular_start_is_frozen_for_type_1(marcovecchio):
     assert start_factor_rank(marcovecchio, walk_type=1) == 1
 
 
 def test_pole_of_M_with_a_finite_rank_2_inverse_transpose_is_informative_for_type_1():
+    """The converted ray starts on a pole of M, but the limit of M^-T has rank 2: informative."""
     tm = _tm(pFq(3, 2, R(1, 2)), (0, 0, 0, 0, 1), (-7, -5, -6, -2, -1))
     assert start_factor_rank(tm, walk_type=1) == 2
 
@@ -51,27 +50,23 @@ def test_pole_of_M_with_a_finite_rank_2_inverse_transpose_is_informative_for_typ
 WALL = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
 
 
-def test_pole_side_of_a_wall_is_frozen_for_type_1():
+def test_wall_start_rank_depends_on_the_direction():
+    """On the wall x1 = 0: stepping into the pole side is frozen (rank 1), staying inside the wall keeps rank 3."""
     assert start_factor_rank(_tm(pFq(3, 2, R(-1, 3)), WALL, (2, 1, 1, 1, 3)), walk_type=1) == 1
-
-
-def test_direction_inside_the_wall_keeps_full_rank():
     assert start_factor_rank(_tm(pFq(3, 2, R(-1, 3)), WALL, (2, 0, 1, 1, 3)), walk_type=1) == 3
 
 
 def test_regular_interior_start_has_full_rank_for_both_types():
+    """A regular interior start has full rank 3 for both walk types."""
     tm = _tm(pFq(3, 2, R(-1, 3)), (R(5, 2), 3, R(3, 2), R(4, 3), R(5, 4)), (1, 1, 1, 1, 1))
     assert start_factor_rank(tm, walk_type=1) == 3
     assert start_factor_rank(tm, walk_type=2) == 3
 
 
-def test_identically_singular_matrix_has_no_type_1_walk():
-    """det M(n) ≡ 0: there is no inverse at any step — rank 0 (nothing to read)."""
+def test_degenerate_matrices():
+    """det M(n) ≡ 0 has no type-1 walk (rank 0); a constant matrix is ranked as it is."""
     n = sp.Symbol("n")
     assert start_factor_rank(sp.Matrix([[n, 2 * n], [1, 2]]), walk_type=1) == 0
-
-
-def test_constant_matrix_without_free_symbol():
     assert start_factor_rank(sp.Matrix([[1, 2], [3, 4]]), walk_type=1) == 2
     assert start_factor_rank(sp.Matrix([[1, 2], [2, 4]]), walk_type=2) == 1
 

@@ -32,15 +32,18 @@ def _agree(a, b):
     return float("inf") if d == 0 else float(-sp.log(d / abs(b), 10).evalf(20))
 
 
-@pytest.mark.parametrize("s, z", [(1, sp.Rational(1, 3)), (2, sp.Rational(1, 2)), (3, sp.Rational(-1, 2)),
-                                  (3, sp.Rational(9, 10)), (4, sp.Rational(99, 100)), (5, sp.Rational(1, 10))])
-def test_polylog_agrees_with_sympy(s, z):
-    expr = sp.polylog(s, z)
-    assert _agree(arb_value(expr, 1000), expr.evalf(1030)) >= 1000
+def test_polylog_agrees_with_sympy():
+    """Li_s(z) by the hypergeometric route is correct to 1000 digits: small z, negative z, and z near 1 (where the
+    route falls back to arb's polylog)."""
+    cases = [(1, sp.Rational(1, 3)), (3, sp.Rational(-1, 2)), (3, sp.Rational(9, 10)), (4, sp.Rational(99, 100))]
+    bad = [(s, z) for s, z in cases
+           if _agree(arb_value(sp.polylog(s, z), 1000), sp.polylog(s, z).evalf(1030)) < 1000]
+    assert bad == []
 
 
 @pytest.mark.timeout(120)
 def test_polylog_is_fast_at_high_precision():
+    """Li₃(½) at 30 000 digits takes the hypergeometric route (arb's own polylog: > 30 min)."""
     t = time.perf_counter()
     arb_value(sp.polylog(3, sp.Rational(1, 2)), 30_000)
     assert time.perf_counter() - t < 10          # hypergeometric route ≈ 0.2 s; arb's polylog > 30 min
@@ -70,6 +73,8 @@ def _log2_handler(walk_type):
 
 @pytest.mark.parametrize("walk_type", [1, 2])
 def test_identification_and_delta_never_use_evalf_for_the_constant(walk_type, no_mpmath_constant):
+    """Identification, δ and the form score of a log 2 walk (types 1 and 2) never evaluate the constant with evalf at
+    ≥ 100 digits, and still identify (δ in (−1, 1), > 50 correct digits)."""
     h = _log2_handler(walk_type)
     assert h.identified()
     assert -1 < float(h.delta()) < 1

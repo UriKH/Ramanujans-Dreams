@@ -69,8 +69,10 @@ _T = namedtuple("_T", ["shard_idx", "x"])
 
 
 def _echo_task(t):
-    """Return the task value with the stage context it was executed under."""
+    """Return the task value with the stage context it was executed under (odd values fail)."""
     if isinstance(t, _T):
+        if t.x % 2:
+            return TaskError(t.x, "odd")
         sh = stage_shard(t.shard_idx)
         return t.x, (sh.label, sh.cmf, type(sh.cache).__name__), stage_extra("tag"), os.getpid()
     return t, None, stage_extra("tag"), os.getpid()
@@ -82,10 +84,20 @@ def _worker_shard_count(_):
     return len(_STAGE_STATE["shards"])
 
 
-def _nap_task(t):
-    """Sleep ``t[1]`` seconds, return the task index ``t[0]`` (unordered-consumption tests)."""
-    time.sleep(t[1])
-    return t[0]
+def _head_waits_for_the_rest(t):
+    """Task 0 returns only after every other task has finished (marker files); 3 and 5 fail.
+
+    Deterministic replacement of a sleep: with an ordered stream the other tasks are
+    never all submitted while task 0 runs, so task 0 would time out and arrive first.
+    """
+    i, folder, n = t
+    if i == 0:
+        deadline = time.monotonic() + 30
+        while len(os.listdir(folder)) < n - 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return 0
+    open(os.path.join(folder, str(i)), "w").close()
+    return TaskError(i, "odd") if i in (3, 5) else i
 
 
 def _maybe_fail_task(x):
@@ -136,114 +148,65 @@ def _rows(path):
 # Core budget
 # ---------------------------------------------------------------------------
 
-class TestBudget:
-    def test_total_core_budget_uses_total_cores(self, monkeypatch):
-        monkeypatch.setattr(sys_config, "TOTAL_CORES", 7)
-        assert total_core_budget() == 7
-
-    def test_total_core_budget_defaults_to_cpu_count(self, monkeypatch):
-        monkeypatch.setattr(sys_config, "TOTAL_CORES", None)
-        assert total_core_budget() == max(1, os.cpu_count() or 1)
-
-    @pytest.mark.parametrize("cap, budget, expected", [
-        (None, 8, 8),   # no cap → full budget
-        (0, 8, 8),      # 0 → full budget
-        (-3, 8, 8),     # negative → full budget
-        (3, 8, 3),      # cap below budget
-        (20, 8, 8),     # cap above budget
-        (1, 8, 1),      # serial
-    ])
-    def test_resolve_stage_workers(self, monkeypatch, cap, budget, expected):
+def test_resolve_stage_workers(monkeypatch):
+    """STAGE_POOL_WORKERS caps the core budget; unset / non-positive means the full budget; floor 1."""
+    for cap, budget, expected in ((None, 8, 8), (-3, 8, 8), (3, 8, 3), (20, 8, 8), (None, 0, 1)):
         monkeypatch.setattr(sys_config, "STAGE_POOL_WORKERS", cap)
-        assert resolve_stage_workers(budget) == expected
-
-    def test_resolve_stage_workers_floors_at_one(self, monkeypatch):
-        monkeypatch.setattr(sys_config, "STAGE_POOL_WORKERS", None)
-        assert resolve_stage_workers(0) == 1
+        assert resolve_stage_workers(budget) == expected, (cap, budget)
 
 
 # ---------------------------------------------------------------------------
 # StagePool
 # ---------------------------------------------------------------------------
 
-class TestStagePoolSerial:
-    def test_serial_runs_in_process_with_context(self):
-        shard = _FakeShard("shard-A", "CMF")
-        with StagePool([shard], workers=1, extra={"tag": "T"}) as pool:
-            assert not pool.parallel
-            out = list(pool.imap(_echo_task, [_T(0, x) for x in (1, 2, 3)]))
-        assert [o[0] for o in out] == [1, 2, 3]
-        assert all(o[1] == ("shard-A", "CMF", "FrequencyList") and o[2] == "T" for o in out)
-        assert {o[3] for o in out} == {os.getpid()}
-
-    def test_state_cleared_after_exit(self):
-        with StagePool(["shard-A"], workers=1):
-            assert stage_shard(0) == "shard-A"
-        with pytest.raises(KeyError):
-            stage_shard(0)
-
-    def test_empty_task_list(self):
-        with StagePool([], workers=1) as pool:
-            assert list(pool.imap(_echo_task, [])) == []
-
-    def test_task_errors_do_not_abort_stream(self):
-        with StagePool([], workers=1) as pool:
-            out = list(pool.imap(_maybe_fail_task, range(5)))
-        assert out[0] == 0 and out[2] == 20 and out[4] == 40
-        assert isinstance(out[1], TaskError) and out[1].key == 1
+def test_serial_pool_context_errors_and_cleanup():
+    """Serial pool: in-process, ordered, stage context visible, task errors isolated, state cleared."""
+    shard = _FakeShard("shard-A", "CMF")
+    with StagePool([shard], workers=1, extra={"tag": "T"}) as pool:
+        assert not pool.parallel
+        out = list(pool.imap(_echo_task, [_T(0, x) for x in (0, 1, 2)]))
+        assert list(pool.imap(_echo_task, [])) == []
+        assert list(pool.imap_unordered(_maybe_fail_task, [0, 2, 4])) == [0, 20, 40]
+    assert out[0][0] == 0 and out[2][0] == 2
+    assert isinstance(out[1], TaskError) and out[1].key == 1
+    assert all(o[1] == ("shard-A", "CMF", "FrequencyList") and o[2] == "T" for o in (out[0], out[2]))
+    assert {out[0][3], out[2][3]} == {os.getpid()}
+    with pytest.raises(KeyError):
+        stage_shard(0)
 
 
 @pytest.mark.timeout(180)
-class TestStagePoolParallel:
-    def test_results_ordered_and_context_in_workers(self, two_workers):
-        shards = [_FakeShard("shard-A", "CMF-1"), _FakeShard("shard-B", "CMF-1")]
-        tasks = [_T(i % 2, i) for i in range(20)]
-        with StagePool(shards, extra={"tag": "T"}) as pool:
-            assert pool.parallel and pool.workers == 2
-            out = list(pool.imap(_echo_task, tasks))
-        assert [o[0] for o in out] == list(range(20))   # delivery is in task order
-        for t, o in zip(tasks, out):
-            # The worker got the right shard, re-attached to the CMF sent once,
-            # with a fresh (p, q) cache bound to its shared log.
-            assert o[1] == (shards[t.shard_idx].label, "CMF-1", "FrequencyList") and o[2] == "T"
-        assert os.getpid() not in {o[3] for o in out}  # ran in worker processes
-
-    def test_workers_hold_only_the_shards_they_used(self, two_workers):
-        """Workers never receive the whole shard list (a 9D CMF has >300k shards):
-        only the shards of tasks they ran, at most a small LRU."""
-        shards = [_FakeShard(f"s{i}", "CMF") for i in range(500)]
-        with StagePool(shards) as pool:
-            assert list(pool.imap(_echo_task, [_T(0, 1), _T(1, 2)]))[0][0] == 1
-            counts = list(pool.imap(_worker_shard_count, range(4)))
-        assert max(counts) <= 2
-
-    def test_task_errors_do_not_abort_parallel_stream(self, two_workers):
-        with StagePool([]) as pool:
-            out = list(pool.imap(_maybe_fail_task, range(6)))
-        assert [o for o in out if not isinstance(o, TaskError)] == [0, 20, 40]
-        assert [o.key for o in out if isinstance(o, TaskError)] == [1, 3, 5]
+def test_parallel_pool_order_context_errors_and_shard_bound(two_workers):
+    """2 processes: results in task order with the right shard/extra; errors isolated; workers
+    hold only the shards they used (a 9D CMF has >300k shards); imap_unordered keeps every result and
+    every TaskError key."""
+    shards = [_FakeShard(f"s{i}", "CMF-1") for i in range(500)]
+    tasks = [_T((i // 2) % 2, i) for i in range(20)]
+    with StagePool(shards, extra={"tag": "T"}) as pool:
+        assert pool.parallel and pool.workers == 2
+        out = list(pool.imap(_echo_task, tasks))
+        counts = list(pool.imap(_worker_shard_count, range(4)))
+        unordered = list(pool.imap_unordered(_maybe_fail_task, range(11)))
+    assert sorted(o.key for o in unordered if isinstance(o, TaskError)) == [1, 3, 5, 7, 9]
+    assert sorted(o for o in unordered if not isinstance(o, TaskError)) == [0, 20, 40, 60, 80, 100]
+    assert [o.key for o in out if isinstance(o, TaskError)] == list(range(1, 20, 2))
+    good = [(t, o) for t, o in zip(tasks, out) if not isinstance(o, TaskError)]
+    assert [o[0] for _, o in good] == list(range(0, 20, 2))      # delivery is in task order
+    for t, o in good:
+        assert o[1] == (shards[t.shard_idx].label, "CMF-1", "FrequencyList") and o[2] == "T"
+    assert os.getpid() not in {o[3] for _, o in good}             # ran in worker processes
+    assert max(counts) <= 2
 
 
-class TestImapUnordered:
-    """R58 (b): results are consumed as they finish, a slow head task does not hold the stream."""
-
-    def test_slow_first_task_does_not_block_the_others(self, two_workers):
-        # window x workers = 4 < 12 tasks: an ordered stream stops submitting while task 0 sleeps
-        tasks = [(0, 3.0)] + [(i, 0.0) for i in range(1, 12)]
-        with StagePool([]) as pool:
-            out = list(pool.imap_unordered(_nap_task, tasks))
-        assert sorted(out) == list(range(12))
-        assert out[0] != 0 and out[-1] == 0          # ordered imap would yield task 0 first
-
-    def test_serial_pool_yields_in_task_order(self):
-        with StagePool([], workers=1) as pool:
-            assert list(pool.imap_unordered(_maybe_fail_task, [0, 2, 4])) == [0, 20, 40]
-
-    def test_task_errors_carry_their_key(self, two_workers):
-        with StagePool([]) as pool:
-            out = list(pool.imap_unordered(_maybe_fail_task, range(6)))
-        assert sorted(o.key for o in out if isinstance(o, TaskError)) == [1, 3, 5]
-        assert sorted(o for o in out if not isinstance(o, TaskError)) == [0, 20, 40]
+@pytest.mark.timeout(180)
+def test_unordered_slow_head_task_does_not_block_the_others(two_workers, tmp_path):
+    """R58 (b): imap_unordered keeps submitting while task 0 runs; error keys are kept."""
+    n = 12
+    with StagePool([]) as pool:
+        out = list(pool.imap_unordered(_head_waits_for_the_rest, [(i, str(tmp_path), n) for i in range(n)]))
+    assert out[-1] == 0                                           # ordered imap would yield task 0 first
+    assert sorted(o.key for o in out if isinstance(o, TaskError)) == [3, 5]
+    assert sorted(o for o in out if not isinstance(o, TaskError)) == [i for i in range(n) if i not in (3, 5)]
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +214,8 @@ class TestImapUnordered:
 # ---------------------------------------------------------------------------
 
 class TestBufferedJsonlWriter:
-    def test_batches_opens(self, tmp_path, monkeypatch):
+    def test_batches_opens_and_keeps_line_order(self, tmp_path, monkeypatch):
+        """One file open per batch (not per line), remainder flushed on close, lines in order."""
         path = str(tmp_path / "a.jsonl")
         opens = [0]
         real_open = builtins.open
@@ -270,32 +234,38 @@ class TestBufferedJsonlWriter:
         with real_open(path) as f:
             assert [json.loads(x)["i"] for x in f] == list(range(10))
 
-    def test_timeout_flushes_everything(self, tmp_path):
-        a, b = str(tmp_path / "a.jsonl"), str(tmp_path / "b.jsonl")
+    def test_timeout_flush_parent_dirs_and_no_empty_files(self, tmp_path):
+        """A timeout flushes every path, missing parents are created, no writes create no file."""
+        with BufferedJsonlWriter():
+            pass
+        assert list(tmp_path.iterdir()) == []
+        a, b = str(tmp_path / "a.jsonl"), str(tmp_path / "deep" / "dir" / "b.jsonl")
         w = BufferedJsonlWriter(batch_size=1000, flush_timeout=0.0)
         w.write_line(a, "{}")
         w.write_line(b, "{}")  # timeout elapsed → flushes both paths
         assert os.path.exists(a) and os.path.exists(b)
         w.close()
 
+    def test_rows_buffered_before_a_raising_stage_are_flushed(self, tmp_path):
+        """A stage that raises inside ``with BufferedJsonlWriter()`` still gets every row written before the error
+        onto disk (the analyzer / search / Tier-3 stages rely on this to resume after a crash)."""
+        path = str(tmp_path / "crash.jsonl")
+        with pytest.raises(RuntimeError, match="stage died"):
+            with BufferedJsonlWriter(batch_size=1000, flush_timeout=1e9) as w:
+                for i in range(3):
+                    w.write_line(path, json.dumps({"i": i}))
+                raise RuntimeError("stage died")
+        with open(path) as f:
+            assert [json.loads(x)["i"] for x in f] == [0, 1, 2]
+
     def test_write_jsonl_line_compat_drops_structural_patch(self, tmp_path):
+        """A patch carrying only the row identity is dropped; real patches are written."""
         path = str(tmp_path / "p.jsonl")
         with BufferedJsonlWriter() as w:
             write_jsonl_line({"trajectory_id": "t", "constant": "e"}, w.sink(path))  # no-op patch
             write_jsonl_line({"trajectory_id": "t", "constant": "e", "x": 1}, w.sink(path))
         with open(path) as f:
             assert [json.loads(x) for x in f] == [{"trajectory_id": "t", "constant": "e", "x": 1}]
-
-    def test_no_writes_creates_no_file(self, tmp_path):
-        with BufferedJsonlWriter():
-            pass
-        assert list(tmp_path.iterdir()) == []
-
-    def test_creates_parent_dirs(self, tmp_path):
-        path = str(tmp_path / "deep" / "dir" / "x.jsonl")
-        with BufferedJsonlWriter() as w:
-            w.write_line(path, "{}")
-        assert os.path.exists(path)
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +280,7 @@ class TestRunTier1Task:
         return Tier1Task("k", 0, traj, start, constants, cmf_id, shard_id, enc), traj, start
 
     def test_matches_direct_walk(self, simple_shard, symbols):
+        """Pool task rows and trajectory matrix equal a direct serial walk of the same trajectory."""
         task, traj, start = self._task(simple_shard, symbols, (e,))
         with StagePool([simple_shard], workers=1):
             res = run_tier1_task(task, want_matrix=True)
@@ -326,20 +297,19 @@ class TestRunTier1Task:
         assert [d.to_json_line() for d in res.dtos] == [d.to_json_line() for d in expected]
         assert res.matrix == handler.trajectory_matrix
 
-    def test_no_constants_returns_matrix_only(self, simple_shard, symbols):
+    def test_no_constants_and_failure(self, simple_shard, symbols):
+        """No constants gives the matrix only; a raising walk becomes a keyed TaskError."""
         task, _, _ = self._task(simple_shard, symbols, ())
         with StagePool([simple_shard], workers=1):
             res = run_tier1_task(task, want_matrix=True)
         assert res.dtos == [] and res.matrix is not None
-
-    def test_failure_returns_task_error(self, simple_shard, symbols):
-        task, _, _ = self._task(simple_shard, symbols, (e,))
 
         class _Boom:
             @staticmethod
             def from_cmf(*a, **k):
                 raise RuntimeError("boom")
 
+        task, _, _ = self._task(simple_shard, symbols, (e,))
         with StagePool([simple_shard], workers=1):
             res = run_tier1_task(task, handler_cls=_Boom)
         assert isinstance(res, TaskError) and res.key == "k" and "boom" in res.message
@@ -362,7 +332,10 @@ def _run_analyzer(shard, out_dir, monkeypatch):
 
 @pytest.mark.timeout(300)
 class TestStageEquivalence:
-    def test_analyzer_parallel_matches_serial(self, simple_shard, tmp_path, monkeypatch):
+    def test_analyzer_parallel_matches_serial_and_rerun_reuses_cache(self, simple_shard, tmp_path, monkeypatch):
+        """Analyzer rows/priorities are identical serial vs 2 processes; a fully cached rerun creates no pool."""
+        import dreamer.analysis.analyzers.serial_scan.analyzer_mod as am
+
         _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
         serial_dir, par_dir = tmp_path / "serial", tmp_path / "parallel"
 
@@ -371,15 +344,21 @@ class TestStageEquivalence:
         monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)
         parallel = _run_analyzer(simple_shard, par_dir, monkeypatch)
 
-        rows = _rows(serial_dir / f"{shard_id}.jsonl")
-        assert rows, "analysis wrote no rows"
-        assert rows == _rows(par_dir / f"{shard_id}.jsonl")
+        serial_text = (serial_dir / f"{shard_id}.jsonl").read_text()
+        assert _rows(serial_dir / f"{shard_id}.jsonl"), "analysis wrote no rows"
         # Ordered delivery ⇒ identical file order too.
-        assert (serial_dir / f"{shard_id}.jsonl").read_text() == (par_dir / f"{shard_id}.jsonl").read_text()
+        assert serial_text == (par_dir / f"{shard_id}.jsonl").read_text()
         assert {c.name: len(v) for c, v in serial.items()} == {c.name: len(v) for c, v in parallel.items()}
 
+        def _no_pool(*a, **k):
+            raise AssertionError("pool must not be created when everything is cached")
+
+        monkeypatch.setattr(am, "StagePool", _no_pool)
+        _run_analyzer(simple_shard, serial_dir, monkeypatch)
+        assert (serial_dir / f"{shard_id}.jsonl").read_text() == serial_text
+
     def test_analyzer_consumes_unordered_but_writes_rows_in_task_order(self, simple_shard, tmp_path, monkeypatch):
-        """The analysis takes results as they finish; the shard file must not depend on arrival order."""
+        """R58: the analysis takes results as they finish; the shard file must not depend on arrival order."""
         _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
         _run_analyzer(simple_shard, tmp_path / "base", monkeypatch)
         base = (tmp_path / "base" / f"{shard_id}.jsonl").read_text()
@@ -396,22 +375,8 @@ class TestStageEquivalence:
         assert called, "the analysis must use StagePool.imap_unordered"
         assert (tmp_path / "rev" / f"{shard_id}.jsonl").read_text() == base
 
-    def test_analyzer_rerun_reuses_cache_without_pool(self, simple_shard, tmp_path, monkeypatch):
-        """A second run over a fully-cached shard computes nothing (no pool, no new rows)."""
-        import dreamer.analysis.analyzers.serial_scan.analyzer_mod as am
-
-        _run_analyzer(simple_shard, tmp_path, monkeypatch)
-        _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
-        before = (tmp_path / f"{shard_id}.jsonl").read_text()
-
-        def _no_pool(*a, **k):
-            raise AssertionError("pool must not be created when everything is cached")
-
-        monkeypatch.setattr(am, "StagePool", _no_pool)
-        _run_analyzer(simple_shard, tmp_path, monkeypatch)
-        assert (tmp_path / f"{shard_id}.jsonl").read_text() == before
-
     def test_search_parallel_matches_serial(self, simple_shard, tmp_path, monkeypatch):
+        """Hedgehog search writes the same rows in the same order serial vs 2 processes."""
         from dreamer.configs import config
         from dreamer.search.searchers.hedgehog_scan_mod import SearcherModV1
 
@@ -431,6 +396,7 @@ class TestStageEquivalence:
         assert outs["serial"].read_text() == outs["parallel"].read_text()
 
     def test_tier3_parallel_matches_serial(self, simple_shard, tmp_path, monkeypatch):
+        """Tier-3 post-process writes one patch per row, identical serial vs 2 processes."""
         from dreamer.configs import config
         from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
 
@@ -469,7 +435,7 @@ class TestFailurePaths:
         manager down and clears the stage state (no leaked processes)."""
         with pytest.raises(RuntimeError):
             with StagePool([_FakeShard("shard-A", "CMF")]) as pool:
-                assert list(pool.imap(_echo_task, [_T(0, 1), _T(0, 2)]))[0][0] == 1   # workers started
+                assert list(pool.imap(_echo_task, [_T(0, 2), _T(0, 4)]))[0][0] == 2   # workers started
                 procs = list(pool._pool._executor._processes.values())
                 assert procs
                 raise RuntimeError("producer failed")

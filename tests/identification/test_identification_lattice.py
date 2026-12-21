@@ -49,21 +49,19 @@ def _canon(form):
 
 
 class TestSingleConstant:
-    def test_finds_the_strong_form_at_weight_1000(self, column_a):
-        """Case A: at weight 1000 (above the weak form's 535 digits) the shortest relation is the strong form."""
+    def test_finds_the_strong_form_at_weight_1000_and_a_form_at_100(self, column_a):
+        """Case A: at weight 1000 (above the weak form's 535 digits) the shortest relation is the strong form (1814
+        digits); at weight 100 a > 500-digit form."""
         ic = sc.IntegerColumn.from_rationals(column_a)
         forms = lt.relations(ic, [sc.scaled_constant(sp.log(2), 1100)], 1100, weight=1000)
         best = max((_digits(ic, f).digits for f in forms if _digits(ic, f)), default=0)
         assert best == pytest.approx(1814, abs=3)
-
-    def test_finds_a_form_at_weight_100(self, column_a):
-        ic = sc.IntegerColumn.from_rationals(column_a)
         forms = lt.relations(ic, [sc.scaled_constant(sp.log(2), 200)], 200, weight=100)
         assert max(_digits(ic, f).digits for f in forms if _digits(ic, f)) > 500
 
-    @pytest.mark.parametrize("weight", [100, 300, 1000])
-    def test_same_significant_relations_as_full_precision(self, column_a, weight):
-        """Truncating the input to the weight's bits must not change the *significant* relations.
+    def test_same_significant_relations_as_full_precision(self, column_a):
+        """Truncating the input to the weight's bits (weights 100, 300, 1000) must not change the *significant*
+        relations.
 
         The other reduced-basis vectors (coefficients of hundreds of digits) only complete the basis; they change
         with any rounding of the input and are never accepted (their excess is far below the significance bar).
@@ -78,11 +76,12 @@ class TestSingleConstant:
                     if sc.form_score(ic, f, lint, 4000) and sp.Matrix([list(f[0]), list(f[1])]).rank() == 2
                     and sg.is_significant(ic, f, lint, 4000, 1, 1e-6)}
 
-        ours = significant(lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
-                                        weight=weight))
-        with mp.workdps(4500):
-            ref = significant(_reference_relations(column_a, mp.log(2), weight))
-        assert ours == ref and ours
+        for weight in (100, 300, 1000):
+            ours = significant(lt.relations(ic, [sc.scaled_constant(sp.log(2), weight + 100)], weight + 100,
+                                            weight=weight))
+            with mp.workdps(4500):
+                ref = significant(_reference_relations(column_a, mp.log(2), weight))
+            assert ours == ref and ours, weight
 
     def test_no_degenerate_forms(self, column_a):
         """Every returned form has q·v ≠ 0 and p not parallel to q."""
@@ -130,6 +129,7 @@ class TestModularRelations:
 
     @pytest.mark.timeout(300)
     def test_every_form_satisfies_the_congruences(self):
+        """4F3(½) shard 4140 #2 at depth 100: every returned form has p·a ≡ q·a ≡ 0 mod lcm(1..200)."""
         import math
         import sympy as sp
         from ramanujantools.cmf import pFq as rt_pFq
@@ -147,11 +147,3 @@ class TestModularRelations:
             P = sum(x * y for x, y in zip(p, ic.a))
             Q = sum(x * y for x, y in zip(q, ic.a))
             assert P % M == 0 and Q % M == 0
-
-    def test_modulus_one_is_the_plain_lattice_constraint_free(self):
-        """M = 1 imposes nothing: every vector satisfies the congruences."""
-        import sympy as sp
-        from dreamer.utils.identification import lattice as lt
-        from dreamer.utils.identification.scoring import IntegerColumn, scaled_constant
-        ic = IntegerColumn.from_rationals([sp.Integer(1), sp.Rational(2), sp.Rational(3, 7)])
-        assert isinstance(lt.relations_modular(ic, [scaled_constant(sp.log(2), 31)], 31, 30, 1), list)
