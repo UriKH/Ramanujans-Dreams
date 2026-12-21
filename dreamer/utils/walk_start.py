@@ -49,6 +49,17 @@ ONLY_SELECTED_HINT = ("only_selected=True searches only the given seeds, so the 
                       "Give another start, trajectory or shard ray, or run without only_selected.")
 
 
+class PrefixUndecided(ValueError):
+    """The exact prefix cannot be decided cheaply: the leading terms of its factors multiply to zero (BEHAVIOR_BUGS #8).
+
+    The product's true limit then sits at a higher order of ``ε``, which the product of leading terms cannot see; the
+    full rational-function product is too slow on real CMFs (an 8-step 5×5 prefix ran > 13 min).  RD reports "can't
+    tell" (never "frozen"): the start check reports nothing / ``start_check_unfinished``, a converted seed is kept
+    with a ``type2_seed_undecided`` warning, and the trajectory handler's walk fails as before (analysis and
+    identification test the shard and the trajectory either way).
+    """
+
+
 @dataclass(frozen=True)
 class StartCheck:
     """What the first step of a walk can do from its start.
@@ -247,6 +258,7 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     :return: ``(K, F)``, or ``None`` when no step is bad.
     :raises ValueError: When ``det M ≡ 0`` for type 1, the prefix would be longer than ``max_steps``, or the matrix
         has unsubstituted parameters.
+    :raises PrefixUndecided: When the factors' leading terms multiply to zero ("can't tell", never "frozen").
     """
     steps, singular = bad_steps(traj_matrix, walk_type)
     if singular:
@@ -262,6 +274,9 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     f = fmpq_mat(size, size, [fmpq(int(i == j)) for i in range(size) for j in range(size)])
     for step in range(k):
         f = f * _leading(_shifted(entries, step), size)
+    if all(f[i, j] == 0 for i in range(size) for j in range(size)):
+        raise PrefixUndecided(f"the leading terms of the first {k} factors cancel; the walk's limit at the start "
+                              f"cannot be decided exactly")
     return k, f
 
 
