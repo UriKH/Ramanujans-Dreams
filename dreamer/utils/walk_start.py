@@ -41,11 +41,11 @@ _ZERO, _ONE = fmpq_poly([]), fmpq_poly([1])
 class StartCheck:
     """What the first step of a walk can do from its start.
 
-    :ivar rank: Rank of the exact first factor (see :func:`start_factor_rank`); ``≥ 2`` informative, ``≤ 1`` frozen.
-    :ivar rd_walks: Whether RD's walk (with its exact prefix, R61) runs from this start.
+    :ivar rank: Rank of what the walk can read from the start (:func:`start_rank`); ``≥ 2`` informative, ``≤ 1`` frozen.
+        The exact rank alone decides (R64): RD walks every informative start through its exact prefix (R61), so no
+        walk of a fixed number of steps is part of the check.
     """
     rank: int
-    rd_walks: bool
 
     @property
     def frozen(self) -> bool:
@@ -54,8 +54,8 @@ class StartCheck:
 
     @property
     def usable(self) -> bool:
-        """``True`` when the start is informative and RD can walk it today."""
-        return self.rank >= 2 and self.rd_walks
+        """``True`` when the start is informative (rank ≥ 2)."""
+        return self.rank >= 2
 
 
 def _poly(expr, n) -> fmpq_poly:
@@ -254,7 +254,9 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
 
 
 def start_rank(traj_matrix, walk_type: int) -> int:
-    """Rank of what a walk can read from its start: the exact prefix's rank, or the full size without bad steps.
+    """Rank of what a walk can read from its start: the exact prefix's rank through its bad steps, or, without bad
+    steps, the rank of the exact first factor (:func:`start_factor_rank`; a finite rank-1 ``M(0)`` freezes a type-2
+    walk although nothing breaks).
 
     :return: ``≥ 2`` informative, ``≤ 1`` frozen (``0`` when ``det M ≡ 0`` for type 1).
     """
@@ -265,7 +267,7 @@ def start_rank(traj_matrix, walk_type: int) -> int:
             return 0
         raise
     if got is None:
-        return sp.Matrix(traj_matrix).rows
+        return start_factor_rank(traj_matrix, walk_type)
     return got[1].rank()
 
 

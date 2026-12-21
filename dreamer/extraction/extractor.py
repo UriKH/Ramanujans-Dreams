@@ -563,15 +563,15 @@ class ShardExtractor(ExtractionScheme):
         return tuple(enc)
 
     #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
-    WALK_PROBE_SECONDS = 60
+    WALK_PROBE_SECONDS = 120
 
     def _start_check(self, start: Position, traj: Position):
-        """Exact first-step check of the ray ``start + n·traj`` (R59), see :mod:`dreamer.utils.walk_start`.
+        """Exact first-step check of the ray ``start + n·traj`` (R59, R64), see :mod:`dreamer.utils.walk_start`.
 
-        Builds the trajectory matrix once (the same handler the analysis and search stages use) and reports the rank
-        of the walk's exact first factor and whether RD's walk runs from this start today.  ``None`` when the check
-        could not run (matrix build over :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then
-        keep what they had.
+        Builds the trajectory matrix once and returns the exact rank of what the walk can read from the start
+        (``start_rank``: the walk's first factors through its bad steps, as limits along the ray).  No walk of a fixed
+        number of steps is involved (R64).  ``None`` when the check could not run (matrix build or rank over
+        :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then report nothing.
 
         :return: A :class:`~dreamer.utils.walk_start.StartCheck`, or ``None``.
         """
@@ -583,20 +583,17 @@ class ShardExtractor(ExtractionScheme):
         try:
             with time_limit(self.WALK_PROBE_SECONDS):
                 handler = TrajectoryAttributesHandler.from_cmf(self.cmf_data.cmf, traj, start, walk_type=walk_type)
-                rank = start_rank(handler._traj, walk_type)
-                return StartCheck(rank=rank, rd_walks=handler._walked_matrix(4) is not None)
+                return StartCheck(rank=start_rank(handler._traj, walk_type))
         except BaseException as e:  # noqa: BLE001 — a check that cannot run (time limit, ...) must not break extraction
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
             return None
 
     def _check_user_start(self, point_dict, traj: Position) -> None:
-        """Warn when the user's own start + seed ray cannot be walked; the user's start is never moved (R59).
+        """Warn when the user's own start + seed ray is frozen; the user's start is never moved (R59).
 
-        ``user_start_frozen``: the walk's first factor has rank ≤ 1 — every depth gives the same rational point.
-        ``user_start_unwalkable``: the start is informative (rank ≥ 2) but RD's walk still fails on it, even with
-        the exact prefix through its bad steps (R61; e.g. a bad step beyond the prefix limit).  Nothing is reported
-        when the check cannot run.
+        ``user_start_frozen``: the walk keeps rank ≤ 1 through its first steps — every depth gives the same rational
+        point.  Nothing is reported when the check cannot run.
         """
         if not config.extraction.CHECK_USER_START:
             return
@@ -604,28 +601,19 @@ class ShardExtractor(ExtractionScheme):
         got = self._start_check(start, traj)
         if got is None or got.usable:
             return
-        fields = dict(start=str(start), direction=str(traj), rank=got.rank, rd_walks=got.rd_walks)
-        if got.frozen:
-            Logger.event(
-                'user_start_frozen',
-                f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the first factor of the walk '
-                f'has rank {got.rank} at the start, so every depth gives the same rational point. The start is not '
-                f'moved (a given start is kept as is); choose another start or trajectory, or a step along it.',
-                Logger.Levels.warning, **fields)
-        else:
-            Logger.event(
-                'user_start_unwalkable',
-                f'The given start {dict(start)} with trajectory {dict(traj)} is informative (first factor of rank '
-                f'{got.rank}), but RD\'s walk fails on it even through the exact prefix of its bad steps (R61). '
-                f'The start is not moved; its walks fail.',
-                Logger.Levels.warning, **fields)
+        Logger.event(
+            'user_start_frozen',
+            f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the walk keeps rank {got.rank} '
+            f'through its first steps, so every depth gives the same rational point. The start is not moved (a given '
+            f'start is kept as is); choose another start or trajectory, or a step along it.',
+            Logger.Levels.warning, start=str(start), direction=str(traj), rank=got.rank)
 
     def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
-        """Warn when the shard a user's shard ray picks cannot be walked into from the given start (R62 + R59).
+        """Warn when the shard a user's shard ray picks is frozen from the given start (R62 + R59).
 
-        Checks the walk along the shard ray from the given start (exact first-step check, :meth:`_start_check`).
-        Frozen (rank ≤ 1), or informative but RD's walk fails: a ``shard_side_frozen`` warning event.  The start is
-        not moved; walks of that shard from the given start will be frozen or fail.
+        Exact rank of the walk along the shard ray from the given start (:meth:`_start_check`, R64: rank only).
+        Rank ≤ 1: a ``shard_side_frozen`` warning event.  The start is not moved; walks of that shard from the given
+        start will be frozen.
         """
         if not config.extraction.CHECK_USER_START:
             return
@@ -633,14 +621,12 @@ class ShardExtractor(ExtractionScheme):
         got = self._start_check(start, shard_ray)
         if got is None or got.usable:
             return
-        why = (f'frozen (first factor of rank {got.rank})' if got.frozen
-               else f'informative (rank {got.rank}) but RD\'s walk fails on it')
         Logger.event(
             'shard_side_frozen',
-            f'The shard picked by the shard ray {dict(shard_ray)} cannot be walked into from the given start '
-            f'{dict(start)}: the walk along the shard ray is {why}. The start is not moved; walks of this shard '
-            f'from it will be frozen or fail — choose another start, or another side.',
-            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank, rd_walks=got.rd_walks,
+            f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: the '
+            f'walk along the shard ray keeps rank {got.rank}. The start is not moved; walks of this shard from it '
+            f'will be frozen — choose another start, or another side.',
+            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank,
         )
 
     def _load_cached_encodings(
