@@ -62,3 +62,37 @@ class TestHyperplanes:
         assert Hyperplane(2 * x + 2 * y + 2, symbols=[x, y, z]) == Hyperplane(x + y + 1, symbols=[x, y, z])
         assert Hyperplane(0 * x - y, symbols=[x, y, z]) == Hyperplane(y, symbols=[x, y, z])
         assert Hyperplane(x + y, symbols=[x, y, z]) != Hyperplane(x - y, symbols=[x, y, z])
+
+
+def _primitive_form(expr, symbols):
+    """Coefficients (a_1..a_d, b) of the linear form ``expr`` as primitive integers, first non-zero entry positive."""
+    poly = sp.Poly(expr, *symbols)
+    coeffs = [sp.Rational(poly.coeff_monomial(s)) for s in symbols] + [sp.Rational(poly.coeff_monomial(1))]
+    coeffs = [c * sp.ilcm(*[c.q for c in coeffs]) for c in coeffs]
+    g = sp.igcd(*[int(c) for c in coeffs])
+    sign = 1 if next(c for c in coeffs if c) > 0 else -1
+    return tuple(sign * int(c) // g for c in coeffs)
+
+
+@pytest.mark.parametrize("p, q, z", [(2, 1, -1), (3, 2, 1)])
+def test_extracted_walls_equal_independent_factorisation(p, q, z):
+    """The walls RD extracts for a real pFq CMF are exactly the linear factors of every matrix entry's denominator
+    and of det(M) (numerator and denominator), factored here with sympy independently of RD's code path."""
+    from ramanujantools import Position
+    from ramanujantools.cmf import pFq
+    from dreamer.extraction.extractor import extract_cmf_hyperplanes
+    from dreamer.utils.types import CMFData
+
+    cmf = pFq(p, q, z)
+    symbols = list(cmf.matrices.keys())
+    expected = set()
+    for matrix in cmf.matrices.values():
+        factored = [sp.fraction(sp.together(v))[1] for v in matrix] + list(sp.fraction(sp.factor(matrix.det())))
+        for poly in factored:
+            for factor, _ in sp.factor_list(poly)[1]:
+                if factor.free_symbols and sp.Poly(factor, *symbols).total_degree() == 1:
+                    expected.add(_primitive_form(factor, symbols))
+
+    hps = extract_cmf_hyperplanes(CMFData(cmf=cmf, shift=Position({s: 0 for s in symbols})))
+    assert len(hps) == len(expected)
+    assert {_primitive_form(hp.expr, symbols) for hp in hps} == expected

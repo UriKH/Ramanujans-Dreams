@@ -141,6 +141,32 @@ class TestExactProducts:
         assert got[5] == ref[0] and got[9] == ref[1]
         assert h._raw_walks([9])[9] == ref[1]          # served from the stored result
 
+    def test_walk_from_shard_interior_equals_axis_by_axis_product(self, shard):
+        """RD's walk from the extracted shard's interior point equals RT's ``CMF.walk`` and the product of the
+        single-axis CMF matrices along the staircase path (exact, depth 20)."""
+        from ramanujantools import Matrix, Position
+
+        direction, depth = (2, 1, 3), 20
+        cmf, start = shard.cmf, shard.get_interior_point()
+        syms = list(cmf.matrices.keys())
+        assert [str(s) for s in syms] == ["x0", "x1", "y0"]
+        assert shard.in_space(start) and shard.is_valid_trajectory(Position(dict(zip(syms, direction))))
+
+        # Independent reference: no trajectory matrix, only M_x(pos) for unit steps y0^3, x0^2, x1^1 per step
+        # (y0 first keeps y0 > x0, x1 on the whole path, off the poles x_i = y0 of M_y0; any order gives the same
+        # product by flatness).
+        pos = {s: int(start[s]) for s in syms}
+        staircase = Matrix.eye(cmf.matrices[syms[0]].rows)
+        for _ in range(depth):
+            for s, k in ((syms[2], direction[2]), (syms[0], direction[0]), (syms[1], direction[1])):
+                for _ in range(k):
+                    staircase = staircase * cmf.matrices[s].subs(pos)
+                    pos[s] += 1
+
+        rd = _handler(shard, direction=direction, depth=depth)._raw_walks([depth])[depth]
+        rt = cmf.walk(Position(dict(zip(syms, direction))), depth, start)
+        assert rd == rt == staircase
+
 
 # ---------------------------------------------------------------------------
 # Identical results to the old walk-per-request behaviour

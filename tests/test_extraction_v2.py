@@ -439,6 +439,26 @@ class TestLrslibExtractor:
                 extractor._is_unbounded_lrs(A, c, np.array([1]))
 
 
+def test_heuristic_finds_the_exact_shards_of_a_real_cmf():
+    """On the real walls of 2F1(z=-1) the ray shooter finds exactly the exact extractor's 18 unbounded shards, each
+    with a witness strictly inside its own cell."""
+    from ramanujantools import Position
+    from ramanujantools.cmf import pFq
+    from dreamer.extraction.extractor import extract_cmf_hyperplanes
+    from dreamer.utils.types import CMFData
+
+    cmf = pFq(2, 1, -1)
+    hps = extract_cmf_hyperplanes(CMFData(cmf=cmf, shift=Position({s: 0 for s in cmf.matrices})))
+    A, c = BaseExtractor.hyperplanes_to_matrix(hps)
+    exact = LrslibExtractor().extract(hps)
+    heuristic = RayShootingExtractor(seed=0).extract(hps)
+    assert len(exact) == 18
+    assert set(heuristic) == set(exact)
+    for found in (exact, heuristic):
+        for sig, pt in found.items():
+            assert _sign(A, c, pt) == sig and np.all(A @ pt + c != 0)
+
+
 # ----------------------------------------------------------------------
 # ExtractionManager
 # ----------------------------------------------------------------------
