@@ -474,6 +474,18 @@ class TestLrslibExtractor:
                 extractor._is_unbounded_lrs(A, c, np.array([1]))
 
 
+def test_face_aligned_phase_shoots_both_ways_along_a_face():
+    """Walls x = 0, x = 2, y = 0: the slab 0 < x < 2 has two unbounded cells, y > 0 and y < 0, sharing the face
+    direction ±(0, 1).  A ray along the nullspace vector v reaches only one end of the slab; the other end needs
+    −v (BEHAVIOR_BUGS #4; on pFq(3,2,1/2) +v alone missed 4–6 of 330 shards, ±v 0–1)."""
+    x, y = sp.symbols("x y")
+    hps = [Hyperplane(e, [x, y]) for e in (x, x - 2, y)]
+    exact = set(LrslibExtractor().extract(hps))
+    for seed in range(3):
+        found = set(RayShootingExtractor(seed=seed, face_aligned=True, workers=1).extract(hps))
+        assert found == exact
+
+
 def test_heuristic_finds_the_exact_shards_of_a_real_cmf():
     """On the real walls of 2F1(z=-1) the ray shooter finds exactly the exact extractor's 18 unbounded shards, each
     with a witness strictly inside its own cell."""

@@ -523,7 +523,9 @@ class RayShootingExtractor(BaseExtractor):
 
         Draws a random hyperplane subset ``S`` (size in ``[1, D-1]``) and, for
         every integer nullspace direction ``v`` of ``A[S]``, shoots from
-        ``face_offsets`` random integer offsets ``p`` along ``v``.
+        ``face_offsets`` random integer offsets ``p`` along ``v`` and ``−v``:
+        a slab cell sharing ``v`` is unbounded at both ends, and a ray along
+        ``v`` reaches only one of them.
         """
         rng = self._batch_rng(base_seed, _PHASE_FACE, index)
         N, D = A.shape
@@ -537,9 +539,10 @@ class RayShootingExtractor(BaseExtractor):
                 p = rng.integers(
                     -self.max_coord, self.max_coord + 1, size=D, dtype=np.int64
                 )
-                w = _shoot_from(p, v, A, c)
-                if w is not None:
-                    found.append(w)
+                for sv in (v, -v):
+                    w = _shoot_from(p, sv, A, c)
+                    if w is not None:
+                        found.append(w)
         return np.array(found, dtype=np.int64).reshape(-1, D)
 
     def _generic_batches(self, A: np.ndarray, c: np.ndarray, runner: "_ShootRunner"):
