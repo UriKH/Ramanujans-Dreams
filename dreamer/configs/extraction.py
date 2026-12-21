@@ -84,7 +84,7 @@ class ExtractionConfig(Configurable):
                 "(dreamer.utils.walk_start; exact rank only, no walking, R64) and warn when the walk is frozen "
                 "('user_start_frozen', rank <= 1); for a seed whose start AND trajectory "
                 "lie inside a hyperplane, also check the side its shard ray picks ('shard_side_frozen').  A given "
-                "start is never moved.  Costs one trajectory-matrix build per check (capped at 60 s; a check that "
+                "start is never moved.  Costs one trajectory-matrix build per check (capped at 120 s; a check that "
                 "cannot finish reports nothing).  Seeds on hyperplanes: see selected_shard_rays (R62) in "
                 "dreamer/extraction/README.md."
             )
