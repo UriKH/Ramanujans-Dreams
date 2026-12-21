@@ -114,7 +114,13 @@ Consequences:
   type-1 image of a singular type-2 start), and `det M(0) = 0` is informative for type 2.
 * **Never step along the ray just in case** — a singular start can carry the best δ of the ray.
 * **A given start point is never moved.** When a given start + trajectory is frozen RD warns
-  (`user_start_frozen`); when it is informative but RD's walk still cannot run it it warns (`user_start_unwalkable`). Switch with `extraction.CHECK_USER_START`.
+  (`user_start_frozen`). The check is the exact rank alone — no walk of a fixed number of steps (R64): RD walks every
+  informative start through its exact prefix. Switch with `extraction.CHECK_USER_START`.
+* **`only_selected=True` stops instead of warning (R65).** When only the given seeds are searched, a seed RD cannot
+  walk would silently change the run, so a frozen start (`user_start_frozen`), a frozen chosen side
+  (`shard_side_frozen`) or a converted type-2 seed that cannot be walked (`type2_seed_unwalkable`) stops the run
+  before any search, with a printout of what is wrong and what to give (`SelectedSeedError`). A start check that
+  could not finish (time limit) tells nothing: RD warns (`start_check_unfinished`) and goes on.
 * **Which shard a seed belongs to (R62).** A given start on a hyperplane does not say which shard is meant; RD
   steps along the given trajectory (past the last hyperplane it crosses) and takes the shard it lies in. When the
   trajectory **also** lies inside the hyperplane(s), stepping never leaves them and the shard cannot be determined.

@@ -309,14 +309,18 @@ class TestPoles:
         assert str(f["start"]) in msg and "frozen" in msg       # names the type-2 seed and the reason
         assert fields["type2_start"] == list(f["start"]) and fields["bad_steps"] == [0]
 
-    def test_only_selected_without_walkable_seed_reports_no_shards(self, monkeypatch):
-        """only_selected with no walkable seed left gives no seeds and a type2_no_walkable_seed event."""
+    def test_only_selected_stops_on_an_unwalkable_seed(self, monkeypatch):
+        """R65: only the given seeds are searched, so dropping one would silently change the run: stop instead,
+        before any search, with a printout naming the seed and the reason."""
+        from dreamer.utils.walk_start import SelectedSeedError
         events = self._capture_events(monkeypatch)
         f = self.FROZEN
-        data = self._frozen_request(only_selected=True, selected_start_points=[f["start"]],
-                                    selected_trajectories=[f["traj"]]).to_cmf()
-        assert data.only_selected and data.selected_points == []
-        assert "type2_no_walkable_seed" in [e[0] for e in events]
+        req = self._frozen_request(only_selected=True, selected_start_points=[f["start"], (2, 2, 2, 3, 3)],
+                                   selected_trajectories=[f["traj"], (1, 1, 1, 1, 1)])
+        with pytest.raises(SelectedSeedError) as err:
+            req.to_cmf()
+        assert str(f["start"]) in str(err.value) and "only_selected" in str(err.value)
+        assert [e[0] for e in events].count("type2_seed_unwalkable") == 1
 
     def test_pole_check_uses_absolute_coordinates(self, monkeypatch):
         """Selected points are offsets from the shift: the pole check walks point + shift (fixed bug)."""
