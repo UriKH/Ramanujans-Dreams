@@ -35,6 +35,41 @@ def test_huge_integer_logs_are_correct_and_never_primality_tested(monkeypatch):
         assert abs(mpmath.mpf(delta_from_error(err, q)._mpf_) - expected_delta) < mpmath.mpf(10) ** -25
 
 
+def _pell(n):
+    """(x, y) with x + y·√2 = (1 + √2)ⁿ, so |x/y − √2| = 1 / (y·(1 + √2)ⁿ) exactly and gcd(x, y) = 1."""
+    r, base = (1, 0), (1, 1)
+    while n:
+        if n & 1:
+            r = (r[0] * base[0] + 2 * r[1] * base[1], r[0] * base[1] + r[1] * base[0])
+        base = (base[0] ** 2 + 2 * base[1] ** 2, 2 * base[0] * base[1])
+        n >>= 1
+    return r
+
+
+def test_handler_delta_of_huge_reduced_denominator_matches_closed_form(monkeypatch):
+    """The handler's δ (built-in abs, reduced denominator, signed estimate, delta_from_error) on a 10⁴-digit Pell
+    convergent of ±√2, scaled by 10⁵⁰⁰ so the unreduced q·walk is wrong, equals the closed form to 1e-20, no isprime."""
+    import sympy.ntheory.primetest as primetest
+    from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+
+    def no_isprime(n):
+        raise AssertionError("primality test on a huge integer")
+    monkeypatch.setattr(primetest, "isprime", no_isprime)
+    n, k = 26_100, 10 ** 500
+    x, y = _pell(n)                                           # y ≈ 10⁹⁹⁹⁰
+    with mpmath.workdps(60):
+        log_y = mpmath.log(y)
+        expected = -1 + (log_y + n * mpmath.log(1 + mpmath.sqrt(2))) / log_y   # −1 − log err / log y
+    for sign in (1, -1):                                      # −√2: the estimate must stay signed
+        h = TrajectoryAttributesHandler(sp.eye(2), constant=sign * sp.sqrt(2), walk_type=2)
+        ok, delta = h._TrajectoryAttributesHandler__compute_delta(
+            sp.Matrix([1, 0]), sp.Matrix([0, 1]), [sign * k * x, k * y], sign * sp.sqrt(2))
+        assert ok
+        with mpmath.workdps(60):
+            # err is resolved against a 20 000-digit constant (≈ 20 significant digits of a 10⁻¹⁹⁹⁸⁰ error)
+            assert abs(mpmath.mpf(delta._mpf_) - expected) < mpmath.mpf(10) ** -20, (sign, delta)
+
+
 # Euler–Gompertz in MeijerG(0,2,2,1,1): start (1,1,0), direction (3,3,-5), dual walk, depth 1000.
 SCRIPT = """
 import sympy as sp

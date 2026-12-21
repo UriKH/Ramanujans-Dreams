@@ -419,6 +419,24 @@ class TestJsonlStorage:
         assert seen["t"]["log2"]["delta"] == 0.2
         assert seen["orphan"]["e"]["spectral_gap"] == 0.5
 
+    def test_stale_patch_after_fresh_row_keeps_value_and_fingerprint_paired(self, tmp_path, monkeypatch):
+        """Merge-on-read is last-write-wins per attribute, so a stale patch appended after a fresh row overrides it — but
+        only together with its own (old) fingerprint: the reuse check then recomputes that attribute and still reuses
+        the fresh ones (a fresh fingerprint left on a stale value would be reused silently)."""
+        from dreamer.configs import config
+        from dreamer.utils.storage.attribute_fingerprints import stale_attributes
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "strict")
+        fresh = {n: attribute_fingerprint(n, 1000) for n in ("eigenvalues", "gcd_slope")}
+        rows = [
+            {"trajectory_id": "t", "constant": "e", "eigenvalues": ["fresh"], "gcd_slope": 0.5, "fingerprints": fresh},
+            {"trajectory_id": "t", "constant": "e", "eigenvalues": ["stale"], "fingerprints": {"eigenvalues": "old"}},
+        ]
+        path = tmp_path / "t.jsonl"
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        m = load_seen_trajectories(str(path))["t"]["e"]
+        assert m["eigenvalues"] == ["stale"] and m["fingerprints"] == {**fresh, "eigenvalues": "old"}
+        assert stale_attributes(m, ["eigenvalues", "gcd_slope"], 1000) == ["eigenvalues"]
+
     def test_writer_helpers(self, tmp_path):
         """``sink_item_dto`` unwraps ``(matrix, constant, record)`` items; ``write_jsonl_line`` writes a dict patch as
         one JSON line."""

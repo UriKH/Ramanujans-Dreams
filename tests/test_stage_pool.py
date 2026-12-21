@@ -176,15 +176,23 @@ def test_serial_pool_context_errors_and_cleanup():
 
 
 @pytest.mark.timeout(180)
-def test_parallel_pool_order_context_errors_and_shard_bound(two_workers):
+def test_parallel_pool_order_context_errors_and_shard_bound(two_workers, monkeypatch):
     """2 processes: results in task order with the right shard/extra; errors isolated; workers
-    hold only the shards they used (a 9D CMF has >300k shards)."""
+    hold only the shards they used (a 9D CMF has >300k shards); STAGE_POOL_CHUNKSIZE=3 gives the
+    same ordered results and the same TaskError keys as chunksize 1."""
     shards = [_FakeShard(f"s{i}", "CMF-1") for i in range(500)]
     tasks = [_T((i // 2) % 2, i) for i in range(20)]
     with StagePool(shards, extra={"tag": "T"}) as pool:
         assert pool.parallel and pool.workers == 2
         out = list(pool.imap(_echo_task, tasks))
         counts = list(pool.imap(_worker_shard_count, range(4)))
+        monkeypatch.setattr(sys_config, "STAGE_POOL_CHUNKSIZE", 3)
+        chunked = list(pool.imap(_echo_task, tasks))
+        chunked_unordered = list(pool.imap_unordered(_maybe_fail_task, range(11)))
+    strip_pid = [o if isinstance(o, TaskError) else o[:3] for o in out]
+    assert [o if isinstance(o, TaskError) else o[:3] for o in chunked] == strip_pid
+    assert sorted(o.key for o in chunked_unordered if isinstance(o, TaskError)) == [1, 3, 5, 7, 9]
+    assert sorted(o for o in chunked_unordered if not isinstance(o, TaskError)) == [0, 20, 40, 60, 80, 100]
     assert [o.key for o in out if isinstance(o, TaskError)] == list(range(1, 20, 2))
     good = [(t, o) for t, o in zip(tasks, out) if not isinstance(o, TaskError)]
     assert [o[0] for _, o in good] == list(range(0, 20, 2))      # delivery is in task order
@@ -241,6 +249,18 @@ class TestBufferedJsonlWriter:
         w.write_line(b, "{}")  # timeout elapsed → flushes both paths
         assert os.path.exists(a) and os.path.exists(b)
         w.close()
+
+    def test_rows_buffered_before_a_raising_stage_are_flushed(self, tmp_path):
+        """A stage that raises inside ``with BufferedJsonlWriter()`` still gets every row written before the error
+        onto disk (the analyzer / search / Tier-3 stages rely on this to resume after a crash)."""
+        path = str(tmp_path / "crash.jsonl")
+        with pytest.raises(RuntimeError, match="stage died"):
+            with BufferedJsonlWriter(batch_size=1000, flush_timeout=1e9) as w:
+                for i in range(3):
+                    w.write_line(path, json.dumps({"i": i}))
+                raise RuntimeError("stage died")
+        with open(path) as f:
+            assert [json.loads(x)["i"] for x in f] == [0, 1, 2]
 
     def test_write_jsonl_line_compat_drops_structural_patch(self, tmp_path):
         """A patch carrying only the row identity is dropped; real patches are written."""

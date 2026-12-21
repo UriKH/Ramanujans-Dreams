@@ -104,24 +104,24 @@ class TestSpsaGradient:
         assert method._spsa_gradient(d, c_k=0.2, eval_ctx=_ctx(whole_space_shard, geom),
                                      geom=geom, max_norm=35.0) is None
 
-    def test_gradient_defined_when_probes_identify(self, whole_space_shard, monkeypatch):
-        """Identified probes on δ(z) = z[0] give a finite gradient estimate (not the None fallback)."""
+    def test_gradient_points_toward_the_optimum_of_a_quadratic_landscape(self, whole_space_shard, monkeypatch):
+        """On δ = −(θ − θ*)² (θ the angle of the probe), at u = e₀ every draw's e₁ component has the sign of θ*,
+        and the mean over draws is within 50 % of the true slope dδ/dz₁ = 2θ* (a flipped or Δ-less estimate fails)."""
         method = HybridSPSASearch(whole_space_shard, e, use_LIReC=False)
-        method._rng = np.random.default_rng(1)
         geom = FlatlandGeometry(whole_space_shard)
-
-        # delta(z) = z[0]: a higher first coordinate scores higher.
-        def fake_eval(z, **kw):
-            return float(np.asarray(z)[0]), True
-        monkeypatch.setattr(spsa, "evaluate_in_flatland", fake_eval)
-
-        d = np.zeros(geom.d_flat); d[0] = 1.0  # pointing along +e0
-        g = method._spsa_gradient(d, c_k=0.3, eval_ctx=_ctx(whole_space_shard, geom),
-                                  geom=geom, max_norm=35.0)
-        assert g is not None
-        # The estimator g = (d+ - d-)/(2c) * Delta is an unbiased ascent signal on
-        # coordinate 0 (delta depends only on z[0]); its e0 component is finite.
-        assert np.isfinite(g[0])
+        assert geom.d_flat == 2
+        d = np.array([1.0, 0.0])
+        for target in (0.5, -0.5):
+            def fake_eval(z, **kw):
+                z = np.asarray(z, dtype=float)
+                return -(np.arctan2(z[1], z[0]) - target) ** 2, True
+            monkeypatch.setattr(spsa, "evaluate_in_flatland", fake_eval)
+            method._rng = np.random.default_rng(7)
+            gs = [method._spsa_gradient(d, c_k=0.3, eval_ctx=_ctx(whole_space_shard, geom), geom=geom,
+                                        max_norm=35.0) for _ in range(40)]
+            g1 = np.array([g[1] for g in gs])
+            assert np.all(np.sign(g1) == np.sign(target)), (target, g1)
+            assert abs(g1.mean() - 2 * target) < 0.5 * abs(2 * target), (target, g1.mean())
 
 
 # ---------------------------------------------------------------------------
