@@ -55,6 +55,10 @@ def test_extract_uses_selected_points_to_create_shards(monkeypatch):
 
 def test_selected_trajectory_resolves_boundary_start_point(monkeypatch):
     """A border start point + trajectory resolves to the stepped point's shard."""
+    from dreamer.configs import config
+    # The seed is frozen in this CMF; with only_selected the start check would stop the run (R65).  This test is
+    # about the encoding only.
+    monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)
     # Start (0, 2) lies on the symbols[0] = 0 hyperplane; one step (1, 0) -> (1, 2).
     cmf_data = _shift_cmf(
         selected_points=[(0, 2)], only_selected=True, selected_trajectories=[(1, 0)]
