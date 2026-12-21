@@ -593,20 +593,49 @@ class ShardExtractor(ExtractionScheme):
         """Warn when the user's own start + seed ray is frozen; the user's start is never moved (R59).
 
         ``user_start_frozen``: the walk keeps rank ≤ 1 through its first steps — every depth gives the same rational
-        point.  Nothing is reported when the check cannot run.
+        point.  When the check cannot run, only an ``only_selected`` run gets a ``start_check_unfinished`` warning.
+
+        :raises SelectedSeedError: When the start is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
             return
         start = Position(point_dict)
         got = self._start_check(start, traj)
-        if got is None or got.usable:
+        if got is None:
+            self._report_unfinished_check(start, traj)
+            return
+        if got.usable:
+            return
+        msg = (f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the walk keeps rank {got.rank} '
+               f'through its first steps, so every depth gives the same rational point. The start is not moved (a '
+               f'given start is kept as is); choose another start or trajectory, or a step along it.')
+        Logger.event('user_start_frozen', msg, Logger.Levels.warning, start=str(start), direction=str(traj),
+                     rank=got.rank)
+        self._stop_if_only_selected(msg)
+
+    def _stop_if_only_selected(self, msg: str) -> None:
+        """Stop the run when only the given seeds are searched and one of them cannot be walked (R65).
+
+        :param msg: What is wrong with the seed (the warning event's text).
+        :raises SelectedSeedError: When the CMF is ``only_selected``.
+        """
+        from dreamer.utils.walk_start import ONLY_SELECTED_HINT, SelectedSeedError
+        if self.cmf_data.only_selected:
+            raise SelectedSeedError(f'{msg}\n{ONLY_SELECTED_HINT}')
+
+    def _report_unfinished_check(self, start: Position, ray: Position) -> None:
+        """Warn, in an ``only_selected`` run, that a seed's start check could not finish; the run goes on (R65).
+
+        Without ``only_selected`` nothing is reported (the other shards are searched anyway).
+        """
+        if not self.cmf_data.only_selected:
             return
         Logger.event(
-            'user_start_frozen',
-            f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the walk keeps rank {got.rank} '
-            f'through its first steps, so every depth gives the same rational point. The start is not moved (a given '
-            f'start is kept as is); choose another start or trajectory, or a step along it.',
-            Logger.Levels.warning, start=str(start), direction=str(traj), rank=got.rank)
+            'start_check_unfinished',
+            f'The start check of the given start {dict(start)} with ray {dict(ray)} could not finish (time limit of '
+            f'{self.WALK_PROBE_SECONDS} s, or the matrix could not be built), so RD cannot tell whether this seed is '
+            f'frozen. The run goes on with it; check the seed if its results look constant.',
+            Logger.Levels.warning, start=str(start), direction=str(ray))
 
     def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
         """Warn when the shard a user's shard ray picks is frozen from the given start (R62 + R59).
@@ -614,20 +643,24 @@ class ShardExtractor(ExtractionScheme):
         Exact rank of the walk along the shard ray from the given start (:meth:`_start_check`, R64: rank only).
         Rank ≤ 1: a ``shard_side_frozen`` warning event.  The start is not moved; walks of that shard from the given
         start will be frozen.
+
+        :raises SelectedSeedError: When the side is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
             return
         start = Position(point_dict)
         got = self._start_check(start, shard_ray)
-        if got is None or got.usable:
+        if got is None:
+            self._report_unfinished_check(start, shard_ray)
             return
-        Logger.event(
-            'shard_side_frozen',
-            f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: the '
-            f'walk along the shard ray keeps rank {got.rank}. The start is not moved; walks of this shard from it '
-            f'will be frozen — choose another start, or another side.',
-            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank,
-        )
+        if got.usable:
+            return
+        msg = (f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: '
+               f'the walk along the shard ray keeps rank {got.rank}. The start is not moved; walks of this shard from '
+               f'it will be frozen — choose another start, or another side.')
+        Logger.event('shard_side_frozen', msg, Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray),
+                     rank=got.rank)
+        self._stop_if_only_selected(msg)
 
     def _load_cached_encodings(
         self, hps: List[Hyperplane], symbols: List[sp.Symbol]
