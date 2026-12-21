@@ -510,7 +510,7 @@ class ShardExtractor(ExtractionScheme):
         return tuple(enc)
 
     #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
-    WALK_PROBE_SECONDS = 60
+    WALK_PROBE_SECONDS = 120
 
     def _start_check(self, start: Position, traj: Position):
         """Exact first-step check of the ray ``start + n·traj`` (R59, R64), see :mod:`dreamer.utils.walk_start`.
