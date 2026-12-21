@@ -523,7 +523,7 @@ class ResilientPool:
     def imap(self, fn: Callable, iterable: Iterable, chunksize: int = 1) -> Iterator:
         """Ordered results of ``fn(x)``, with a bounded in-flight window.
 
-        ``chunksize`` is accepted for compatibility; tasks are dispatched one by
+        ``chunksize`` is ignored (kept for ``multiprocessing.Pool`` compatibility); tasks are dispatched one by
         one (dynamic load balancing).
         """
         it = iter(iterable)

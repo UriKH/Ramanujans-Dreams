@@ -18,8 +18,7 @@ Design
   ``multiprocessing.Manager`` list that every worker's
   :class:`~dreamer.utils.storage.frequency_list.FrequencyList` publishes to and
   folds in from, so a relation identified by one worker is reused by the others.
-* **Dynamic load balancing.**  :meth:`StagePool.imap` uses ``Pool.imap`` with a
-  small chunk size (``system.STAGE_POOL_CHUNKSIZE``, default 1): an idle worker
+* **Dynamic load balancing.**  Tasks are handed out one at a time: an idle worker
   pulls the next task immediately, so a few slow walks (e.g. a high-dimensional
   CMF) cannot stall statically-assigned work.  Results are yielded **in task
   order** (only delivery is ordered, not execution), so the file contents are
@@ -298,8 +297,7 @@ class StagePool:
         """
         if self._pool is None:
             return map(functools.partial(_call_and_report, fn), tasks)
-        chunksize = max(1, int(getattr(sys_config, "STAGE_POOL_CHUNKSIZE", 1) or 1))
-        return self._pool.imap(_run_envelope, (self._envelope(fn, t) for t in tasks), chunksize=chunksize)
+        return self._pool.imap(_run_envelope, (self._envelope(fn, t) for t in tasks))
 
     def imap_unordered(self, fn: Callable, tasks: Iterable) -> Iterator:
         """Apply *fn* to every task; yield results **as they finish** (R58).
@@ -315,9 +313,7 @@ class StagePool:
         """
         if self._pool is None:
             return map(functools.partial(_call_and_report, fn), tasks)
-        chunksize = max(1, int(getattr(sys_config, "STAGE_POOL_CHUNKSIZE", 1) or 1))
-        return self._pool.imap_unordered(
-            _run_envelope, (self._envelope(fn, t) for t in tasks), chunksize=chunksize)
+        return self._pool.imap_unordered(_run_envelope, (self._envelope(fn, t) for t in tasks))
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         try:

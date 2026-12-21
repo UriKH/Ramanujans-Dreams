@@ -176,23 +176,19 @@ def test_serial_pool_context_errors_and_cleanup():
 
 
 @pytest.mark.timeout(180)
-def test_parallel_pool_order_context_errors_and_shard_bound(two_workers, monkeypatch):
+def test_parallel_pool_order_context_errors_and_shard_bound(two_workers):
     """2 processes: results in task order with the right shard/extra; errors isolated; workers
-    hold only the shards they used (a 9D CMF has >300k shards); STAGE_POOL_CHUNKSIZE=3 gives the
-    same ordered results and the same TaskError keys as chunksize 1."""
+    hold only the shards they used (a 9D CMF has >300k shards); imap_unordered keeps every result and
+    every TaskError key."""
     shards = [_FakeShard(f"s{i}", "CMF-1") for i in range(500)]
     tasks = [_T((i // 2) % 2, i) for i in range(20)]
     with StagePool(shards, extra={"tag": "T"}) as pool:
         assert pool.parallel and pool.workers == 2
         out = list(pool.imap(_echo_task, tasks))
         counts = list(pool.imap(_worker_shard_count, range(4)))
-        monkeypatch.setattr(sys_config, "STAGE_POOL_CHUNKSIZE", 3)
-        chunked = list(pool.imap(_echo_task, tasks))
-        chunked_unordered = list(pool.imap_unordered(_maybe_fail_task, range(11)))
-    strip_pid = [o if isinstance(o, TaskError) else o[:3] for o in out]
-    assert [o if isinstance(o, TaskError) else o[:3] for o in chunked] == strip_pid
-    assert sorted(o.key for o in chunked_unordered if isinstance(o, TaskError)) == [1, 3, 5, 7, 9]
-    assert sorted(o for o in chunked_unordered if not isinstance(o, TaskError)) == [0, 20, 40, 60, 80, 100]
+        unordered = list(pool.imap_unordered(_maybe_fail_task, range(11)))
+    assert sorted(o.key for o in unordered if isinstance(o, TaskError)) == [1, 3, 5, 7, 9]
+    assert sorted(o for o in unordered if not isinstance(o, TaskError)) == [0, 20, 40, 60, 80, 100]
     assert [o.key for o in out if isinstance(o, TaskError)] == list(range(1, 20, 2))
     good = [(t, o) for t, o in zip(tasks, out) if not isinstance(o, TaskError)]
     assert [o[0] for _, o in good] == list(range(0, 20, 2))      # delivery is in task order

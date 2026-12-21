@@ -64,10 +64,6 @@ class SearchConfig(Configurable):
     )
 
     PARALLEL_SEARCH: bool = field(default=True, metadata={"description": "Enable parallel trajectory evaluation where available."})
-    SEARCH_VECTOR_CHUNK: int = field(
-        default=1,
-        metadata={"description": "Number of search vectors batched per parallel chunk."},
-    )
     NUM_TRAJECTORIES_FROM_DIM: Callable = field(
         default=traj_from_dim,
         metadata={"description": "Callable mapping CMF dimension to target number of trajectories."},

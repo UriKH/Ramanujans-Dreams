@@ -57,7 +57,7 @@ formatter as `selected_start_points=[point]` with `only_selected=True`.
 Every trajectory that needs a walk — across **all** shards — is then computed on
 the same stage-wide process pool
 (sized by `config.system.TOTAL_CORES`, capped by `STAGE_POOL_WORKERS`), with
-dynamic load balancing (`STAGE_POOL_CHUNKSIZE`, default 1). Workers never touch
+dynamic load balancing (one trajectory at a time). Workers never touch
 the JSONL files: they return rows to the main process, which is the single
 writer (buffered appends). Results are taken **as they finish**
 (`StagePool.imap_unordered`): one slow trajectory never holds back the workers
