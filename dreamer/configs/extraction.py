@@ -76,19 +76,17 @@ class ExtractionConfig(Configurable):
             )
         },
     )
-    ON_HYPERPLANE_TRAJECTORY: str = field(
-        default="skip",
+    CHECK_USER_START: bool = field(
+        default=True,
         metadata={
             "description": (
-                "What to do with a selected (start point, trajectory) pair whose whole "
-                "trajectory lies inside a CMF hyperplane (start on it AND direction parallel "
-                "to it), so it belongs to no single shard.  'skip' (default): such a pair is "
-                "rejected, as before.  'touching_shards': build every shard on whose boundary "
-                "the trajectory lies (one per side of each containing hyperplane) that contains "
-                "lattice points, each with the user's start point and trajectory as its seed; "
-                "analysis then keeps the ones that contain the constant.  A start point that "
-                "is on a hyperplane while the trajectory leaves it is unambiguous and is "
-                "always handled by one step along the trajectory."
+                "R59/R62.  Check every given start point + trajectory with the exact first-step check "
+                "(dreamer.utils.walk_start) and warn when the walk is frozen ('user_start_frozen', rank <= 1) or "
+                "informative but not walkable by RD ('user_start_unwalkable'); for a seed whose start AND trajectory "
+                "lie inside a hyperplane, also check the side its shard ray picks ('shard_side_frozen').  A given "
+                "start is never moved.  Costs one trajectory-matrix build per check (capped at 60 s; a check that "
+                "cannot finish reports nothing).  Seeds on hyperplanes: see selected_shard_rays (R62) in "
+                "dreamer/extraction/README.md."
             )
         },
     )

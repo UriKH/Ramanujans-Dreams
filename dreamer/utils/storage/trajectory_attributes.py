@@ -14,11 +14,38 @@ from ramanujantools import LinearRecurrence, Matrix, Limit, linear_recurrence
 from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
 from dreamer.utils.logger import Logger
+from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.configs import config
+from dreamer.configs.system import sys_config
 
 search_config = config.search
 identification_config = config.identification
+
+#: Step matrices larger than this get no default (symbolic) eigenvalues for CMFs without the exact path, unless
+#: ``identification.EIGEN_DEFAULT_FOR_LARGE`` is on (user 2026-12-06, R55: "dimension bigger than 6" = matrix size).
+LARGE_EIGEN_MATRIX = 6
+_LARGE_EIGEN_WARNED: set = set()
+
+
+def _warn_large_eigen(cmf, size: int, exact_family: bool) -> None:
+    """
+    Warning event (once per process per CMF family and matrix size) that eigenvalues are skipped for a large step
+    matrix without a fast exact method, so the case can be checked (R55).
+    :param cmf: The trajectory's CMF (or None).
+    :param size: Step-matrix size.
+    :param exact_family: True when the CMF is pFq / Meijer-G but the exact path gave no polynomial.
+    """
+    family = type(cmf).__name__ if cmf is not None else "matrix-only handler"
+    key = (family, size)
+    if key in _LARGE_EIGEN_WARNED:
+        return
+    _LARGE_EIGEN_WARNED.add(key)
+    why = ("the exact path gave no polynomial" if exact_family
+           else "no fast exact method for this CMF family")
+    Logger(f"Eigenvalues skipped for a {family} trajectory with {size}x{size} step matrices ({why}; the default "
+           f"symbolic method can take hours at this size). Set identification.EIGEN_DEFAULT_FOR_LARGE = True to "
+           f"compute them with ramanujantools' default method.", Logger.Levels.warning).log()
 
 if TYPE_CHECKING:
     from dreamer.utils.storage.dtos import TrajectoryDTO
@@ -104,6 +131,27 @@ def _serialize_encoding(shard) -> str:
     if not encoding:
         return "whole_space"
     return ",".join(str(int(s)) for s in encoding)
+
+
+class TrajectoryMatrixTimeout(Exception):
+    """The symbolic trajectory matrix was not built within ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (R58).
+
+    An ordinary ``Exception``: every caller (analysis task, search evaluation, post-process, graphing) already
+    treats an exception from :meth:`TrajectoryAttributesHandler.from_cmf` as "this trajectory failed" and goes on
+    with the next one.  Known cause: ramanujantools' symbolic ``_trajectory_matrix_inner`` blows up on some long
+    rays (Meijer-G G^{4,2}_{4,4}, L1 = 64: > 30 min).
+    """
+
+
+def _shard_label(searchable) -> str:
+    """Best-effort shard id of *searchable* for log lines (never raises)."""
+    shard_id = getattr(searchable, "shard_id", None)
+    if shard_id:
+        return str(shard_id)
+    try:
+        return derive_cmf_and_shard_ids(searchable)[1]
+    except Exception:  # noqa: BLE001 — a label only
+        return "unknown shard"
 
 
 def derive_cmf_and_shard_ids(shard) -> tuple[str, str, str]:
@@ -539,6 +587,12 @@ class TrajectoryAttributesHandler:
         # sympy conversions actually requested.
         self._checkpoints: dict = {}
         self._rt_checkpoints: dict = {}
+        # Exact prefix through bad first steps (R61): ``(K, F)`` with F the exact product of the walk's first K
+        # factors (M^-T for type 1, M for type 2, each its limit along the ray).  Set only when a numeric walk fails
+        # and F is informative (rank ≥ 2); then the checkpoints hold the numeric walk from step K and every reader
+        # multiplies F in front of the oriented walk.  See ``dreamer/utils/walk_start.py``.
+        self._prefix = None
+        self._prefix_tried = False
 
     @classmethod
     def from_cmf(
@@ -555,9 +609,24 @@ class TrajectoryAttributesHandler:
 
         ``walk_depth`` defaults to ``search.DEPTH_FROM_TRAJECTORY_LEN(||traj||, cmf.dim())``
         — the same per-trajectory depth ``Searchable.calc_delta`` uses.
+
+        The matrix build runs under ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (default 600 s, R58): a
+        trajectory whose symbolic build runs longer is abandoned with a ``trajectory_matrix_timeout`` warning
+        event and :class:`TrajectoryMatrixTimeout`, which every caller handles as a failed trajectory.
         See ``__init__`` for ``constant``, ``walk_type``, ``searchable``.
         """
-        tmat = cmf.trajectory_matrix(trajectory, start_point)
+        limit = sys_config.TRAJECTORY_MATRIX_TIMEOUT_SECONDS
+        try:
+            with time_limit(limit):
+                tmat = cmf.trajectory_matrix(trajectory, start_point)
+        except TimeLimitExceeded:
+            msg = (f"trajectory matrix not built within {limit:g} s — trajectory skipped: "
+                   f"shard {_shard_label(searchable)}, start={start_point}, direction={trajectory}")
+            Logger.event(
+                "trajectory_matrix_timeout", msg, Logger.Levels.warning,
+                shard=_shard_label(searchable), start=str(start_point), direction=str(trajectory), limit_s=limit,
+            )
+            raise TrajectoryMatrixTimeout(msg) from None
         # sp.cancel() intentionally NOT called here: the walk (numerical mpmath) and
         # LIReC identification (numerical p/q) work correctly on the unsimplified form.
         # Simplification is done lazily inside linear_recurrence() — only when symbolic
@@ -625,11 +694,58 @@ class TrajectoryAttributesHandler:
     def _numeric_walk_possible(self) -> bool:
         return self._traj._is_numeric_walk({n: 1}, {n: 0})
 
-    def _extend_checkpoints(self, targets: list) -> None:
-        """Make W(d) available for every depth in *targets* (sorted, >= 0)."""
-        from ramanujantools import Position
-        from ramanujantools.flint_core import NumericMatrix
+    def _try_prefix(self) -> bool:
+        """After a failed numeric walk: build the exact prefix through the bad first steps (R61), once.
 
+        :return: ``True`` when an informative prefix (rank ≥ 2) was set and the walk can be retried; ``False`` when
+            there is none (no bad step, frozen, too long, symbolic walk, or the walk already has one).
+        """
+        if self._prefix_tried or not self._numeric_walk_possible():
+            return False
+        self._prefix_tried = True
+        from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
+        from dreamer.utils.walk_start import WALK_PREFIX_SECONDS, walk_prefix
+        try:
+            with time_limit(WALK_PREFIX_SECONDS):
+                got = walk_prefix(self._traj, self.walk_type())
+        except TimeLimitExceeded:
+            Logger(f'exact walk prefix not built within {WALK_PREFIX_SECONDS} s; the walk fails as before '
+                   f'{self._trajectory_repr()}', Logger.Levels.warning).log()
+            return False
+        except Exception:  # noqa: BLE001 — no exact prefix: the walk fails as before
+            return False
+        if got is None or got[1].rank() < 2:
+            return False
+        self._prefix = got
+        self._checkpoints.clear()
+        self._rt_checkpoints.clear()
+        self._projection_column = None
+        for key in [k for k in self._utility_cache if k.startswith(("walked_", "effective_walk_"))]:
+            del self._utility_cache[key]
+        return True
+
+    def _retry_with_prefix(self, fn):
+        """``fn()``; on a pole / singular step (``ZeroDivisionError``) retry once with the exact prefix (R61)."""
+        try:
+            return fn()
+        except ZeroDivisionError:
+            if not self._try_prefix():
+                raise
+            return fn()
+
+    def _prefixed(self, mat):
+        """``F · mat`` when the walk has an exact prefix (R61), else ``mat`` (FLINT matrices)."""
+        if self._prefix is None:
+            return mat
+        from ramanujantools.flint_core import NumericMatrix
+        return NumericMatrix(self._prefix[1]) * mat
+
+    def _extend_checkpoints(self, targets: list) -> None:
+        """Make W(d) available for every depth in *targets* (sorted, >= 0).
+
+        With an exact prefix ``(K, F)`` (R61) the checkpoints hold the numeric walk from step K,
+        ``W'(d) = M(K)···M(d-1)``; readers put ``F`` in front of the oriented walk (:meth:`_prefixed`).
+        """
         if not self._numeric_walk_possible():
             # Symbolic leftovers (not expected for CMF trajectories): one plain
             # walk from 0, no continuation.
@@ -638,16 +754,26 @@ class TrajectoryAttributesHandler:
                 for d, w in zip(missing, self._traj.walk({n: 1}, missing, {n: 0})):
                     self._rt_checkpoints[d] = w
             return
+        self._retry_with_prefix(lambda: self._extend_numeric(targets))
+
+    def _extend_numeric(self, targets: list) -> None:
+        """Numeric part of :meth:`_extend_checkpoints` (walk from step 0, or from step K after a prefix)."""
+        from ramanujantools import Position
+        from ramanujantools.flint_core import NumericMatrix
+
+        first = 0 if self._prefix is None else self._prefix[0]
         missing = [d for d in targets if d not in self._checkpoints]
         if not missing:
             return
-        if 0 in missing:
-            self._checkpoints[0] = NumericMatrix.eye(self._traj.rows)
-            missing.remove(0)
+        if any(d < first for d in missing):
+            raise ValueError(f"depth below the exact prefix length {first} {self._trajectory_repr()}")
+        if first in missing:
+            self._checkpoints[first] = NumericMatrix.eye(self._traj.rows)
+            missing.remove(first)
             if not missing:
                 return
         lo, hi = missing[0], missing[-1]
-        base = max((c for c in self._checkpoints if c <= lo), default=0)
+        base = max((c for c in self._checkpoints if c <= lo), default=first)
         free = {d for d in self._tier1_walk_depths() if base < d <= hi}
         depths = sorted((set(missing) | free) - set(self._checkpoints))
         segment = NumericMatrix.walk(
@@ -668,7 +794,10 @@ class TrajectoryAttributesHandler:
         out = {}
         for d in wanted:
             if d not in self._rt_checkpoints:
-                self._rt_checkpoints[d] = self._checkpoints[d].to_rt()
+                w = self._checkpoints[d]
+                if self.walk_type() == 2:
+                    w = self._prefixed(w)        # type 1 puts F in front after inverting (_inverse_transpose)
+                self._rt_checkpoints[d] = w.to_rt()
             out[d] = self._rt_checkpoints[d]
         return out
 
@@ -772,7 +901,11 @@ class TrajectoryAttributesHandler:
         """
         if self._numeric_walk_possible() and depth in self._checkpoints:
             from ramanujantools.flint_core import NumericMatrix
-            return NumericMatrix(self._checkpoints[depth].inv().transpose()).to_rt()
+
+            def compute():
+                self._extend_checkpoints([depth])
+                return self._prefixed(NumericMatrix(self._checkpoints[depth].inv().transpose())).to_rt()
+            return self._retry_with_prefix(compute)
         return walked.inv().T
 
     def _type1_raw_column(self, depth: int):
@@ -790,6 +923,10 @@ class TrajectoryAttributesHandler:
             when no column is normalisable.
         :raises ZeroDivisionError: the walk hits a pole or ``W`` is singular.
         """
+        return self._retry_with_prefix(lambda: self._type1_raw_column_once(depth))
+
+    def _type1_raw_column_once(self, depth: int):
+        """One attempt of :meth:`_type1_raw_column` (no prefix retry)."""
         from flint import fmpq_mat
 
         self._extend_checkpoints([depth])
@@ -797,13 +934,13 @@ class TrajectoryAttributesHandler:
         d = W.nrows()
         col_index = self._projection_column
         if col_index is None:
-            S = W.inv().transpose()
+            S = self._prefixed(W.inv().transpose())
             col_index = self._projection_column_rule([[S[i, j] for i in range(d)] for j in range(d)])
             if col_index is None:
                 return None, None
             self._projection_column = col_index
             return [S[i, col_index] for i in range(d)], col_index
-        x = W.transpose().solve(fmpq_mat(d, 1, [int(i == col_index) for i in range(d)]))
+        x = self._prefixed(W.transpose().solve(fmpq_mat(d, 1, [int(i == col_index) for i in range(d)])))
         return [x[i, 0] for i in range(d)], col_index
 
     def _initial_values(self) -> Optional[Matrix]:
@@ -924,26 +1061,29 @@ class TrajectoryAttributesHandler:
 
     def sorted_eigenvalues(self) -> list:
         """
-        Poincaré eigenvalues of the companion matrix, sorted by |λ| descending.
-        Uses Matrix.sorted_eigenvals() which computes eigenvalues of the
-        Poincaré characteristic polynomial (the asymptotic limit of the
-        charpoly as n→∞).
+        Poincaré eigenvalues of the walked step (M for walk type 2, M^{-T} for walk type 1), sorted by |λ| descending.
+        These are the leading coefficients μ of the eigenvalue branches λ(n) ~ μ·n^s of the top growth class (the
+        asymptotic limit of the charpoly as n → ∞), zero roots removed.
 
-        For a constant-coefficient recurrence, these are the actual
-        characteristic roots. For polynomial coefficients, these are
-        the leading-term roots that govern asymptotic growth.
-
-        Fast path: when this handler originates from a ``pFq`` CMF (built via
-        :meth:`from_cmf`), the eigenvalues are obtained through a diagonal
-        coboundary transform (see :meth:`_pfq_coboundary_eigenvalues`), which
-        is ~3x faster than the generic symbolic ``sorted_eigenvals`` at higher
-        dimensions.  For every other CMF — or when the coboundary path fails —
-        the generic implementation is used.
+        pFq and Meijer-G (:func:`dreamer.utils.identification.eigen.has_exact_path`): the exact Poincaré polynomial
+        (:meth:`_exact_poincare_eigenvalues`; Newton–Puiseux, certified FLINT roots) — milliseconds, and the same
+        numbers as ramanujantools' default ``Matrix.sorted_eigenvals`` wherever that one is not degenerate (it returns
+        zeros when every branch decays; R55).  Other CMFs: the default (symbolic) method, except for step matrices
+        larger than :data:`LARGE_EIGEN_MATRIX`, where it can take minutes to hours per trajectory — those get a warning
+        event and no eigenvalues unless ``identification.EIGEN_DEFAULT_FOR_LARGE`` is on.
+        :return: List of sympy numbers (empty when skipped).
         """
         def compute() -> list:
-            fast = self._pfq_coboundary_eigenvalues()
-            if fast is not None:
-                return fast
+            from dreamer.utils.identification import eigen
+            exact_family = self._cmf is not None and eigen.has_exact_path(self._cmf)
+            if exact_family:
+                fast = self._exact_poincare_eigenvalues()
+                if fast is not None:
+                    return fast
+            size = self._traj.shape[0]                  # step-matrix size (a property of the matrix itself)
+            if size > LARGE_EIGEN_MATRIX and not bool(identification_config.EIGEN_DEFAULT_FOR_LARGE):
+                _warn_large_eigen(self._cmf, size, exact_family)
+                return []
             return self.trajectory_matrix_typed.sorted_eigenvals()
         return self.__get("sorted_eigenvalues", compute)
 
@@ -951,12 +1091,12 @@ class TrajectoryAttributesHandler:
         """Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached.
 
         Roots are the Poincaré eigenvalues of ``M`` (walk type 2) or of ``M^{-T}`` (walk type 1, reciprocal roots).
-        Uses the specialised pFq path (degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` the
-        generic exact path for any rational step matrix.
+        pFq and Meijer-G use it by default (:func:`~dreamer.utils.identification.eigen.has_exact_path`;
+        degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` also any other rational step matrix.
 
-        :param force: Use the generic path for a non-pFq CMF.
-        :return: ``fmpq_poly``, or None when not applicable (non-pFq without ``force``, or only the slow Newton path
-            would apply to a large matrix).
+        :param force: Use the exact path for a CMF of another family too.
+        :return: ``fmpq_poly``, or None when not applicable (another family without ``force``, or only the slow Newton
+            path would apply to a large matrix).
         """
         key = "poincare_polynomial_forced" if force else "poincare_polynomial"
 
@@ -964,7 +1104,7 @@ class TrajectoryAttributesHandler:
             from dreamer.utils.identification import eigen
             try:
                 if self._cmf is not None and self._start_point is not None and self._trajectory is not None \
-                        and type(self._cmf).__name__ == "pFq":
+                        and eigen.has_exact_path(self._cmf):
                     return eigen.poincare_polynomial(self._cmf, self._start_point, self._trajectory,
                                                      self.walk_type(), trajectory_matrix=self._traj)
                 if force:
@@ -991,8 +1131,8 @@ class TrajectoryAttributesHandler:
         from dreamer.utils.identification import eigen, pipeline as pl
         return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
 
-    def _pfq_coboundary_eigenvalues(self) -> Optional[list]:
-        r"""Poincaré eigenvalues of a ``pFq`` trajectory from the exact Poincaré polynomial (certified FLINT roots).
+    def _exact_poincare_eigenvalues(self) -> Optional[list]:
+        r"""Poincaré eigenvalues of a pFq / Meijer-G trajectory from the exact Poincaré polynomial (certified FLINT roots).
 
         Replaces the earlier coboundary limit with ``sympy.limit`` + ``mpmath.polyroots``, which was wrong on
         directions with a zero component (case A: relative moduli 0.355 / 0.045 instead of 8/27 / 1/64) and failed on
@@ -2339,10 +2479,7 @@ class TrajectoryAttributesHandler:
 
         depth = int(depth)
         if self._numeric_walk_possible():
-            self._extend_checkpoints([depth])
-            W = self._checkpoints[depth]
-            d = W.nrows()
-            W = fmpq_mat(d, d, [W[i, j] for i in range(d) for j in range(d)])
+            return self._retry_with_prefix(lambda: self._oriented_column_numeric(depth, column))
         else:
             Wsym = self._raw_walks([depth])[depth]
             d = Wsym.rows
@@ -2352,6 +2489,21 @@ class TrajectoryAttributesHandler:
             return [W[i, column] for i in range(d)]
         e = fmpq_mat(d, 1, [fmpq(int(i == column)) for i in range(d)])
         x = W.transpose().solve(e)
+        return [x[i, 0] for i in range(d)]
+
+    def _oriented_column_numeric(self, depth: int, column: int) -> list:
+        """:meth:`_oriented_column` for a numeric walk, with the exact prefix ``F`` in front (R61)."""
+        from flint import fmpq, fmpq_mat
+
+        self._extend_checkpoints([depth])
+        W = self._checkpoints[depth]
+        d = W.nrows()
+        W = fmpq_mat(d, d, [W[i, j] for i in range(d) for j in range(d)])
+        if self.walk_type() == 2:
+            S = self._prefixed(W)
+            return [S[i, column] for i in range(d)]
+        e = fmpq_mat(d, 1, [fmpq(int(i == column)) for i in range(d)])
+        x = self._prefixed(W.transpose().solve(e))
         return [x[i, 0] for i in range(d)]
 
     def _joint_vector(self, forms, depth: int) -> List[int]:

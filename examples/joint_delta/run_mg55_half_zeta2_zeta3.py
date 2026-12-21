@@ -41,7 +41,7 @@ def relative(start):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--pipeline', action='store_true',
-                    help='full System (extraction, analysis, search) on the shard(s) the trajectory touches')
+                    help='full System (extraction, analysis, search) on the shard the shard ray picks')
     ap.add_argument('--depth', type=int, default=None, help='walk depth (default: pipeline default)')
     ap.add_argument('--out', default='./joint_runs/mg55_half_zeta2_zeta3')
     args = ap.parse_args()
@@ -50,6 +50,8 @@ if __name__ == '__main__':
             joint(zeta(2), zeta(3)), 5, 2, 5, 5, 1, shifts=SHIFTS,
             selected_start_points=[relative(start) for _, start, _ in CASES],
             selected_trajectories=[direction for _, _, direction in CASES],
+            # start AND direction lie inside Σa − Σb = 4: lowering a0 picks the side Σa − Σb < 4 (R62)
+            selected_shard_rays=[(-1,) + (0,) * 9 for _ in CASES],
             only_selected=True, use_inv_t=True,   # the formatter default is read at import time
         ), joint(zeta(2), zeta(3)), args.out)
     else:

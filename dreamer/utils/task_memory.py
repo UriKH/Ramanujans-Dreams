@@ -24,8 +24,15 @@ worker grew 121 -> 607 MB over 150 tasks while a cleared one stayed at ~145 MB
 nothing).  What is cleared follows one rule — **only caches no other task can
 hit** — and was measured, not assumed: running real tasks with and without
 clearing, ``_companionization`` computed 100 results and reused 0 over 100
-trajectories, whereas ``CMF._calculate_diagonal_matrix`` (building blocks shared by
-trajectories; 50 % hits) and ``Matrix._walk_inner`` are left alone.  Sympy's
+trajectories.  ``CMF._calculate_diagonal_matrix`` belongs here too (R60, 2026-12-16):
+its key holds the whole trajectory line (start + n·direction), so an entry is hit only
+when the *same* trajectory matrix is rebuilt (4F3 worker tasks: 0 hits over 8 distinct
+trajectories, 100 % on repeats — the earlier "50 % hits" / "610 computed, 610 reused" in
+search walks were the same trajectory built twice within one task, which clearing
+*between* tasks does not affect).
+On 8F7 long directions a task adds ~12 entries of ~2 MB; bounded only by count (128),
+it kept ~24 MB per task of live memory in each search worker (Zeus job 5032108: ~1 GB
+per worker).  ``Matrix._walk_inner`` is left to the heavy-task rule below.  Sympy's
 cache is deliberately *not* cleared more often: for light tasks it holds nothing
 sizeable (clearing after every task changed a worker by 1 MB), and long walks are
 already covered by the time rule above.
@@ -40,15 +47,17 @@ import time
 #: ramanujantools ``lru_cache`` methods keyed by one trajectory's own matrix or
 #: recurrence — nothing a different trajectory computes can hit them.
 #: ``(module, class, method names)``; names missing in the installed version are
-#: skipped.  Do **not** add caches whose entries are shared between trajectories
-#: (``CMF._calculate_diagonal_matrix``) or that hold per-walk state the next task
-#: of the same worker may continue from (``Matrix._walk_inner`` — released by the
-#: heavy-task rule below).
+#: skipped.  Do **not** add caches whose entries are shared between trajectories or
+#: that hold per-walk state the next task of the same worker may continue from
+#: (``Matrix._walk_inner`` — released by the heavy-task rule below).
+#: ``CMF._calculate_diagonal_matrix`` is keyed by the trajectory's own line
+#: (start + n·direction), so it is per-trajectory (R60).
 _PER_TRAJECTORY_CACHES = (
     ("ramanujantools.matrix", "Matrix",
      ("_companionization", "companion_coboundary_matrix", "simplify", "inverse")),
     ("ramanujantools.linear_recurrence", "LinearRecurrence",
      ("_get_reducer", "_get_reducer_at_precision")),
+    ("ramanujantools.cmf.cmf", "CMF", ("_calculate_diagonal_matrix",)),
 )
 
 #: Results each per-trajectory cache may keep after a task.  The same trajectory can

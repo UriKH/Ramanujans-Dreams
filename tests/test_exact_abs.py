@@ -36,12 +36,13 @@ print(h.identified(), h.delta())
 @pytest.mark.parametrize("hash_seed", [str(s) for s in range(8)])
 def test_stalled_trajectory_is_fast(hash_seed, engine):
     """The slow trajectory (≈ 50 digits at depth 1000, growing sub-exponentially) finishes quickly for every hash seed
-    and both engines, and is unidentified with reason "low precision identification" under the 1000-digit rule (the
-    engines share the pipeline, so they give the same answer)."""
+    and both engines, and is unidentified: its exact Poincaré eigenvalues tie at the top (Meijer-G joined the exact path
+    in R55), so it stops before LLL as sub-exponential convergence (before R55: "low precision identification" under
+    the 1000-digit rule; the engines share the pipeline, so they give the same answer)."""
     script = SCRIPT.replace("identification={'ENGINE': 'lirec'}", f"identification={{'ENGINE': '{engine}'}}").replace(
         "print(h.identified(), h.delta())", "print(h.identified(), h.identification_reason().replace(' ', '_'))")
     env = dict(os.environ, PYTHONHASHSEED=hash_seed, PYTHONPATH=ROOT)
     out = subprocess.run([sys.executable, "-c", script], env=env, cwd=ROOT, capture_output=True, text=True,
                          timeout=90)
     identified, reason = out.stdout.split()[-2:]
-    assert identified == "False" and reason == "low_precision_identification"
+    assert identified == "False" and reason == "sub-exponential_convergence_(top_eigenvalue_tie)"

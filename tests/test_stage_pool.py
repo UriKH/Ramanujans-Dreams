@@ -18,6 +18,7 @@ tests of the multi-process path override ``STAGE_POOL_WORKERS`` explicitly.
 import builtins
 import json
 import os
+import time
 
 import pytest
 import sympy as sp
@@ -79,6 +80,12 @@ def _worker_shard_count(_):
     """How many shards does this worker hold?"""
     from dreamer.utils.stage_pool import _STAGE_STATE
     return len(_STAGE_STATE["shards"])
+
+
+def _nap_task(t):
+    """Sleep ``t[1]`` seconds, return the task index ``t[0]`` (unordered-consumption tests)."""
+    time.sleep(t[1])
+    return t[0]
 
 
 def _maybe_fail_task(x):
@@ -217,6 +224,28 @@ class TestStagePoolParallel:
         assert [o.key for o in out if isinstance(o, TaskError)] == [1, 3, 5]
 
 
+class TestImapUnordered:
+    """R58 (b): results are consumed as they finish, a slow head task does not hold the stream."""
+
+    def test_slow_first_task_does_not_block_the_others(self, two_workers):
+        # window x workers = 4 < 12 tasks: an ordered stream stops submitting while task 0 sleeps
+        tasks = [(0, 3.0)] + [(i, 0.0) for i in range(1, 12)]
+        with StagePool([]) as pool:
+            out = list(pool.imap_unordered(_nap_task, tasks))
+        assert sorted(out) == list(range(12))
+        assert out[0] != 0 and out[-1] == 0          # ordered imap would yield task 0 first
+
+    def test_serial_pool_yields_in_task_order(self):
+        with StagePool([], workers=1) as pool:
+            assert list(pool.imap_unordered(_maybe_fail_task, [0, 2, 4])) == [0, 20, 40]
+
+    def test_task_errors_carry_their_key(self, two_workers):
+        with StagePool([]) as pool:
+            out = list(pool.imap_unordered(_maybe_fail_task, range(6)))
+        assert sorted(o.key for o in out if isinstance(o, TaskError)) == [1, 3, 5]
+        assert sorted(o for o in out if not isinstance(o, TaskError)) == [0, 20, 40]
+
+
 # ---------------------------------------------------------------------------
 # BufferedJsonlWriter
 # ---------------------------------------------------------------------------
@@ -348,6 +377,24 @@ class TestStageEquivalence:
         # Ordered delivery ⇒ identical file order too.
         assert (serial_dir / f"{shard_id}.jsonl").read_text() == (par_dir / f"{shard_id}.jsonl").read_text()
         assert {c.name: len(v) for c, v in serial.items()} == {c.name: len(v) for c, v in parallel.items()}
+
+    def test_analyzer_consumes_unordered_but_writes_rows_in_task_order(self, simple_shard, tmp_path, monkeypatch):
+        """The analysis takes results as they finish; the shard file must not depend on arrival order."""
+        _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
+        _run_analyzer(simple_shard, tmp_path / "base", monkeypatch)
+        base = (tmp_path / "base" / f"{shard_id}.jsonl").read_text()
+        assert len(base.splitlines()) > 1
+
+        called = []
+
+        def reversed_unordered(self, fn, tasks):
+            called.append(True)
+            return iter(list(self.imap(fn, tasks))[::-1])    # worst-case arrival order
+
+        monkeypatch.setattr(StagePool, "imap_unordered", reversed_unordered, raising=False)
+        _run_analyzer(simple_shard, tmp_path / "rev", monkeypatch)
+        assert called, "the analysis must use StagePool.imap_unordered"
+        assert (tmp_path / "rev" / f"{shard_id}.jsonl").read_text() == base
 
     def test_analyzer_rerun_reuses_cache_without_pool(self, simple_shard, tmp_path, monkeypatch):
         """A second run over a fully-cached shard computes nothing (no pool, no new rows)."""

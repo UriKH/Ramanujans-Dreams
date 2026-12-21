@@ -48,11 +48,9 @@ import sympy as sp
 #: A point or direction in a CMF's axis order (MeijerG: a's then b's; pFq: x's then y's).
 Coords = Tuple[sp.Expr, ...]
 
-_n = sp.Symbol("n")
-
 
 class WalkTypeConversionError(ValueError):
-    """A converted type-1 ray cannot be walked (its start lies on a pole or a singular step).
+    """A converted type-1 ray cannot be walked (frozen through its bad steps, or det M ≡ 0; R61).
 
     :ivar bad_steps: The steps ``n ≥ 0`` with a pole or a singular matrix.
     :ivar singular: ``True`` when the determinant vanishes at every step.
@@ -161,80 +159,48 @@ def pfq_adjoint_via_meijer_g(p: int, q: int, z, start: Sequence, direction: Sequ
 # Walkability of a converted ray
 # ---------------------------------------------------------------------------
 
-def _nonneg_integer_roots(poly_expr) -> set:
-    """Integer roots n ≥ 0 of a polynomial in ``n`` (exact, via sympy's integer root filter)."""
-    from sympy.polys.polyroots import roots
+def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: str = "") -> None:
+    """Raise :class:`WalkTypeConversionError` unless the type-1 walk of the ray can read something.
 
-    poly = sp.Poly(poly_expr, _n)
-    if poly.is_zero or poly.degree() <= 0:
-        return set()
-    return {int(r) for r in roots(poly, filter="Z") if r >= 0}
-
-
-def bad_type1_steps(cmf, start: Sequence, direction: Sequence) -> Tuple[List[int], bool]:
-    """Steps ``n ≥ 0`` at which a type-1 walk of the ray breaks.
-
-    A walk multiplies ``M(n) = M(start + n·direction)`` for ``n = 0, 1, …``; type 1 then
-    inverts the product, so it needs every ``M(n)`` finite (no pole in an entry) and
-    invertible (non-zero determinant).  Same rule as the Zeus check
-    ``mg44_conversion_02-11-26/mg44_conv.py::regular_shift``.  The determinant is taken of
-    the polynomial matrix ``L·M(n)`` (``L`` = lcm of the entry denominators, Berkowitz) —
-    ramanujantools' rational-function ``det()`` takes minutes already for 3F2.
+    The criterion is the exact one of :mod:`dreamer.utils.walk_start` (R59/R61): bad steps (a pole of ``M``, or
+    ``det M = 0``) are walked through with the exact prefix ``F`` (each factor ``M^-T`` as its limit along the
+    ray); the ray is walkable when ``F`` has rank ≥ 2.  A pole of ``M`` alone is **not** a reason to drop a seed —
+    Marcovecchio's log 2 ray (row 17) is such a pole after the conversion and carries δ 0.3875.  Raises when the
+    walk is frozen (rank ≤ 1), ``det M ≡ 0``, or the bad steps reach beyond the exact prefix limit.
 
     :param cmf: A ramanujantools CMF.
     :param start: Start point in the CMF's axis order.
     :param direction: Direction in the CMF's axis order.
-    :return: ``(steps, singular_everywhere)``: the sorted bad steps, and ``True`` when the
-        determinant vanishes identically (no start along this ray is walkable).
+    :param context: Text prepended to the error message (e.g. the type-2 seed).
+    :raises WalkTypeConversionError: When the type-1 walk of the ray is frozen or cannot be built.
     """
     from ramanujantools import Position
+    from dreamer.utils.walk_start import bad_steps, walk_prefix
 
     axes = list(cmf.matrices.keys())
     m = cmf.trajectory_matrix(
         Position(dict(zip(axes, map(sp.sympify, direction)))),
         Position(dict(zip(axes, map(sp.sympify, start)))),
     )
-    entries = [sp.cancel(sp.together(e)) for e in m]
-    denominators = [sp.denom(e) for e in entries]
-    bad = set()
-    for den in denominators:
-        bad |= _nonneg_integer_roots(den)
-    lcm = sp.lcm_list(denominators)
-    poly_matrix = sp.Matrix(m.rows, m.cols, [sp.cancel(e * lcm) for e in entries])
-    det = sp.cancel(sp.expand(poly_matrix.det(method="berkowitz")) / lcm ** m.rows)
-    det_num = sp.numer(det)
-    if det_num == 0:
-        return sorted(bad), True
-    bad |= _nonneg_integer_roots(det_num)
-    return sorted(bad), False
-
-
-def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: str = "") -> None:
-    """Raise :class:`WalkTypeConversionError` unless the type-1 walk of the ray is regular.
-
-    RD does **not** move the start on its own: a converted seed on a pole is reported
-    (with the smallest shift ``k`` such that ``start + k·direction`` is walkable) so the
-    user decides.
-
-    :param cmf: A ramanujantools CMF.
-    :param start: Start point in the CMF's axis order.
-    :param direction: Direction in the CMF's axis order.
-    :param context: Text prepended to the error message (e.g. the type-2 seed).
-    :raises WalkTypeConversionError: On a pole or a singular step at some ``n ≥ 0``.
-    """
-    steps, singular = bad_type1_steps(cmf, start, direction)
     where = f"{context}: " if context else ""
     ray = f"type-1 start {tuple(start)}, direction {tuple(direction)} in {cmf!r}"
+    steps, singular = bad_steps(m, 1)
     if singular:
         raise WalkTypeConversionError(
             f"{where}the converted {ray} is singular at every step (det M(n) ≡ 0); it cannot be walked as type 1.",
             steps, True,
         )
-    if steps:
+    if not steps:
+        return
+    try:
+        _, f = walk_prefix(m, 1)
+    except ValueError as e:
+        raise WalkTypeConversionError(f"{where}the converted {ray}: {e}.", steps) from None
+    if f.rank() < 2:
         raise WalkTypeConversionError(
-            f"{where}the converted {ray} hits a pole or a singular matrix at step(s) n = {steps} "
-            f"(n = 0 is the start). It becomes walkable from start + k·direction with k = {steps[-1] + 1}; "
-            f"RD does not shift it on its own — move the seed if that is intended.",
+            f"{where}the converted {ray} is frozen: through its pole or singular step(s) n = {steps} (n = 0 is the "
+            f"start) the walk keeps rank {f.rank()}, so every depth gives the same rational point. RD does not move "
+            f"a given start — choose another start or trajectory.",
             steps,
         )
 
@@ -312,7 +278,8 @@ def _source_of(formatter) -> Type2Source:
     raise TypeError(f"no walk-type conversion for {type(formatter).__name__}")
 
 
-def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_points, new_trajectories, new_shifts):
+def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_points, new_trajectories, new_shifts,
+                           new_shard_rays=None):
     """Check every converted seed that has a trajectory; report and drop the unwalkable ones.
 
     A seed whose type-1 walk would hit a pole or a singular step is not fatal: it is
@@ -326,8 +293,9 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
     """
     from dreamer.utils.logger import Logger
 
-    keep_points, keep_trajectories = [], []
-    for pt2, t2, pt1, t1 in zip(points, trajectories, new_points, new_trajectories):
+    keep_points, keep_trajectories, keep_rays = [], [], []
+    rays = new_shard_rays if new_shard_rays is not None else [None] * len(new_points)
+    for pt2, t2, pt1, t1, ray in zip(points, trajectories, new_points, new_trajectories, rays):
         if t1 is not None:
             absolute = tuple(v + sh for v, sh in zip(pt1, new_shifts))
             try:
@@ -344,6 +312,7 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
                 continue
         keep_points.append(pt1)
         keep_trajectories.append(t1)
+        keep_rays.append(ray)
     if data.only_selected and not keep_points:
         Logger.event(
             "type2_no_walkable_seed",
@@ -351,7 +320,8 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
             f"this CMF yields no shards.",
             level=Logger.Levels.warning, cmf=src.cmf_label(),
         )
-    return dataclasses.replace(data, selected_points=keep_points, selected_trajectories=keep_trajectories)
+    return dataclasses.replace(data, selected_points=keep_points, selected_trajectories=keep_trajectories,
+                               selected_shard_rays=keep_rays if new_shard_rays is not None else None)
 
 
 def convert_type2_request(formatter):
@@ -359,7 +329,7 @@ def convert_type2_request(formatter):
 
     Converts ``z``, the shifts (``s ↦ −s``: a start is an integer point plus the shift, and
     ``1 − x``, ``2 − y``, ``−b`` keep integer offsets integer), every selected start point,
-    and every selected trajectory.  Each seed with a trajectory is checked with
+    every selected trajectory, and every shard ray (R62; a direction, like a trajectory).  Each seed with a trajectory is checked with
     :func:`check_type1_walkable`; an unwalkable seed is reported (warning event) and
     skipped, it does not stop the run (:func:`_drop_unwalkable_seeds`).  The result is walked as type 1 (``use_inv_t=True``), has
     the adjoint CMF's ``cmf_name`` (so it shares shards and stored rows with type-1 runs of
@@ -381,17 +351,21 @@ def convert_type2_request(formatter):
 
     points = formatter.selected_start_points
     trajectories = formatter.selected_trajectories
+    shard_rays = getattr(formatter, "selected_shard_rays", None)
     new_points = None
     new_trajectories = None
+    new_shard_rays = None
     if points:
         pairs = list(zip(points, trajectories if trajectories is not None else [None] * len(points)))
         new_points = [src.to_type1(pt, zero)[0] for pt, _ in pairs]
         if trajectories is not None:
             new_trajectories = [None if t is None else src.to_type1(zero, t)[1] for _, t in pairs]
+        if shard_rays is not None:          # a direction, mapped like a trajectory (d' = −d), R62
+            new_shard_rays = [None if r is None else src.to_type1(zero, r)[1] for r in shard_rays]
 
     common = dict(
         shifts=new_shifts, selected_start_points=new_points, only_selected=formatter.only_selected,
-        use_inv_t=True, selected_trajectories=new_trajectories,
+        use_inv_t=True, selected_trajectories=new_trajectories, selected_shard_rays=new_shard_rays,
     )
     if isinstance(formatter, MeijerG):
         adjoint = MeijerG(formatter.consts, formatter.m, formatter.n, formatter.p, formatter.q, src.adjoint_z,
@@ -401,7 +375,8 @@ def convert_type2_request(formatter):
     data = adjoint.to_cmf()
 
     if new_points and new_trajectories:
-        data = _drop_unwalkable_seeds(data, src, points, trajectories, new_points, new_trajectories, new_shifts)
+        data = _drop_unwalkable_seeds(data, src, points, trajectories, new_points, new_trajectories, new_shifts,
+                                      new_shard_rays)
         new_points = data.selected_points
 
     Logger(

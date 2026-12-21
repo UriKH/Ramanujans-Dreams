@@ -14,6 +14,9 @@ The only module that wires the project into the generic monitor:
 * :func:`worker_run_dir` / :func:`init_worker` — pool workers get their own
   event file (``ResilientPool`` passes the directory to its initializer).
 * :func:`watch` — the hang watchdog behind :meth:`Logger.watchdog`.
+* :func:`best_delta` / :func:`report_result` — the best δ found so far per CMF and
+  shard (the web view's "Best values" card); every result row written by a search
+  sink is reported (:func:`dreamer.utils.multi_processing.worker_pool`).
 
 Everything is a cheap no-op when ``monitor.ENABLED`` is ``False`` or no run is
 active, so callers report unconditionally.
@@ -22,6 +25,7 @@ active, so callers report unconditionally.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from contextlib import contextmanager
@@ -262,6 +266,39 @@ def open_node(name: str, total: Optional[float] = None, kind: str = "loop"):
     return runmon.open_task(name, total, kind)
 
 
+def current_node_id() -> Optional[int]:
+    """Id of this process's innermost open progress node (``None`` when off / none) —
+    passed to worker processes so the monitor shows their nodes under it."""
+    return getattr(runmon.current_task(), "id", 0) or None
+
+
+# ---------------------------------------------------------------------------
+# Best δ
+# ---------------------------------------------------------------------------
+
+def best_delta(value: Any, cmf: Any, shard: Any, constant: Any = None) -> None:
+    """Report a δ for the run's "best δ per CMF and shard" board (only improvements
+    are kept; cheap otherwise; no-op when off).  The item is named like the shard's
+    progress node: ``shard <id>`` or ``shard <id> / <constant>``."""
+    report = getattr(runmon, "best", None)          # runmon versions before best values: none
+    if report is None or value is None:
+        return
+    cname = getattr(constant, "name", constant)
+    item = f"shard {shard}" + (f" / {cname}" if constant is not None else "")
+    report("delta", value, group=str(cmf), item=item)
+
+
+def report_result(row: Any) -> None:
+    """A search result row (:class:`TrajectoryDTO`) → :func:`best_delta`, when it is an
+    identified row with a finite δ (patch dicts and sentinels are skipped)."""
+    if not runmon.active() or not getattr(row, "identified", False):
+        return
+    delta = getattr(row, "delta", None)
+    if not isinstance(delta, (int, float)) or not math.isfinite(delta):
+        return
+    best_delta(delta, row.cmf_id, row.shard_id, row.constant)
+
+
 def current_stage() -> Optional[str]:
     """Name of the running stage, if any."""
     h = runmon.hub()
@@ -293,13 +330,18 @@ def worker_run_dir() -> Optional[str]:
     return run_dir() or _worker_dir
 
 
-def init_worker(directory: Optional[str]) -> None:
-    """In a pool worker: own event file + watchdog + log lines from ``WORKER_EVENT_LOG_LEVEL``."""
+def init_worker(directory: Optional[str], parent: Optional[int] = None) -> None:
+    """In a pool worker: own event file + watchdog + log lines from ``WORKER_EVENT_LOG_LEVEL``;
+    its progress nodes and pools are shown by the monitor (under node ``parent``, see
+    :func:`current_node_id`)."""
     global _handler, _worker_dir
     if not directory or active():
         return
     _worker_dir = directory
-    runmon.init_worker(directory, on_watchdog=_log_watchdog)
+    try:
+        runmon.init_worker(directory, on_watchdog=_log_watchdog, parent=parent)
+    except TypeError:                  # runmon before worker progress: no ``parent``
+        runmon.init_worker(directory, on_watchdog=_log_watchdog)
     if _handler is None:
         _handler = _EventHandler(runmon.publish, level_value(config.monitor.WORKER_EVENT_LOG_LEVEL))
         _sys_logger().addHandler(_handler)

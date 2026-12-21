@@ -21,7 +21,8 @@ class Formatter(ABC):
                  only_selected: bool = False,
                  use_inv_t: Optional[bool] = None,
                  cmf_name_segments: Optional[List[List[Union[str, sp.Expr, int]]]] = None,
-                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None):
+                 selected_trajectories: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None,
+                 selected_shard_rays: Optional[List[Optional[Tuple[Union[int, sp.Rational], ...]]]] = None):
         # Per-CMF walk type: True = type 1 (W^-T), False = type 2 (W).  None follows the
         # global search.DEFAULT_USES_INV_T at walk time (dreamer.utils.walk_type) — it
         # is deliberately not resolved here, so a saved CMF keeps following the global.
@@ -30,6 +31,17 @@ class Formatter(ABC):
         # omitted list) means "use the start point as-is" (must be a strict interior point);
         # a provided trajectory lets a border start point resolve to the correct shard by
         # taking one step along it.  See ShardExtractor.extract / Shard.encoding_at.
+        # Shard rays pair 1:1 with selected_start_points (R62).  Needed only for a seed whose start AND trajectory
+        # lie inside a hyperplane: stepping along the trajectory never leaves the hyperplane, so the shard is
+        # undetermined; the shard ray points from the start into the intended shard.  None entries = not given.
+        if selected_shard_rays is not None:
+            if selected_start_points is None:
+                raise ValueError('selected_shard_rays requires selected_start_points')
+            if len(selected_shard_rays) != len(selected_start_points):
+                raise ValueError(
+                    f'selected_shard_rays length ({len(selected_shard_rays)}) must match '
+                    f'selected_start_points length ({len(selected_start_points)})'
+                )
         if selected_trajectories is not None:
             if selected_start_points is None:
                 raise ValueError('selected_trajectories requires selected_start_points')
@@ -50,6 +62,7 @@ class Formatter(ABC):
         self.shifts = self._normalize_shifts(shifts)
         self.selected_start_points = selected_start_points
         self.selected_trajectories = selected_trajectories
+        self.selected_shard_rays = selected_shard_rays
         self.only_selected = only_selected
         self.use_inv_t = use_inv_t
 
@@ -142,6 +155,7 @@ class Formatter(ABC):
             tuple(self.shifts if self.shifts else []),
             frozenset(self.selected_start_points if self.selected_start_points else []),
             tuple(self.selected_trajectories) if self.selected_trajectories else (),
+            tuple(self.selected_shard_rays) if self.selected_shard_rays else (),
             self.only_selected,
             self.use_inv_t
         ))
@@ -173,12 +187,20 @@ class Formatter(ABC):
                 for t in self.selected_trajectories
             ]
 
+        shard_rays = self.selected_shard_rays
+        if shard_rays:
+            shard_rays = [
+                None if t is None else [v if isinstance(v, int) else str(v) for v in t]
+                for t in self.selected_shard_rays
+            ]
+
         return {
             'consts': self.consts,
             'use_inv_t': self.use_inv_t,
             'shifts': shifts,
             'selected_start_points': points,
             'selected_trajectories': trajectories,
+            'selected_shard_rays': shard_rays,
             'only_selected': self.only_selected
         }
 

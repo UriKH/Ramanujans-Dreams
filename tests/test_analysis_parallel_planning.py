@@ -85,7 +85,7 @@ def _files(out_dir, shards):
 
 
 class _ImapSpy:
-    """Wraps ``StagePool`` to record the task functions given to ``imap``."""
+    """Wraps ``StagePool`` to record the task functions given to ``imap`` / ``imap_unordered``."""
 
     def __init__(self, monkeypatch):
         import dreamer.analysis.analyzers.serial_scan.analyzer_mod as am
@@ -99,6 +99,12 @@ class _ImapSpy:
                 name = getattr(getattr(fn, "func", fn), "__name__", repr(fn))
                 spy.calls.append((name, len(tasks)))
                 return super().imap(fn, tasks)
+
+            def imap_unordered(self, fn, tasks):      # the walks (R58: results taken as they finish)
+                tasks = list(tasks)
+                name = getattr(getattr(fn, "func", fn), "__name__", repr(fn))
+                spy.calls.append((name, len(tasks)))
+                return super().imap_unordered(fn, tasks)
 
         monkeypatch.setattr(am, "StagePool", Spy)
 

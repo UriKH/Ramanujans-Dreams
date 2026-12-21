@@ -36,9 +36,9 @@ passes for none of its constants is discarded entirely.
 
 import json
 import os
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict, deque, namedtuple
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dreamer.utils.schemes.analysis_scheme import AnalyzerModScheme
 from dreamer.utils.ui.tqdm_config import SmartTQDM
@@ -268,27 +268,45 @@ class AnalyzerModV1(AnalyzerModScheme):
     def _compute_walks(self, pool: StagePool, runs: List["_ShardRun"], tasks: List[Tier1Task]) -> None:
         """Phase 2: stream *tasks* through *pool*; write and fold every result.
 
+        Results are taken **as they finish** (``imap_unordered``, R58): one slow trajectory must not keep the
+        other workers idle behind it.  A shard's results are held until all its tasks are in, then written
+        and folded in task order, so every shard file has the same row order whatever the arrival order.
+
         :param pool: An open stage pool over ``[r.shard for r in runs]``.
         :param runs: The stage's shard states (indexed by ``task.shard_idx``).
         :param tasks: The merged walk queue.
         """
         with BufferedJsonlWriter() as writer:
-            results = pool.imap(_analysis_walk_task(), tasks)
+            results = pool.imap_unordered(_analysis_walk_task(), tasks)
             # Run-monitor shard level: tasks of all shards stream through one
             # pool, so report shards completed (all their walks absorbed) and
             # the shard of the latest result next to the trajectory count.
             left_per_shard = Counter(t.shard_idx for t in tasks)
             shards_done = sum(1 for r in runs if r.index not in left_per_shard)
+            # a result names its task by key (Tier1Result.key / TaskError.key)
+            positions: Dict[Any, deque] = defaultdict(deque)
+            for i, t in enumerate(tasks):
+                positions[t.key].append(i)
+            held: Dict[int, Dict[int, Any]] = defaultdict(dict)
             bar = SmartTQDM(results, total=len(tasks), desc='Analyzing trajectories',
                             **sys_config.TQDM_CONFIG)
             node = monitoring.progress()
-            for task, res in zip(tasks, bar):
-                run = runs[task.shard_idx]
-                self._absorb_result(run, task, res, writer)
-                left_per_shard[task.shard_idx] -= 1
-                if left_per_shard[task.shard_idx] == 0:
+            for res in bar:
+                try:
+                    i = positions[res.key].popleft()
+                except (AttributeError, IndexError):
+                    raise RuntimeError(
+                        f"analysis result {type(res).__name__} has no task of its key "
+                        f"({getattr(res, 'key', None)!r})") from None
+                shard_idx = tasks[i].shard_idx
+                held[shard_idx][i] = res
+                left_per_shard[shard_idx] -= 1
+                if left_per_shard[shard_idx] == 0:
+                    run = runs[shard_idx]
+                    for j, r in sorted(held.pop(shard_idx).items()):
+                        self._absorb_result(run, tasks[j], r, writer)
                     shards_done += 1
-                node.metric(shards=f"{shards_done}/{len(runs)}", shard=run.shard_id[:12])
+                node.metric(shards=f"{shards_done}/{len(runs)}", shard=runs[shard_idx].shard_id[:12])
 
     @staticmethod
     def _absorb_result(run: "_ShardRun", task: Tier1Task, res, writer: BufferedJsonlWriter) -> None:
@@ -591,7 +609,8 @@ def _report_skipped(runs: List["_ShardRun"]) -> None:
     keeps it) listing per shard its id, CMF, encoding, reason and start point —
     absolute, and relative to the CMF's shift as the formatters'
     ``selected_start_points`` take it (``only_selected=True`` then extracts only
-    that shard; pass its ``selected_trajectories`` too when the shard had one).
+    that shard; pass its ``selected_trajectories`` too when the shard had one, and a
+    ``selected_shard_rays`` entry when that start and trajectory lie inside a hyperplane, R62).
     Nothing is logged when no shard was skipped.
 
     :param runs: The stage's shard states.

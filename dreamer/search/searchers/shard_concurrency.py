@@ -168,16 +168,18 @@ def _break_reason(exc: BaseException, executor) -> str:
     return "; ".join(parts)
 
 
-def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str]) -> None:
+def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
+                        monitor_parent: Optional[int] = None) -> None:
     """Initializer of a shard process: the parent's config (with this process's
-    core / memory share) and the run monitor as a worker."""
+    core / memory share) and the run monitor as a worker (its shard's progress node
+    and eval pool shown under the main process's node ``monitor_parent``)."""
     config.configure(**config_overrides)
     from dreamer.utils import mp_context
     mp_context.start_parent_watchdog()          # exit if the run's main process dies
     if monitor_dir:
         try:
             from dreamer.utils import monitoring
-            monitoring.init_worker(monitor_dir)
+            monitoring.init_worker(monitor_dir, parent=monitor_parent)
         except Exception:      # monitoring must never stop a search
             pass
 
@@ -216,6 +218,7 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
         overrides["system"]["MEMORY_LIMIT_MB"] = plan.memory_mb_per_shard
     retry_overrides = dict(overrides, system=dict(overrides["system"], POOL_SLOW_START=1))
     run_dir = monitoring.worker_run_dir()
+    parent = monitoring.current_node_id()
     Logger(
         f"{label}: {len(jobs)} shard(s), {plan.concurrent} at a time, "
         f"{plan.workers_per_shard} worker(s) each"
@@ -238,10 +241,12 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
 
     def start(sid: str) -> None:
         attempts[sid] += 1
-        initargs = (overrides if attempts[sid] == 1 else retry_overrides, run_dir)
+        initargs = (overrides if attempts[sid] == 1 else retry_overrides, run_dir, parent)
         ex = cf.ProcessPoolExecutor(1, mp_context=ctx, initializer=_shard_process_init, initargs=initargs)
         inflight[ex.submit(task, *by_id[sid])] = (sid, ex)
 
+    slots = _ShardSlots(label, plan.concurrent, inflight, outcome, deaths)
+    handle = monitoring.register_pool(slots)
     try:
         while pending or inflight:
             while pending and len(inflight) < plan.concurrent:
@@ -273,6 +278,25 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
                 finally:
                     ex.shutdown(wait=True, cancel_futures=True)
     finally:
+        monitoring.unregister_pool(handle)
         for _sid, ex in inflight.values():       # interrupted: do not leave shard processes behind
             ex.shutdown(wait=False, cancel_futures=True)
     return outcome
+
+
+class _ShardSlots:
+    """The running shard processes of :func:`run_shards`, as one pool for the run
+    monitor (``monitor_info()``; read from the monitor thread, plain reads only)."""
+
+    def __init__(self, label: str, concurrent: int, inflight: dict, outcome: dict, deaths: dict):
+        self.label, self.concurrent = label, concurrent
+        self._inflight, self._outcome, self._deaths = inflight, outcome, deaths
+
+    def monitor_info(self) -> dict:
+        pids = []
+        for _sid, ex in list(self._inflight.values()):
+            pids.extend(getattr(ex, "_processes", None) or {})     # private attribute: best effort
+        return {"name": f"{self.label} (shard processes)", "workers": len(self._inflight),
+                "requested": self.concurrent, "in_flight": len(self._inflight),
+                "completed": len(self._outcome),
+                "deaths": sum(len(v) for v in list(self._deaths.values())), "pids": pids}

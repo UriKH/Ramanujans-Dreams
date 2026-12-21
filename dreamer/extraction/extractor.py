@@ -359,12 +359,13 @@ class ShardExtractor(ExtractionScheme):
                     f'selected_trajectories length ({len(trajectories)}) must match '
                     f'selected_start_points length ({len(selected)})'
                 )
+            shard_rays = getattr(self.cmf_data, 'selected_shard_rays', None) or [None] * len(selected)
 
             shift_vals = list(self.cmf_data.shift.values())
 
             # validate shards using the sampled points
-            for p, traj in SmartTQDM(
-                    list(zip(selected, trajectories)),
+            for p, traj, shard_ray in SmartTQDM(
+                    list(zip(selected, trajectories, shard_rays)),
                     desc='Computing shard encodings', **sys_config.TQDM_CONFIG):
                 # Absolute (unshifted) coordinates of the user's start point.
                 abs_point = tuple(coord + shift for coord, shift in zip(p, shift_vals))
@@ -377,31 +378,30 @@ class ShardExtractor(ExtractionScheme):
                     if on_boundary:
                         continue
                 else:
-                    # One step along the trajectory (direction is shift-invariant).  The
-                    # stepped point must be a strict interior point of a shard.
+                    # Step along the trajectory (direction is shift-invariant) past the last hyperplane it
+                    # crosses (usually one step; more when the ray crosses a wall at a later step, R61 —
+                    # e.g. Marcovecchio's converted log 2 ray meets y1 = 0 at step 1).  A line crosses each
+                    # hyperplane at most once, so from there on the ray stays in one shard.  The user's start
+                    # is kept as the shard's start either way.
+                    k = self._steps_past_crossings(hps, point_dict, traj, symbols)
                     stepped_dict = {
-                        sym: coord + step
+                        sym: coord + k * step
                         for sym, coord, step in zip(symbols, abs_point, traj)
                     }
                     enc, on_boundary = Shard.encoding_at(hps, stepped_dict)
                     contained = self._hyperplanes_containing(hps, point_dict, traj, on_boundary)
-                    if on_boundary and len(contained) == len(on_boundary) \
-                            and config.extraction.ON_HYPERPLANE_TRAJECTORY == 'touching_shards':
-                        traj_pos = Position({sym: sp.sympify(step) for sym, step in zip(symbols, traj)})
-                        for touching in self._touching_shard_encodings(hps, enc, contained, p, traj):
-                            shard_encodings[touching] = Position(point_dict)
-                            shard_trajectories[touching] = traj_pos
-                        continue
-                    if on_boundary:
-                        hint = (
-                            ' The whole trajectory lies inside these hyperplane(s); set '
-                            "extraction.ON_HYPERPLANE_TRAJECTORY = 'touching_shards' to search "
-                            'the shards it touches.' if contained else ''
-                        )
+                    if on_boundary and len(contained) == len(on_boundary):
+                        # Start AND trajectory inside these hyperplane(s): stepping never leaves them, so the
+                        # shard is undetermined.  The seed is never dropped: the user's shard ray picks the side
+                        # of each of them (R62); without one RD stops here, before any search, and asks for it.
+                        enc = self._shard_ray_encoding(hps, enc, contained, p, traj, shard_ray, symbols)
+                        self._check_shard_side(point_dict, Position(
+                            {sym: sp.sympify(step) for sym, step in zip(symbols, shard_ray)}))
+                    elif on_boundary:
                         raise ValueError(
                             f'start point {p} + trajectory {traj} lies on hyperplane(s) '
-                            f'{on_boundary}; one step does not reach a legal interior point '
-                            'of a shard — choose a different trajectory or start point.' + hint
+                            f'{on_boundary} after stepping past its crossings — choose a different trajectory or '
+                            'start point.'
                         )
 
                 # Keep the user's start point verbatim as the shard's interior/start point.
@@ -412,6 +412,7 @@ class ShardExtractor(ExtractionScheme):
                     shard_trajectories[tuple(enc)] = Position(
                         {sym: sp.sympify(step) for sym, step in zip(symbols, traj)}
                     )
+                    self._check_user_start(point_dict, shard_trajectories[tuple(enc)])
 
         Logger(
             f'In CMF no. {call_number}: found {len(hps)} hyperplanes and {len(shard_encodings)} shards ',
@@ -458,6 +459,28 @@ class ShardExtractor(ExtractionScheme):
         return shards
 
     @staticmethod
+    def _steps_past_crossings(hps, point_dict, traj, symbols) -> int:
+        """Smallest step ``k ≥ 1`` beyond every hyperplane the ray ``start + n·traj`` meets at some ``n > 0``.
+
+        Each hyperplane value is linear along the ray, ``f(n) = f(0) + n·(f(1) − f(0))``; a hyperplane that is not
+        parallel to the ray is met once, at ``n* = −f(0) / (f(1) − f(0))``.  Returns ``max(1, ⌊max n*⌋ + 1)`` over
+        the ``n* > 0`` — the first lattice step strictly past all of them.  Hyperplanes met at the start (``n* = 0``)
+        or containing the whole ray are left to the caller's boundary logic.
+        """
+        start = {sym: point_dict[sym] for sym in symbols}
+        one = {sym: point_dict[sym] + step for sym, step in zip(symbols, traj)}
+        last = sp.Integer(0)
+        for hp in hps:
+            f0 = sp.sympify(hp.expr.subs({s: start[s] for s in hp.symbols}))
+            f1 = sp.sympify(hp.expr.subs({s: one[s] for s in hp.symbols}))
+            slope = f1 - f0
+            if slope != 0:
+                cross = -f0 / slope
+                if cross > last:
+                    last = cross
+        return max(1, int(sp.floor(last)) + 1)
+
+    @staticmethod
     def _hyperplanes_containing(hps, point_dict, traj, on_boundary) -> List[sp.Expr]:
         """Hyperplanes (among *on_boundary*) that contain the whole trajectory.
 
@@ -480,57 +503,145 @@ class ShardExtractor(ExtractionScheme):
                 out.append(hp.expr)
         return out
 
-    def _touching_shard_encodings(self, hps, stepped_enc, contained, start, traj) -> List[Tuple[int, ...]]:
-        """Encodings of the shards whose boundary contains a hyperplane-bound trajectory.
+    def _shard_ray_encoding(self, hps, stepped_enc, contained, start, traj, shard_ray, symbols) -> Tuple[int, ...]:
+        """Encoding of the shard a seed refers to when its start AND trajectory lie inside hyperplanes (R62).
 
-        One shard per sign choice on the containing hyperplanes (the other signs are fixed
-        by one step along the trajectory); a side whose shard has no lattice point (e.g. a
-        slab of width < 1 between two parallel hyperplanes) is dropped.  Every decision is
-        logged, since searching several shards for one trajectory is not the default.
+        Stepping along the trajectory fixes the side of every other hyperplane; on the *contained* ones it never
+        leaves them, so the user's shard ray (a direction from the start into the intended shard,
+        ``selected_shard_rays``) gives the side: the sign of each contained hyperplane's linear part along the ray.
 
-        :param stepped_enc: Encoding one step along the trajectory (0 on *contained*).
+        :param stepped_enc: Encoding past the trajectory's crossings (0 on *contained*).
         :param contained: Hyperplane expressions containing the whole trajectory.
-        :param start: The user's start point (relative to the shift), for the log.
-        :param traj: The trajectory, for the log.
-        :return: Encodings of the kept touching shards.
+        :param start: The user's start point (relative to the shift), for messages.
+        :param traj: The trajectory, for messages.
+        :param shard_ray: The user's shard ray for this seed, or ``None``.
+        :return: The shard's encoding.
+        :raises ValueError: No shard ray given (RD asks for one); the shard ray also lies inside a contained
+            hyperplane; or the shard it picks holds no lattice point.
         """
-        import itertools
         from .v2.base import BaseExtractor as _V2Base
         from .v2.milp import find_integer_point
 
-        max_planes = 4
-        if len(contained) > max_planes:
+        planes = ', '.join(str(e) for e in contained)
+        if shard_ray is None:
             raise ValueError(
-                f'start point {start} + trajectory {traj} lies inside {len(contained)} hyperplanes '
-                f'(> {max_planes}); too many touching shards ({2 ** len(contained)}) to search.'
+                f'start point {start} + trajectory {traj} lies inside hyperplane(s) [{planes}]: stepping along the '
+                f'trajectory never leaves them, so its shard cannot be determined. Give a second ray that points '
+                f'from the start into the intended shard: selected_shard_rays=[...] (one entry per selected start '
+                f'point, None where not needed). The seed itself is kept and walked in that shard.'
+            )
+        ray = {sym: sp.sympify(v) for sym, v in zip(symbols, shard_ray)}
+        enc = list(stepped_enc)
+        inside = []
+        for i, hp in enumerate(hps):
+            if hp.expr not in contained:
+                continue
+            linear = hp.expr - hp.expr.subs({s: 0 for s in hp.expr.free_symbols})
+            along = sp.sympify(linear.subs(ray))
+            if along == 0:
+                inside.append(str(hp.expr))
+            else:
+                enc[i] = 1 if along > 0 else -1
+        if inside:
+            raise ValueError(
+                f'start point {start} + trajectory {traj}: the shard ray {tuple(shard_ray)} in selected_shard_rays '
+                f'also lies inside hyperplane(s) [{", ".join(inside)}], so it does not pick a shard either; give a '
+                f'ray that leaves every one of [{planes}].'
             )
         shifted = [hp.apply_shift(self.cmf_data.shift) for hp in hps]
         A, c = _V2Base.hyperplanes_to_matrix(shifted)
-        zero_idx = [i for i, e in enumerate(stepped_enc) if e == 0]
-        kept, dropped = [], []
-        for signs in itertools.product((1, -1), repeat=len(zero_idx)):
-            enc = list(stepped_enc)
-            for i, sgn in zip(zero_idx, signs):
-                enc[i] = sgn
-            side = ', '.join(f"{'>' if sgn > 0 else '<'} 0 on [{hps[i].expr}]" for i, sgn in zip(zero_idx, signs))
-            if find_integer_point(A, c, enc) is None:
-                dropped.append(side)
-            else:
-                kept.append((tuple(enc), side))
+        if find_integer_point(A, c, enc) is None:
+            raise ValueError(
+                f'start point {start} + trajectory {traj}: the shard picked by the shard ray {tuple(shard_ray)} '
+                f'(sides {[s for s in enc]}) holds no lattice point; give a ray into another side of [{planes}].'
+            )
         Logger(
-            f'Start point {start} + trajectory {traj} lies inside hyperplane(s) {contained} '
-            f'(ON_HYPERPLANE_TRAJECTORY=touching_shards): it belongs to no single shard, so the '
-            f'{len(kept)} touching shard(s) with lattice points are searched, each seeded with this '
-            f'trajectory: {[s for _, s in kept]}'
-            + (f'; dropped side(s) without lattice points: {dropped}' if dropped else ''),
+            f'Start point {start} + trajectory {traj} lies inside hyperplane(s) [{planes}]; the shard ray '
+            f'{tuple(shard_ray)} picks shard {tuple(enc)} (R62).',
             level=Logger.Levels.info,
         ).log()
-        if not kept:
-            Logger(
-                f'No touching shard of trajectory {traj} from {start} contains lattice points; skipped.',
-                level=Logger.Levels.warning,
-            ).log()
-        return [enc for enc, _ in kept]
+        return tuple(enc)
+
+    #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
+    WALK_PROBE_SECONDS = 60
+
+    def _start_check(self, start: Position, traj: Position):
+        """Exact first-step check of the ray ``start + n·traj`` (R59), see :mod:`dreamer.utils.walk_start`.
+
+        Builds the trajectory matrix once (the same handler the analysis and search stages use) and reports the rank
+        of the walk's exact first factor and whether RD's walk runs from this start today.  ``None`` when the check
+        could not run (matrix build over :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then
+        keep what they had.
+
+        :return: A :class:`~dreamer.utils.walk_start.StartCheck`, or ``None``.
+        """
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        from dreamer.utils.time_limit import time_limit
+        from dreamer.utils.walk_start import StartCheck, start_rank
+        from dreamer.utils.walk_type import resolve_walk_type
+        walk_type = resolve_walk_type(self.cmf_data.use_inv_t)
+        try:
+            with time_limit(self.WALK_PROBE_SECONDS):
+                handler = TrajectoryAttributesHandler.from_cmf(self.cmf_data.cmf, traj, start, walk_type=walk_type)
+                rank = start_rank(handler._traj, walk_type)
+                return StartCheck(rank=rank, rd_walks=handler._walked_matrix(4) is not None)
+        except BaseException as e:  # noqa: BLE001 — a check that cannot run (time limit, ...) must not break extraction
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+            return None
+
+    def _check_user_start(self, point_dict, traj: Position) -> None:
+        """Warn when the user's own start + seed ray cannot be walked; the user's start is never moved (R59).
+
+        ``user_start_frozen``: the walk's first factor has rank ≤ 1 — every depth gives the same rational point.
+        ``user_start_unwalkable``: the start is informative (rank ≥ 2) but RD's walk still fails on it, even with
+        the exact prefix through its bad steps (R61; e.g. a bad step beyond the prefix limit).  Nothing is reported
+        when the check cannot run.
+        """
+        if not config.extraction.CHECK_USER_START:
+            return
+        start = Position(point_dict)
+        got = self._start_check(start, traj)
+        if got is None or got.usable:
+            return
+        fields = dict(start=str(start), direction=str(traj), rank=got.rank, rd_walks=got.rd_walks)
+        if got.frozen:
+            Logger.event(
+                'user_start_frozen',
+                f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the first factor of the walk '
+                f'has rank {got.rank} at the start, so every depth gives the same rational point. The start is not '
+                f'moved (a given start is kept as is); choose another start or trajectory, or a step along it.',
+                Logger.Levels.warning, **fields)
+        else:
+            Logger.event(
+                'user_start_unwalkable',
+                f'The given start {dict(start)} with trajectory {dict(traj)} is informative (first factor of rank '
+                f'{got.rank}), but RD\'s walk fails on it even through the exact prefix of its bad steps (R61). '
+                f'The start is not moved; its walks fail.',
+                Logger.Levels.warning, **fields)
+
+    def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
+        """Warn when the shard a user's shard ray picks cannot be walked into from the given start (R62 + R59).
+
+        Checks the walk along the shard ray from the given start (exact first-step check, :meth:`_start_check`).
+        Frozen (rank ≤ 1), or informative but RD's walk fails: a ``shard_side_frozen`` warning event.  The start is
+        not moved; walks of that shard from the given start will be frozen or fail.
+        """
+        if not config.extraction.CHECK_USER_START:
+            return
+        start = Position(point_dict)
+        got = self._start_check(start, shard_ray)
+        if got is None or got.usable:
+            return
+        why = (f'frozen (first factor of rank {got.rank})' if got.frozen
+               else f'informative (rank {got.rank}) but RD\'s walk fails on it')
+        Logger.event(
+            'shard_side_frozen',
+            f'The shard picked by the shard ray {dict(shard_ray)} cannot be walked into from the given start '
+            f'{dict(start)}: the walk along the shard ray is {why}. The start is not moved; walks of this shard '
+            f'from it will be frozen or fail — choose another start, or another side.',
+            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank, rd_walks=got.rd_walks,
+        )
 
     def _load_cached_encodings(
         self, hps: List[Hyperplane], symbols: List[sp.Symbol]

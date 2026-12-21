@@ -132,11 +132,14 @@ class TestTopTie:
 
 # ----------------------------------------------------------------------------------------------- poincare_polynomial
 class TestApplicability:
-    def test_gompertz_meijer_g_is_not_pfq(self):
-        """Gompertz G^{0,2}_{2,1} (1,1,0)/(1,1,0) is a MeijerG CMF: eigenvalues are used for pFq only → None."""
+    def test_gompertz_meijer_g_has_the_exact_path(self):
+        """Gompertz G^{0,2}_{2,1} (1,1,0)/(1,1,0) is a MeijerG CMF: since R55 it gets the exact polynomial too (it was
+        None, pFq only), equal to the matrix route."""
         g = MeijerG(0, 2, 2, 1, 1)
+        M = g.trajectory_matrix(position(g, (1, 1, 0)), position(g, (1, 1, 0)))
         for wt in (1, 2):
-            assert eigen.poincare_polynomial(g, position(g, (1, 1, 0)), position(g, (1, 1, 0)), wt) is None
+            P = eigen.poincare_polynomial(g, position(g, (1, 1, 0)), position(g, (1, 1, 0)), wt)
+            assert P is not None and P == eigen.poincare_polynomial_from_matrix(M, wt)
 
     def test_invalid_walk_type(self):
         c = f32()
@@ -226,11 +229,11 @@ class TestKnownCases:
 
     @pytest.mark.parametrize("walk_type", [1, 2])
     def test_agrees_with_rd_numeric_path_where_it_works(self, walk_type):
-        """Shard 6 (no zero components): RD's ``_pfq_coboundary_eigenvalues`` works; same moduli."""
+        """Shard 6 (no zero components): RD's ``_exact_poincare_eigenvalues`` works; same moduli."""
         c = f32()
         h = TrajectoryAttributesHandler.from_cmf(c, position(c, SH6_DIR), position(c, SH6_START),
                                                  constant=sp.log(2), walk_type=walk_type)
-        rd = h._pfq_coboundary_eigenvalues()
+        rd = h._exact_poincare_eigenvalues()
         assert rd is not None
         rd_mod = [float(sp.Abs(e).evalf(30)) for e in rd]
         rd_mod = [m / rd_mod[0] for m in rd_mod]

@@ -96,6 +96,41 @@ engine is chosen per stage by `config.analysis.SAMPLING_METHOD` /
 All randomness is reproducible from `config.search.GLOBAL_SEED` and runs in the
 main process only (workers do deterministic work).
 
+### Start points: which ones a walk can use (behaviour note, R59)
+
+A walk reads p/q from the product of its step factors, from the start (`n = 0`) on: **type 2** multiplies `M(n)`,
+**type 1** (RD's default) multiplies `M(n)^-T`. Whether a start can be used is decided by the **rank of the walk's
+first factor, taken as its exact limit along the ray** (`dreamer/utils/walk_start.py`, `start_factor_rank`):
+
+| first factor at the start | meaning | example (measured 2026-12-16) |
+|---|---|---|
+| rank ≥ 2 | **informative** — keep the start | type 2 from a start with `det M(0) = 0`: Marcovecchio's log 2 ray in 3F2(½) gives δ 0.3875 there and 0.058 one step further |
+| rank ≤ 1 | **frozen** — every depth gives the same rational point | type 1 from a start with `det M(0) = 0`; a start on a pole wall walked towards the wall's far side |
+
+Consequences:
+
+* **"On a pole" and "`det M(0) = 0`" are not the criterion; the rank is.** The same wall start can be informative in
+  one shard and frozen in the next. A pole of `M` can be informative for type 1 (its `M^-T` is finite: the
+  type-1 image of a singular type-2 start), and `det M(0) = 0` is informative for type 2.
+* **Never step along the ray just in case** — a singular start can carry the best δ of the ray.
+* **A given start point is never moved.** When a given start + trajectory is frozen RD warns
+  (`user_start_frozen`); when it is informative but RD's walk still cannot run it it warns (`user_start_unwalkable`). Switch with `extraction.CHECK_USER_START`.
+* **Which shard a seed belongs to (R62).** A given start on a hyperplane does not say which shard is meant; RD
+  steps along the given trajectory (past the last hyperplane it crosses) and takes the shard it lies in. When the
+  trajectory **also** lies inside the hyperplane(s), stepping never leaves them and the shard cannot be determined.
+  RD then **asks for a second ray** pointing from the start into the intended shard — the per-seed argument
+  `selected_shard_rays=[...]` next to `selected_trajectories` (one entry per start point, `None` where not
+  needed) — and stops before any search when it is missing. The seed is never dropped: it is walked, from the given
+  start, in the shard the second ray picks (any number of hyperplanes). If that side cannot be walked into from the
+  given start, RD warns (`shard_side_frozen`) and does not move the start.
+* **Walking through a pole (R61):** RD's numeric walk multiplies `M` and inverts at the end, which breaks on a
+  pole of `M` (and, for type 1, on `det M = 0`). There the trajectory handler builds the exact product of the
+  walk's first factors through the bad steps (`walk_prefix`: each `M^-T` — `M` for type 2 — as its limit along
+  the ray) and continues numerically from the next step; the type-2 → type-1 conversion keeps such seeds.
+  Marcovecchio's log 2 ray, requested as type 2 and converted, is walked this way and gives δ 0.388
+  (`tests/test_pole_walk.py`). A ray that crosses a wall at a later step is assigned to the shard past its last
+  crossing (a line crosses each wall once).
+
 ---
 
 ## Directory contents
@@ -116,6 +151,7 @@ main process only (workers do deterministic work).
 
 `config.extraction.*` — `STRATEGY`, the `EXACT_*` / `HEURISTIC_*` budgets and
 tuning knobs, `LOAD_SHARD_CACHE`, `IGNORE_DUPLICATE_SEARCHABLES`,
+`CHECK_USER_START` (start points, above),
 `TRAJECTORY_CONSTRAINTS` (the direction filter described above). (The sampler
 engine is set on the analysis/search configs, not here — see above.) See the
 [configuration index](../configs/README.md#extraction) for the full, annotated list.

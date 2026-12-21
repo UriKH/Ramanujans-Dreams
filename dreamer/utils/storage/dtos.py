@@ -178,7 +178,8 @@ class TrajectoryDTO:
     recurrence_order: Optional[int] = None
 
     # Identification provenance (LLL engine, added 2026-11-20).  ``identify_reason``: why the row is (not)
-    # identified (e.g. "identified", "no form", "low precision identification", "not converging");
+    # identified (e.g. "identified", "no form", "low precision identification", "not converging",
+    # "sub-exponential convergence (top eigenvalue tie)");
     # ``delta_depth``: the depth δ was computed at; ``identify_digits``: the form's correct digits at the fit depth;
     # ``identify_excess``: its digits beyond a chance relation (significance); ``code_version``: commit, dirty flag
     # and ramanujantools version, so the result can be reproduced exactly.

@@ -71,5 +71,9 @@ class GeneticSearchMod(SearcherModScheme):
                 )
                 with monitoring.shard(getattr(space, "cmf_name", "?"), space.const):
                     res = searcher.search()
+                best = getattr(res, "best_delta", None)
+                if best and best[0] is not None:
+                    cmf = getattr(space, "cmf_name", "?")
+                    monitoring.best_delta(best[0], cmf, cmf, space.const)   # like its shard node
                 space: Searchable
                 write_chunk(res, space.cmf_name)

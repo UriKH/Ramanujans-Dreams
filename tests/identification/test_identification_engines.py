@@ -101,7 +101,7 @@ class TestSameBehaviour:
         frozen = lambda depths: {d: [sp.Integer(1), sp.Rational(51, 110), sp.Rational(-1, 10)] for d in depths}  # noqa
         assert pl.identify(frozen, sp.log(2), s).reason == pl.Reason.FROZEN_WALK
         tie = pl.EigenInfo(top_tie=True, unit_levels=())
-        assert pl.identify(src_a, sp.log(2), s, eigen=tie).reason == pl.Reason.NOT_CONVERGING
+        assert pl.identify(src_a, sp.log(2), s, eigen=tie).reason == pl.Reason.SUBEXPONENTIAL
 
     @pytest.mark.parametrize("engine", ENGINES)
     def test_slow_form_is_low_precision_for_both(self, engine):

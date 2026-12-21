@@ -209,6 +209,22 @@ class SystemConfig(Configurable):
             "task; None or negative = never."
         )},
     )
+    TRAJECTORY_MATRIX_TIMEOUT_SECONDS: Optional[float] = field(
+        default=600.0,
+        metadata={
+            "description": (
+                "Wall-clock limit (seconds) for building one trajectory's symbolic matrix "
+                "(ramanujantools `trajectory_matrix`), in analysis, search and post-process. A trajectory "
+                "that is not built in time is skipped (a `trajectory_matrix_timeout` warning event names "
+                "shard, start, direction and limit) and the run continues with the next one. Guards "
+                "against a known blow-up of the symbolic build on long rays (Meijer-G G^{4,2}_{4,4}, "
+                "L1 = 64: > 30 min), which otherwise holds a stage for hours. None or <= 0 = no limit. "
+                "Enforced with SIGALRM in the worker's main thread (pure-Python work is interrupted at "
+                "once, one long C call only when it returns); where that is impossible the limit is "
+                "skipped with a `time_limit_unavailable` warning event."
+            )
+        },
+    )
     POOL_MAX_TASKS_PER_CHILD: Optional[int] = field(
         default=300,
         metadata={
