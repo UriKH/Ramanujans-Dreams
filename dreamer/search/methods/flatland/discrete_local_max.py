@@ -151,9 +151,7 @@ def primitive_ray_key(z: np.ndarray, geom: FlatlandGeometry) -> Tuple[int, ...]:
     :param geom: Flatland geometry (provides the ``Z_reduced`` real mapping).
     :return: Tuple of ints — the primitive real-space ray.
     """
-    v = geom.Z_reduced @ np.asarray(z, dtype=np.int64)
-    v = reduce_to_primitive(v)
-    return tuple(int(x) for x in v)
+    return tuple(int(x) for x in geom.lift_primitive(z))
 
 
 def doublings_to_resolution(center_len: float, max_norm: float) -> int:

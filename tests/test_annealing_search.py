@@ -603,3 +603,19 @@ class TestSimulatedAnnealingMod:
 
         assert construct_count[0] == 1
         assert len(received) == 2 and received[0] is received[1] is not None
+
+
+def test_doubled_direction_maps_exactly_to_real_space(whole_space_shard):
+    """SA doubles a stuck direction up to ANNEAL_MAX_DOUBLINGS (50) times; Z_reduced @ z then needs more than 64
+    bits on a shard with a large basis.  The map must stay exact: the doubled direction is the same real ray, with the
+    same length, as the undoubled one (BEHAVIOR_BUGS #12; int64 used to wrap silently)."""
+    geom = FlatlandGeometry(whole_space_shard)
+    geom.Z_reduced = np.array([[10**6, 3], [10**6 - 1, 7]], dtype=np.int64)     # a large conditioned basis
+    geom.d_flat = 2
+    z = np.array([5, -2], dtype=np.int64)
+    doubled = z * 2 ** 50
+    for norm in ("linf", "l1", "l2"):
+        assert geom.traj_norm(doubled, norm) == geom.traj_norm(z, norm)
+    assert list(geom.traj_norm_many(np.array([z, doubled]), "l2")) == [geom.traj_norm(z, "l2")] * 2
+    assert geom.to_real_primitive(doubled) == geom.to_real_primitive(z)
+    assert [int(v) for v in geom.to_real(doubled).values()] == [2 ** 50 * (5 * 10**6 - 6), 2 ** 50 * (5 * 10**6 - 19)]
