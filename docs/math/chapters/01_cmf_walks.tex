@@ -1,19 +1,427 @@
 \chapter{Conservative matrix fields, trajectories and walks}\label{ch:cmf_walks}
 
-% Status: outline only.
+% Chapter-local macros (prefix \cw).
+\newcommand{\cwW}{W}                       % walk matrix
+\newcommand{\cwO}{\widehat{W}}             % oriented walk (what is read)
+\newcommand{\cwT}{{-\mathsf{T}}}           % inverse-transpose exponent
+\newcommand{\cwlead}{\operatorname{lead}}  % lowest-order term along the ray
+\newcommand{\cwe}{\mathbf{e}}
 
-\section{Conservative matrix fields}
-\emph{To be written.}
+Everything RD computes starts from one object: the product of the matrices of a conservative matrix field along a
+straight lattice ray. This chapter defines the field (\cref{sec:cw-cmf}), the ray, its walk, and how rational
+approximants $p_N/q_N$ are read from the walk (\cref{sec:cw-walk}); the two ways of reading it, walk types~1 and~2
+(\cref{sec:cw-types}); how a type-2 request becomes a type-1 request on the formal-adjoint field
+(\cref{sec:cw-convert}); how a walk that starts on a pole is still walked (\cref{sec:cw-pole}); and how walked
+products are stored and reused (\cref{sec:cw-checkpoints}).
 
-\section{Trajectories and the walk matrix}
-\emph{To be written.}
+All the matrix arithmetic of a walk is \emph{exact}: rational numbers in python-flint's \code{fmpq_mat}. Nothing in
+this chapter uses floating point. This matters because the quantity RD measures in the end, the irrationality measure
+$\delta$ (\cref{ch:delta}), depends on the exact reduced denominator $q_N$, and a floating-point walk would lose it.
 
-\section{Walk types 1 and 2}
-\emph{To be written.}
+%=====================================================================================================================
+\section{Conservative matrix fields}\label{sec:cw-cmf}
 
-\section{Converting a type-2 request to type 1 (adjoint CMF)}
-\emph{To be written.}
+\begin{definition}[CMF]\label{def:cw-cmf}
+Let $x_1,\dots,x_D$ be the \emph{axes}, and let $\Mat_1(\vx),\dots,\Mat_D(\vx)$ be $r\times r$ matrices whose entries
+are rational functions of $\vx=(x_1,\dots,x_D)$ (and possibly of a fixed parameter $z$). The family is a
+\emph{conservative matrix field} if, for all $i\neq j$,
+\begin{equation}\label{eq:cw-conservative}
+  \Mat_i(\vx)\,\Mat_j(\vx+\cwe_i) \;=\; \Mat_j(\vx)\,\Mat_i(\vx+\cwe_j)
+\end{equation}
+as rational functions. $D$ is the \emph{dimension} of the CMF and $r$ its \emph{rank}. A step backwards along axis~$i$
+uses the matrix $\Mat_i(\vx-\cwe_i)^{-1}$.
+\end{definition}
 
-\section{Walking through a pole: the exact first factor}
-\emph{To be written.}
+RD follows the convention of \code{ramanujantools} (RT)~\cite{c01:ramanujantools}: matrices are multiplied \emph{on the
+right} as one moves. For a lattice path $\vx=\mathbf{y}_0\to\mathbf{y}_1\to\dots\to\mathbf{y}_k=\mathbf{y}$ of unit
+steps, the product of the step matrices is the \emph{work} $\cwW(\vx\to\mathbf{y})$.
+Condition~\eqref{eq:cw-conservative} says that the two ways around an elementary square agree. By induction over
+squares, the work is \emph{path independent} wherever it is defined, that is, wherever no step meets a pole or a
+singular inverse:
+\begin{equation}\label{eq:cw-path}
+  \cwW(\vx\to\mathbf{y})\,\cwW(\mathbf{y}\to\mathbf{u}) = \cwW(\vx\to\mathbf{u}).
+\end{equation}
+CMFs were introduced in~\cite{c01:elimelech2024}. There they unify many continued-fraction formulas for constants
+such as $\pi$, $\log 2$ and $\zeta(3)$.
 
+\subsection{The D-finite families in RD: \texorpdfstring{$_pF_q$}{pFq} and Meijer \texorpdfstring{$G$}{G}}
+
+RD loads CMFs through \emph{formatters}. Two families get special treatment: RT's \code{pFq} and \code{MeijerG}. RT's
+\code{DFinite} class builds both from a differential operator in $\theta=z\,\frac{d}{dz}$:
+
+\begin{itemize}
+\item $_pF_q(\mathbf{a};\mathbf{b};z)$ is annihilated by
+  \begin{equation}\label{eq:cw-pfq-op}
+    L=\theta\prod_{j=0}^{q-1}(\theta+b_j-1)\;-\;z\prod_{i=0}^{p-1}(\theta+a_i).
+  \end{equation}
+  The axes are $x_0,\dots,x_{p-1}$ (the $a_i$) and $y_0,\dots,y_{q-1}$ (the $b_j$).
+\item Meijer $G^{m,n}_{p,q}(z)$ is annihilated by
+  $G = c\,z\prod_{j<p}(\theta-a_j+1)-\prod_{j<q}(\theta-b_j)$, where $c=(-1)^{p-m-n}$. The axes are
+  $a_0,\dots,a_{p-1}$ and $b_0,\dots,b_{q-1}$.
+\end{itemize}
+
+Let $C(\vx)$ be the companion matrix of the monic form of the operator. It acts on the \emph{state vector}
+$S=(F,\theta F,\dots,\theta^{r-1}F)$. The contiguous relations of the function become matrices. For $_pF_q$, raising
+$a_i$ is $F(a_i+1)=(1+\theta/a_i)F$ and lowering $b_j$ is $F(b_j-1)=(1+\theta/(b_j-1))F$, so
+\begin{equation}\label{eq:cw-pfq-mats}
+  \Mat_{x_i}(\vx)=I+\frac{C(\vx)}{x_i},\qquad
+  \Mat_{y_j}(\vx)=\Bigl[I+\frac{C(\vx+\cwe_{y_j})}{y_j}\Bigr]^{-1}.
+\end{equation}
+The second matrix is the inverse of the lowering matrix, taken one step up. The rank is $r=\max(p,q+1)$, minus one
+when $z=1$ and $p=q+1$ (\code{pFq.predict_rank}). For Meijer~$G$, $\Mat_{b_j}=s(C-b_jI)$, and $\Mat_{a_j}$ is the
+inverse of $s(C-(a_j-1)I)$, taken one step up. The sign $s=\pm1$ depends on $m$, $n$ and the axis index.
+
+In this convention the state vector is transported as a \emph{row}. We checked this numerically, to 40 digits, for
+$_2F_1$ at $z=\frac12$ along the axis $x_0$ (script \code{math_checks/01_cmf_walks/check_ch01.py}):
+\begin{equation}\label{eq:cw-row}
+  S(\vx+\cwe_{x_i})^{\mathsf T} = S(\vx)^{\mathsf T}\,\Mat_{x_i}(\vx).
+\end{equation}
+The equality is exact, not only up to a scalar. The column form $\Mat S(\vx)=S(\vx+\cwe)$ fails. By~\eqref{eq:cw-path}
+the row form extends to any work: $S(\mathbf{y})^{\mathsf T}=S(\vx)^{\mathsf T}\cwW(\vx\to\mathbf{y})$. Only the
+$x_0$ axis of $_2F_1$ was checked numerically; for the other axes this is how RT constructs the matrices.
+
+\paragraph{Parameters and shifts.} A formatter (\code{pFq(const, p, q, z, shifts, ...)},
+\code{MeijerG(const, m, n, p, q, z, shifts, ...)}) fixes $z$ and a \emph{shift} $\boldsymbol\sigma\in\Q^D$. RD walks
+on the lattice $\boldsymbol\sigma+\Z^D$, so a start point is an integer point plus the shift. The formatter also
+carries the per-CMF walk type \code{use_inv_t} (\cref{sec:cw-types}) and optional user seeds:
+\code{selected_start_points}, \code{selected_trajectories} and \code{selected_shard_rays} (\cref{ch:shards_extraction}).
+\impl{dreamer/loading/funcs/pFq_fmt.py::pFq.to_cmf}
+\impl{dreamer/loading/funcs/meijerG_fmt.py::MeijerG.to_cmf}
+\impl{ramanujantools/cmf/d_finite.py::DFinite.construct_matrices}
+
+%=====================================================================================================================
+\section{Trajectories, the walk matrix and the approximants}\label{sec:cw-walk}
+
+\begin{definition}[Trajectory, trajectory matrix]
+A \emph{trajectory} is a pair $(\vs,\vd)$: a start point $\vs\in\boldsymbol\sigma+\Z^D$ and a direction
+$\vd\in\Z^D\setminus\{0\}$. Its \emph{trajectory matrix} is the work of one step along $\vd$, as a rational function of
+the step index $n$:
+\begin{equation}
+  \Mat(n) := \cwW\bigl(\vs+n\vd\;\to\;\vs+(n+1)\vd\bigr).
+\end{equation}
+\end{definition}
+
+RT builds $\Mat(n)$ symbolically. It decomposes $\vd$ into a sum of multiples of \emph{diagonal} vectors with entries
+in $\{-1,0,1\}$. Each diagonal step is a product of axis matrices in some order of the axes; RT tries orderings until
+one avoids a singular intermediate. By~\eqref{eq:cw-path} the result does not depend on these choices. RD does not
+cancel common factors of the entries (\code{sp.cancel} is not called), so the numeric walk evaluates the unreduced
+form. This is why a removable $0/0$ counts as a failing step in \cref{sec:cw-pole}.
+
+The symbolic build can be very slow for long directions. On a $G^{4,2}_{4,4}$ CMF (R58), RT's
+\code{_trajectory_matrix_inner} took 0.2\,s at $\|\vd\|_1=11$, 110\,s at 48, and more than 30\,min at 64. The build
+therefore runs under the time limit \code{system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS} (default 600\,s). A trajectory not
+built in time is skipped with a \code{trajectory_matrix_timeout} warning event.
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.from_cmf}
+
+\begin{definition}[Walk]
+The walk of depth $N$ is
+\begin{equation}\label{eq:cw-walk}
+  \cwW_N = \Mat(0)\,\Mat(1)\cdots\Mat(N-1) = \cwW(\vs\to\vs+N\vd).
+\end{equation}
+\end{definition}
+
+RD uses two consequences of~\eqref{eq:cw-path} throughout:
+\begin{itemize}
+\item \textbf{Primitive directions suffice.} The walk of $k\vd$ to depth $N$ equals the walk of $\vd$ to depth $kN$.
+  So $k\vd$ only reads a subsequence of the approximants of $\vd$, and the samplers return primitive directions,
+  $\gcd(\vd)=1$ (\cref{ch:sampling}).
+\item \textbf{Continuation.} $\cwW_{N'}=\cwW_N\,\Mat(N)\cdots\Mat(N'-1)$, so a deeper walk continues a shallower one
+  (\cref{sec:cw-checkpoints}).
+\end{itemize}
+
+\subsection{Reading the approximants}
+RD reads from the \emph{oriented walk} $\cwO_N$: $\cwW_N^{\cwT}$ for walk type~1 and $\cwW_N$ for walk type~2
+(\cref{sec:cw-types}). It reads one column $j$, in three steps:
+\begin{enumerate}
+\item \textbf{Projection column.} $j$ is chosen once per trajectory, at the first walk. It is the first column whose
+  top entry is non-zero and which has no zero entry; if there is none, the first column with a non-zero top entry.
+  Every later read reuses $j$: all depths, the identification and the $\delta$ computation. It is stored with the
+  result (\code{projection_column}), so a stored result can be reproduced exactly.
+\item \textbf{Normalised column.} $\mathbf{v}_N=\cwO_N\cwe_j\,/\,(\cwe_1^{\mathsf T}\cwO_N\cwe_j)$, the column divided
+  by its top entry (only ratios are meaningful). A depth at which the top entry vanishes is skipped
+  (``degenerate'').
+\item \textbf{Approximants.} Identification (\cref{ch:identification}) finds two integer row vectors $\mathbf{p}$ and
+  $\mathbf{q}$, the \emph{form}. Then
+  \begin{equation}\label{eq:cw-pq}
+    p_N=\mathbf{p}\,\cwO_N\cwe_j,\qquad q_N=\mathbf{q}\,\cwO_N\cwe_j,\qquad
+    L_N=\frac{p_N}{q_N}=\frac{\mathbf{p}\cdot\mathbf{v}_N}{\mathbf{q}\cdot\mathbf{v}_N},
+  \end{equation}
+  and the trajectory's limit is $L=\lim_{N\to\infty}L_N$. In code this is RT's
+  \code{Limit(current, previous, initial_values, final_projection)}, with
+  \code{initial_values}$=\binom{\mathbf p}{\mathbf q}$ and \code{final_projection}$=(\cwe_j,\cwe_j)$.
+\end{enumerate}
+The column rule exists because RT's default projection, the last column, can be degenerate. Before the column was
+chosen once and shared by all readers, a zero top entry gave \code{zoo} errors.
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._projection_column_rule}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._effective_walk_values}
+
+\paragraph{Depth.} The default depth of a trajectory is
+\code{search.DEPTH_FROM_TRAJECTORY_LEN}$(\|\vd\|_2, D)$, which by default is
+\begin{equation}
+  N(\vd)=\max\Bigl(\min\Bigl(\operatorname{round}\frac{1500}{\max(\|\vd\|_2/\sqrt D,1)},\,1500\Bigr),\,1000\Bigr)
+  \in[1000,1500].
+\end{equation}
+A longer direction moves further per step, so it walks fewer steps. Identification walks its own ladder of fit depths
+(\code{identification.DEPTH_LADDER} $=(1000,2000,4000)$, \cref{ch:identification}). The docstring of
+\code{depth_from_len} says only ``capped at 1500'', but the function is also floored at 1000.
+
+\paragraph{Cost.} For hypergeometric CMFs, the entries of $\cwW_N$ have heights of order $N\log N$ digits. RT
+multiplies the $N$ step matrices with a balanced product tree (\code{NumericMatrix.walk}), which keeps the operands of
+each product of similar size. The last few $r\times r$ products of large rationals dominate the cost.
+
+%=====================================================================================================================
+\section{Walk types 1 and 2}\label{sec:cw-types}
+
+\begin{definition}[Walk types]
+\textbf{Type~2} reads $\cwO_N=\cwW_N$. \textbf{Type~1} reads
+\begin{equation}\label{eq:cw-type1}
+  \cwO_N=\cwW_N^{\cwT}=\Mat(0)^{\cwT}\Mat(1)^{\cwT}\cdots\Mat(N-1)^{\cwT}.
+\end{equation}
+\end{definition}
+The second equality is $(AB)^{\cwT}=A^{\cwT}B^{\cwT}$, so type~1 multiplies the factors $\Mat(n)^{\cwT}$ in the same
+order. Since $(\cwW_N^{\cwT})^{\mathsf T}\cwW_N=I$, the columns of the type-1 walk are the dual basis of the columns of
+the type-2 walk. Equivalently, type~1 of a CMF $\{\Mat_i\}$ is type~2 of the \emph{dual} CMF $\{\Mat_i^{\cwT}\}$
+(RT's \code{CMF.dual}). The dual CMF is conservative too: invert and transpose~\eqref{eq:cw-conservative}.
+
+Type~1 is RD's default (\code{search.DEFAULT_USES_INV_T = True}), and RD's identification and $\delta$ studies were
+developed on it. Many rays in the literature are stated as type~2 instead (\cref{sec:cw-convert}).
+
+\paragraph{Resolution rule (R24).} The walk type of a CMF is set in two places: the global knob
+\code{search.DEFAULT_USES_INV_T}, and the per-CMF \code{use_inv_t} of the formatter, which \code{CMFData} and the
+shards carry. An explicit \code{True} (type~1) or \code{False} (type~2) overrides the global setting for that CMF.
+\code{None}, the default, follows the global setting \emph{at walk time}. The resolved type is part of the
+fingerprint of every stored walk-derived value, so changing it invalidates cached results.
+\impl{dreamer/utils/walk_type.py::resolve_walk_type}
+
+\paragraph{One column by one solve (R30).} Column $j$ of $\cwW_N^{\cwT}$ is the solution $\mathbf{x}$ of
+$\cwW_N^{\mathsf T}\mathbf{x}=\cwe_j$. Once $j$ is known, RD computes only this solve over $\Q$ with FLINT, never the
+full inverse. The result is the same rational vector, bit for bit, and it is 6--12$\times$ faster than sympy's
+\code{inv().T} on $_2F_1$ to $_8F_7$. Recurrence-level attributes (the linear recurrence, the Poincar\'e eigenvalues)
+are computed from the oriented step matrix: $\Mat(n)^{\cwT}$ for type~1, $\Mat(n)$ for type~2.
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._type1_raw_column}
+
+%=====================================================================================================================
+\section{Converting a type-2 request to type 1 (formal adjoint)}\label{sec:cw-convert}
+
+RD's machinery is built for type~1, but rays from the literature are often type~2. Instead of keeping a second code
+path, RD converts a type-2 request for $_pF_q$ or Meijer~$G$ into a type-1 request on another CMF of the same family
+(R1).
+
+\paragraph{Why it works.} The dual system (type~1) of a linear recurrence is the discrete analogue of Lagrange's
+adjoint. For $Y'=AY$ the dual system is $Z'=-A^{\mathsf T}Z$, and it belongs to the formal adjoint operator $L^*$,
+defined by $(\sum_k c_k(z)D^k)^*g=\sum_k(-D)^k(c_kg)$~\cite{c01:ince1956}. For the operators of RD's two families,
+$L^*$ is again an operator of the same family. With $\theta^*=-\theta-1$ and
+$(zP(\theta))^*=P(\theta^*)\,z=z\,P(-\theta-2)$ (because $\theta z=z(\theta+1)$), \eqref{eq:cw-pfq-op} gives
+\begin{equation}
+  zL^*z^{-1}=(-1)^{q+1}\Bigl[\theta\prod_j\bigl(\theta+(2-b_j)-1\bigr)-(-1)^{p+q+1}z\prod_i\bigl(\theta+(1-a_i)\bigr)\Bigr],
+\end{equation}
+which is~\eqref{eq:cw-pfq-op} with new parameters. The sign of $z$ comes from the $p$ factors of $\theta$ in the
+$z$-term against $q+1$ factors in the other term. The same computation for Meijer~$G$ gives its map.
+
+\begin{proposition}[Adjoint ray maps]\label{prop:cw-maps}
+A type-2 ray of the CMF on the left is a type-1 ray of the CMF on the right, with start and direction mapped as shown;
+$m,n,p,q$ do not change:
+\begin{align*}
+  {}_pF_q(z):\ & (\mathbf{x};\mathbf{y}),\,(\mathbf{d}_x;\mathbf{d}_y)\ \longmapsto\
+     (1-\mathbf{x};\,2-\mathbf{y}),\,(-\mathbf{d}_x;-\mathbf{d}_y)\ \text{ in } {}_pF_q\bigl((-1)^{p+q+1}z\bigr),\\
+  G^{m,n}_{p,q}(z):\ & (\mathbf{a};\mathbf{b}),\,(\mathbf{d}_a;\mathbf{d}_b)\ \longmapsto\
+     (1-\mathbf{a};\,-\mathbf{b}),\,(-\mathbf{d}_a;-\mathbf{d}_b)\ \text{ in } G^{m,n}_{p,q}\bigl((-1)^{p+q}z\bigr).
+\end{align*}
+Both maps are involutions, so the same functions also convert type~1 to type~2.
+\end{proposition}
+The direction flips because a parameter $a$ that grows along the ray becomes $1-a$, which decreases. For $p=q+1$
+($_2F_1$, $_3F_2$, \dots), $z'=z$; for $p=q$ or $p=q+2$, $z'=-z$. The pFq map equals the route through Meijer~$G$
+that a mathematician confirmed: write $_pF_q(\mathbf a;\mathbf b;z)\propto G^{1,p}_{p,q+1}(-z\mid 1-\mathbf a;\,0,1-\mathbf b)$,
+take the Meijer adjoint, and convert back (\code{pfq_adjoint_via_meijer_g}). The two minus signs of the pFq--Meijer
+identity cancel. \code{check_ch01.py} checks that both routes agree and that the maps are involutions.
+
+\paragraph{What is claimed and what is not.} The operator identity $L^*g=(-1)^{q+1}z^{-1}L'[zg]$ and its Meijer
+analogue are exact. They were checked symbolically, with generic parameters, for 7 pFq and 5 Meijer~$G$ shapes (12/12;
+the opposite sign of $z'$ fails, as a control; rerun on 2026-12-21,
+\code{math_checks/01_cmf_walks/adjoint_check_rerun_out.txt}). The code does \emph{not} construct a matrix gauge between
+the dual CMF and the adjoint CMF. The two walks are different rational sequences whose limits are related by a
+M\"obius map. This was verified numerically on 2026-11-03. Each type-2 walk and its converted type-1 walk satisfy
+$\alpha+\beta L_1+\gamma L_2+\varepsilon L_1L_2=0$ with small integers (9/9 pairs; 0/8 at the opposite sign of $z'$).
+Their $\delta$ values agree too, with a gap that shrinks like $1/\log q_N$: at most $5\cdot10^{-4}$ at $N=8000$ over
+eleven rows. For Catalan's constant $\mathcal G$, from $G^{0,2}_{2,1}$, the converted walk at $N+1$ equals the original
+at $N$.
+
+\begin{algorithm}[ht]
+\caption{Type-2 request $\to$ type-1 request (\code{convert_type2_request})}\label{alg:cw-convert}
+\begin{algorithmic}[1]
+\Require a pFq or MeijerG formatter whose resolved walk type is 2
+\State $z'\gets$ the adjoint $z$ (\cref{prop:cw-maps}); shifts $\boldsymbol\sigma'\gets-\boldsymbol\sigma$
+\Comment{$1-(k+\sigma)=(1-k)-\sigma$: integer offsets stay integer}
+\State map every selected start point (as a point, direction $0$), every selected trajectory and every shard ray
+  (as a direction, $\vd'=-\vd$)
+\State build the formatter of the adjoint CMF with \code{use_inv_t=True}; take its \code{CMFData}
+\For{each seed with a trajectory}
+  \State check its type-1 walk from $\vs'+\boldsymbol\sigma'$ (\code{check_type1_walkable}, \cref{sec:cw-pole})
+  \If{frozen, $\det\Mat\equiv0$, or bad steps beyond the prefix limit}
+    \State emit the warning event \code{type2_seed_unwalkable}; drop the seed \Comment{R27: the run continues}
+  \EndIf
+\EndFor
+\If{\code{only_selected} and no seed is left} \State event \code{type2_no_walkable_seed}; the CMF yields no shards \EndIf
+\State attach a \code{Type2Source} (family, parameters, original $z$)
+\end{algorithmic}
+\end{algorithm}
+
+The converted CMF has the adjoint CMF's name, so it shares shards and stored rows with type-1 runs of that CMF. Each
+stored row of a converted CMF also carries the ray's type-2 coordinates under \code{"type2"}
+(\code{Type2Source.row_entry}). There is no separate switch: a pFq or MeijerG whose walk type resolves to~2 is always
+converted. This was the user's decision on 2026-11-21: ``The inverse transpose switch decides it!''
+
+\paragraph{Limitations.} Only $_pF_q$ and Meijer~$G$ have a map; RD walks other families natively as type~2. If $a$ or
+$1-a$ is a non-positive integer, the series terminates; if $b$ or $2-b$ is a non-positive integer, it is a pole. Such
+rays are frozen or undefined on one side. A converted start can lie on a pole of $\Mat$; \cref{sec:cw-pole} explains
+why RD keeps such seeds.
+\impl{dreamer/loading/funcs/walk_type_conversion.py::convert_type2_request}
+\impl{dreamer/loading/funcs/walk_type_conversion.py::pfq_adjoint}
+\impl{dreamer/loading/funcs/walk_type_conversion.py::meijer_g_adjoint}
+
+%=====================================================================================================================
+\section{Walking through a pole: the exact first factor}\label{sec:cw-pole}
+
+RD's numeric walk evaluates $\Mat(n)$ at integers and, for type~1, inverts the product at the end. It therefore fails,
+with a FLINT division by zero, at a \emph{bad step}. A bad step is a step $n\ge0$ where an unreduced denominator of
+$\Mat(n)$ vanishes (both walk types), or where $\det\Mat(n)=0$ (type~1 only). Bad steps occur mostly at the start, when
+$\vs$ lies on a singular hyperplane of the CMF (\cref{ch:shards_extraction}).
+
+A failed walk does not mean the ray carries nothing. Take Marcovecchio's $\log 2$ ray~\cite{c01:marcovecchio2009} in
+$_3F_2(\frac12)$: start $(1,1,1;2,1)$, direction $(7,5,6;2,1)$. Here $\det\Mat(0)=0$. Read as type~2, the ray gives
+$\delta=0.3875$ from that start, but only $0.058$ from one step further. After the conversion of
+\cref{sec:cw-convert}, its start $(0,0,0;0,1)$ is a pole of every entry of $\Mat(0)$.
+
+\paragraph{The exact factor.} Only ratios of the oriented walk are read, so every factor may be rescaled. Write the
+factor of step $n$ as a rational matrix function of a perturbation $\varepsilon$ of the step variable:
+$A_n(\varepsilon)=\Mat(n+\varepsilon)$ for type~2, $\Mat(n+\varepsilon)^{\cwT}$ for type~1. This moves the start by
+$\varepsilon\vd$ along the ray. Let $o_n$ be the lowest order in $\varepsilon$ among the entries of $A_n$, and let
+\begin{equation}
+  \cwlead(A_n)=\lim_{\varepsilon\to0}\varepsilon^{-o_n}A_n(\varepsilon)
+\end{equation}
+be its exact limit along the ray, up to a scalar. For a good step, $o_n=0$ and $\cwlead(A_n)=A_n(0)$. For type~1, a
+pole of $\Mat$ whose $\Mat^{\cwT}$ is finite costs nothing, because $A_n$ is formed symbolically \emph{before} it is
+evaluated.
+
+\begin{definition}[Exact prefix]
+Let $B$ be the set of bad steps and $K=1+\max B$. The exact prefix is
+$F=\cwlead(A_0)\,\cwlead(A_1)\cdots\cwlead(A_{K-1})\in\Q^{r\times r}$, and the walk is read as
+\begin{equation}\label{eq:cw-prefix}
+  \cwO_N\;\propto\;F\cdot\cwO'_N,\qquad
+  \cwO'_N=\begin{cases}\bigl(\Mat(K)\cdots\Mat(N-1)\bigr)^{\cwT}&\text{type 1},\\
+  \Mat(K)\cdots\Mat(N-1)&\text{type 2.}\end{cases}
+\end{equation}
+\end{definition}
+Since $\prod_n A_n(\varepsilon)=\varepsilon^{\sum o_n}\bigl(\prod_n\cwlead(A_n)+O(\varepsilon)\bigr)$, the right side
+of~\eqref{eq:cw-prefix} is the limit, along the ray, of the perturbed walk whenever $F\neq0$. It is the natural value of
+the walk at the pole: the only value that agrees with the walks from the neighbouring starts $\vs+\varepsilon\vd$.
+
+\begin{proposition}[Rank criterion]\label{prop:cw-rank}
+If $\rank F\le1$, every depth gives the same point: the walk is \emph{frozen}. If $\rank F\ge2$, the walk is
+\emph{informative}.
+\end{proposition}
+\begin{proof}[Proof of the frozen case]
+If $F=\mathbf{u}\mathbf{w}^{\mathsf T}$, every column of $F\cwO'_N$ is $\mathbf{u}\,(\mathbf{w}^{\mathsf T}\cwO'_N\cwe_j)$,
+a multiple of the fixed vector $\mathbf u$. So $\mathbf{v}_N=\mathbf{u}/u_1$ and
+$L_N=\mathbf{p}\cdot\mathbf{u}/\mathbf{q}\cdot\mathbf{u}$ for every $N$. If $F=0$, nothing is read.
+\end{proof}
+``Informative'' only means that the read point can move with $N$. Whether it converges to anything is decided later
+(\cref{ch:delta,ch:identification}).
+
+The rank criterion replaces two simpler criteria, ``the start lies on a pole'' and ``$\det\Mat(0)=0$''. Both are wrong:
+\begin{itemize}
+\item The same wall start was measured informative (rank~5) on one side and frozen (rank~1) on the other ($\pi/\sqrt3$
+  in $_5F_4$, 2026-12-16).
+\item $\det\Mat(0)=0$ is informative for type~2 (Marcovecchio) and frozen for type~1.
+\item The converted Marcovecchio start is a pole of $\Mat$, yet $\cwlead(\Mat(\varepsilon)^{\cwT})$ is finite and of
+  rank~2.
+\end{itemize}
+
+\begin{algorithm}[ht]
+\caption{Exact prefix (\code{walk_prefix}) and its use in the handler (\code{_try_prefix})}\label{alg:cw-prefix}
+\begin{algorithmic}[1]
+\Require trajectory matrix $\Mat(n)$ with rational coefficients, walk type $t$
+\State $B\gets\{n\in\Z_{\ge0}:$ an unreduced denominator of $\Mat$ vanishes at $n\}$
+\If{$t=1$} \State \textbf{if} $\det\Mat\equiv0$ \textbf{then fail} \State $B\gets B\cup\{n\in\Z_{\ge0}:\det\Mat(n)=0\}$ \EndIf
+\If{$B=\emptyset$} \Return none \EndIf
+\State $K\gets1+\max B$; \textbf{if} $K>$ \code{MAX_PREFIX_STEPS} $(=64)$ \textbf{then fail}
+\State $A\gets\Mat^{\cwT}$ (type 1; Gauss--Jordan over $\Q(n)$) or $\Mat$ (type 2)
+\State $F\gets\prod_{n=0}^{K-1}\cwlead\bigl(A(n+\varepsilon)\bigr)$
+\State \Comment{handler: once, after a numeric walk raised \code{ZeroDivisionError}, within \code{WALK_PREFIX_SECONDS} $=60$\,s}
+\If{$\rank F\ge2$} \State keep $(K,F)$; walk numerically from step $K$; put $F$ in front of every oriented read
+\Else \State the walk fails as before (frozen)
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+Integer roots are found exactly, from the linear factors of the FLINT polynomials (\code{fmpq_poly.factor}). The
+rational functions are kept reduced with gcds. On Marcovecchio's converted ray this gives $B=\{0\}$, $K=1$ and
+$\rank F=2$, and the prefixed type-1 walk reads $-1/\log 2$: PSLQ finds the relation $1+L\log 2=0$ at depth 60
+(\code{check_ch01.py}). Through RD's loader, extraction and handler, the type-2 request gives $\delta=0.38775$ at depth
+1000 and $0.3886$ at depth 2000. The native type-2 walk gives $0.38749$ (R61; 0.7\,s).
+
+\paragraph{Where it is used.}
+\begin{itemize}
+\item \textbf{The handler.} It retries a failed walk once with the prefix. All walk reads go through it.
+\item \textbf{The conversion} (\cref{alg:cw-convert}). It drops a converted seed only when the seed is frozen, when
+  $\det\Mat\equiv0$, or when its bad steps go past the limit (\code{check_type1_walkable}).
+\item \textbf{Start checks in extraction} (\code{extraction.CHECK_USER_START}, on by default). For a user's start and
+  trajectory, RD computes \code{start_rank} (the rank of the whole prefix, or $r$ when no step is bad) and whether its
+  walk runs. These give three warning events: \code{user_start_frozen} (rank $\le1$), \code{user_start_unwalkable}
+  (informative, but RD's walk still fails), and \code{shard_side_frozen} (the side picked by a shard ray cannot be
+  walked into). A given start is never moved: stepping along the ray ``just in case'' would lose Marcovecchio's record.
+  The check is capped at 60\,s; a check that cannot finish reports nothing.
+\end{itemize}
+
+\paragraph{Cost and limitations.} The prefix uses exact rational-function arithmetic. For the frozen $_5F_4$ walls
+measured in R61 it took 0.3--1.9\,s, paid once per failing trajectory. Bad steps after step 64 are not handled; a ray
+that RD assigns to a shard does not cross a wall after its start (\cref{ch:shards_extraction}).
+
+The prefix multiplies the leading terms step by step. If their product vanishes while the leading term of the whole
+product does not, $F$ underestimates the rank, and the walk is declared frozen. This needs two consecutive bad steps
+whose leading matrices annihilate each other. It has not been observed, and the error is on the safe side: a ray is
+skipped, never misread.
+\impl{dreamer/utils/walk_start.py::walk_prefix}
+\impl{dreamer/utils/walk_start.py::start_rank}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._try_prefix}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._start_check}
+
+%=====================================================================================================================
+\section{Walk checkpoints: reusing walked products}\label{sec:cw-checkpoints}
+
+One trajectory is read at several depths:
+\begin{itemize}
+\item identification at its fit depth $N_f$, and at $0.9N_f$, $0.95N_f$ and $N_f-1$;
+\item the convergence check at $\operatorname{round}(cN)$ and $\operatorname{round}(cN)-1$ for
+  $c\in$ \code{search.DEPTH_CONVERGENCE_THRESHOLD} $=(0.9,0.95,1)$;
+\item $\delta$ at the trajectory depth $N$.
+\end{itemize}
+Instead of one walk per read, the handler stores the raw products $\cwW(d)$ (exact \code{fmpq_mat}) by depth. To reach
+a new depth $d$, it continues from the deepest stored depth $c$ that is not above the smallest missing depth:
+\begin{equation}
+  \cwW(d)=\cwW(c)\cdot\Mat(c)\cdots\Mat(d-1).
+\end{equation}
+The arithmetic is exact, so the result equals a walk from~0. Every Tier-1 read depth on the way is recorded for the
+cost of one matrix copy, so the convergence check after an identification needs no new walk. With an exact prefix
+$(K,F)$, the stored products are the walk from step $K$, and $F$ is put in front of every oriented read (for type~1,
+after inverting). \code{release_walks} drops all stored products when a handler outlives its computation, because the
+products of long trajectories take megabytes each. Computed values are kept.
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._extend_numeric}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._raw_walks}
+
+\paragraph{Knobs of this chapter.}
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+knob & default & effect\\
+\midrule
+\code{search.DEFAULT_USES_INV_T} & \code{True} & global walk type (type 1)\\
+formatter \code{use_inv_t} & \code{None} & per-CMF walk type; \code{None} follows the global\\
+\code{search.DEPTH_FROM_TRAJECTORY_LEN} & $N(\vd)\in[1000,1500]$ & walk depth\\
+\code{search.DEPTH_CONVERGENCE_THRESHOLD} & $(0.9,0.95,1.0)$ & convergence-check depths\\
+\code{system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS} & 600 & time limit for building $\Mat(n)$\\
+\code{extraction.CHECK_USER_START} & \code{True} & exact start checks of user seeds\\
+\code{MAX_PREFIX_STEPS}, \code{WALK_PREFIX_SECONDS} & 64, 60 & exact-prefix limits (module constants)\\
+\bottomrule
+\end{tabular}
+\end{center}
