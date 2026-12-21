@@ -162,6 +162,25 @@ def fixed_sign_mask(samples: np.ndarray, fixed: Dict[int, int]) -> np.ndarray:
     return mask
 
 
+def _nonzero_direction_exists(A_ub_parts: List[np.ndarray], d: int, tol: float = 1e-7) -> bool:
+    """Whether ``{v : rows·v ≤ 0, ‖v‖_∞ ≤ 1}`` holds a non-zero ``v``: some ``±v_j`` reaches ``> tol`` (2d LPs).
+
+    :param A_ub_parts: Row blocks over ``(v, t)`` (the ``t`` column is ignored).
+    :param d: Dimension of ``v``.
+    :return: ``True`` iff a non-zero direction exists.
+    """
+    A_ub = np.vstack(A_ub_parts)[:, :d]
+    b_ub = np.zeros(A_ub.shape[0])
+    for j in range(d):
+        for sign in (1.0, -1.0):
+            c = np.zeros(d)
+            c[j] = -sign                                        # maximise sign·v_j
+            res = opt.linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=[(-1.0, 1.0)] * d, method="highs")
+            if res.success and res.fun is not None and -res.fun > tol:
+                return True
+    return False
+
+
 def constrained_cone_feasible(
     A: Optional[np.ndarray],
     symbols: Sequence,
@@ -177,7 +196,10 @@ def constrained_cone_feasible(
 
     * with ≥1 non-zero fixed coordinate, ``sign(c_i)·v_i ≥ t`` for each (forces every
       fixed coord strictly into its half-space, away from ``0``);
-    * with only ``v_i = 0`` constraints, ``A·v ≤ −t`` (a strict interior of the cone).
+    * with only ``v_i = 0`` constraints, any non-zero direction of the closed cone on that
+      subspace (``max ±v_j`` for each ``j``).  A direction with ``A·v ≤ 0`` keeps an interior
+      start inside the open shard, so a lower-dimensional cone, or one that meets the
+      subspace only on a face, still admits trajectories.
 
     :return: ``True`` iff the LP is feasible with optimum ``> tol``.
     """
@@ -201,15 +223,14 @@ def constrained_cone_feasible(
     if len(rows):
         A_ub_parts.append(np.hstack([rows, np.zeros((len(rows), 1))]))
 
+    if not pos:
+        return _nonzero_direction_exists(A_ub_parts, d, tol)
     if pos:
         for i, s in pos:
             row = np.zeros(d + 1)
             row[i] = -float(s)
             row[-1] = 1.0  # −sign·v_i + t ≤ 0  ⇔  sign·v_i ≥ t
             A_ub_parts.append(row[None, :])
-    elif has_ineq:
-        Am = np.asarray(A, dtype=np.float64)
-        A_ub_parts.append(np.hstack([Am, np.ones((len(Am), 1))]))  # A·v + t ≤ 0
 
     A_ub = np.vstack(A_ub_parts)
     b_ub = np.zeros(A_ub.shape[0])

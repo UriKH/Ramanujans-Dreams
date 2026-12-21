@@ -73,26 +73,31 @@ class HyperSpaceConditioner:
 
     def _compute_integer_basis(self, E: np.ndarray) -> np.ndarray:
         """
-        Finds the gapless integer basis for the equality hyperplanes.
+        Finds the gapless integer basis for the equality hyperplanes: a basis of ALL integer solutions of ``E·v = 0``.
+
+        Scaling the rational nullspace to integers can give a sub-lattice (``E = (3, 1, 1)``: ``(−1, 3, 0)``,
+        ``(−1, 0, 3)``, index 3, never reaching ``(0, 1, −1)``).  The row Hermite normal form ``U·[Eᵀ | I] = H``
+        (``U`` unimodular) instead gives the lattice itself: the rows of ``U`` whose ``Eᵀ`` part vanishes.  One HNF of
+        a ``d × (m + d)`` integer matrix (python-flint), once per shard.
         :param E: equality matrix (its nullspace is the space we wish to search in)
-        :return: The gapless integer basis matrix
+        :return: The gapless integer basis matrix, ``(d, d − rank E)``.
         """
         if len(E) == 0:
             return np.eye(self.d_orig, dtype=np.int64)
+        from flint import fmpz_mat
 
-        sp_matrix = sp.Matrix(E).applyfunc(sp.nsimplify)
-        null_basis = sp_matrix.nullspace()
-
-        if not null_basis:
-            return np.zeros((self.d_orig, 0), dtype=np.int64)
-
-        int_basis = []
-        for vec in null_basis:
-            common_denom = sp.Integer(1)
-            for val in vec:
-                common_denom = sp.lcm(common_denom, sp.Rational(val).q)
-            int_basis.append(np.array(vec * common_denom, dtype=np.int64).flatten())
-        return np.column_stack(int_basis)
+        rows = []
+        for r in sp.Matrix(E).applyfunc(sp.nsimplify).tolist():
+            den = sp.ilcm(*[sp.Rational(x).q for x in r])
+            rows.append([int(sp.Rational(x) * den) for x in r])
+        m, d = len(rows), self.d_orig
+        aug = fmpz_mat([[rows[i][j] for i in range(m)] + [int(j == k) for k in range(d)] for j in range(d)])
+        h = aug.hnf()
+        basis = [[int(h[r, m + k]) for k in range(d)] for r in range(d)
+                 if all(h[r, i] == 0 for i in range(m))]
+        if not basis:
+            return np.zeros((d, 0), dtype=np.int64)
+        return np.array(basis, dtype=np.int64).T
 
     def _calculate_defect(self, Z: np.ndarray):
         """

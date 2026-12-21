@@ -120,6 +120,41 @@ class TestFindIntegerPoint:
         assert pt.shape == (3,)
         assert pt.tolist() == [1, 1, 1]
 
+    def test_every_call_has_a_time_limit(self, monkeypatch):
+        """HiGHS has no limit of its own; RD's deadlines are checked only between calls, so one hard instance could
+        hang a stage.  Every call carries ``MILP_TIME_LIMIT_SECONDS`` (15 s, user 2026-12-21)."""
+        seen = {}
+        real = milp.milp
+
+        def spy(*args, **kwargs):
+            seen.update(kwargs.get("options") or {})
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(milp, "milp", spy)
+        milp.find_integer_point(np.eye(2, dtype=np.int64), np.zeros(2, dtype=np.int64), [1, 1])
+        assert milp.MILP_TIME_LIMIT_SECONDS == 15
+        assert seen.get("time_limit") == 15
+
+    def _time_limit_result(self, x):
+        from scipy.optimize import OptimizeResult
+        return OptimizeResult(status=1, success=False, x=x, message="Time limit reached.")
+
+    def test_time_limit_with_a_point_keeps_it(self, monkeypatch):
+        """Out of time with a feasible point found (not proven L1-minimal): the point is still a valid witness."""
+        monkeypatch.setattr(milp, "milp", lambda *a, **k: self._time_limit_result(np.array([2.0, 3.0, 2.0, 3.0])))
+        pt = milp.find_integer_point(np.eye(2, dtype=np.int64), np.zeros(2, dtype=np.int64), [1, 1])
+        assert pt.tolist() == [2, 3]
+
+    def test_time_limit_without_a_point_warns(self, monkeypatch):
+        """Out of time with no point: the cell cannot be witnessed; RD says so (``milp_time_limit`` warning) instead
+        of dropping it silently as if it were empty."""
+        events = []
+        monkeypatch.setattr(milp, "milp", lambda *a, **k: self._time_limit_result(None))
+        monkeypatch.setattr("dreamer.utils.logger.Logger.event",
+                            classmethod(lambda cls, kind, msg, level=None, **f: events.append((kind, msg))))
+        assert milp.find_integer_point(np.eye(2, dtype=np.int64), np.zeros(2, dtype=np.int64), [1, 1]) is None
+        assert [k for k, _ in events] == ["milp_time_limit"]
+
 
 # ----------------------------------------------------------------------
 # lrs format + parser (no binary needed)
@@ -439,6 +474,18 @@ class TestLrslibExtractor:
                 extractor._is_unbounded_lrs(A, c, np.array([1]))
 
 
+def test_face_aligned_phase_shoots_both_ways_along_a_face():
+    """Walls x = 0, x = 2, y = 0: the slab 0 < x < 2 has two unbounded cells, y > 0 and y < 0, sharing the face
+    direction ±(0, 1).  A ray along the nullspace vector v reaches only one end of the slab; the other end needs
+    −v (BEHAVIOR_BUGS #4; on pFq(3,2,1/2) +v alone missed 4–6 of 330 shards, ±v 0–1)."""
+    x, y = sp.symbols("x y")
+    hps = [Hyperplane(e, [x, y]) for e in (x, x - 2, y)]
+    exact = set(LrslibExtractor().extract(hps))
+    for seed in range(3):
+        found = set(RayShootingExtractor(seed=seed, face_aligned=True, workers=1).extract(hps))
+        assert found == exact
+
+
 def test_heuristic_finds_the_exact_shards_of_a_real_cmf():
     """On the real walls of 2F1(z=-1) the ray shooter finds exactly the exact extractor's 18 unbounded shards, each
     with a witness strictly inside its own cell."""
@@ -516,6 +563,18 @@ class TestExtractionManager:
         """strategy='exact' never falls back: the exact extractor's error reaches the caller."""
         mgr = ExtractionManager(strategy="exact", exact=_FakeExact(raises=RuntimeError("nope")))  # type: ignore[arg-type]
         with pytest.raises(RuntimeError, match="nope"):
+            mgr.extract([])
+
+    def test_exact_only_has_a_deadline_and_stops_on_it(self):
+        """strategy='exact' gets the same deadline (EXACT_TIMEOUT_SECONDS, default 1 h, user 2026-12-21: "exact
+        progresses too slowly hangs so a timeout is needed"); on it the run stops with a clear error — no fallback."""
+        exact = _FakeExact(returns={(1,): np.array([1])})
+        t_before = time.time()
+        ExtractionManager(strategy="exact", exact=exact, timeout_seconds=30.0).extract([])  # type: ignore[arg-type]
+        assert exact.seen_deadline is not None and t_before + 29 <= exact.seen_deadline <= t_before + 31
+        mgr = ExtractionManager(strategy="exact", exact=_FakeExact(raises=cells.ExtractionTimeout("deadline")),
+                                timeout_seconds=0.01)  # type: ignore[arg-type]
+        with pytest.raises(RuntimeError, match="EXACT_TIMEOUT_SECONDS"):
             mgr.extract([])
 
     def test_auto_uses_exact_with_an_absolute_deadline(self):
