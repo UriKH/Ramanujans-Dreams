@@ -299,7 +299,7 @@ class HybridSPSASearch(SearchMethod):
                 stalled = True
                 break
 
-            d_new = d + step_vec
+            d_new = self._apply_step(d, step_vec)
             z_new = snap_to_trajectory(d_new, geom, max_norm, cfg.SEARCH_TRAJ_NORM)
             if z_new is None:
                 # The continuous step left the cone at every realisable length.
@@ -430,6 +430,21 @@ class HybridSPSASearch(SearchMethod):
             return g.astype(np.float64)
 
         return None
+
+    @staticmethod
+    def _apply_step(d: np.ndarray, step_vec: np.ndarray) -> np.ndarray:
+        """
+        The next continuous direction: the step applied to the UNIT direction.
+
+        The probes perturb ``u = d/‖d‖`` (:meth:`_spsa_gradient`), so the gradient and Adam's step are in unit-sphere
+        units; applied to ``d`` itself (the seed's flatland length) the turn would shrink by ``‖d‖``, and the stall test
+        (step norm vs. the minimal angle) would compare a length with an angle.  Only the angle of the result is used.
+        :param d: Current continuous direction (non-zero).
+        :param step_vec: Adam's step ``η·Δ``.
+        :return: ``u + step_vec``.
+        """
+        norm = float(np.linalg.norm(d))
+        return (d / norm if norm > 0.0 else d) + step_vec
 
     # ------------------------------------------------------------------
     # Seeding
