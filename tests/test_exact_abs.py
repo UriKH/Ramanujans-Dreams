@@ -17,15 +17,58 @@ import sympy as sp
 from dreamer.utils.constants.high_precision import delta_from_error, log_of_integer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HUGE_BITS = 3000                     # ≈ 900 digits: no legitimate fact query on the δ paths is this big
 
 
-def test_huge_integer_logs_are_correct_and_never_primality_tested(monkeypatch):
-    """log q and δ = −1 − log err / log q of a 27 000-digit q are correct to 25 digits without isprime."""
+@pytest.fixture
+def huge_fact_queries(monkeypatch):
+    """Record (and refuse) every sympy fact query on a huge exact number; yields the list of offending queries.
+
+    Simulates the stall without waiting for it: ``Integer.is_prime`` is reached only for some hash seeds / cache
+    states, but every route to it starts with an uncached fact query (``is_zero``, ``is_extended_nonnegative`` …,
+    as ``sp.Abs`` / ``sp.log`` of an Integer do) that goes through ``sympy.core.assumptions._ask`` — looked up as a
+    module global by every ``is_<fact>`` property, so patching the module attribute intercepts all of them.  The
+    primality test itself is refused too.  Queries are recorded as well as raised because some RD paths (``gcd_slope``)
+    swallow exceptions."""
+    assumptions = sys.modules["sympy.core.assumptions"]      # ``import sympy.core.assumptions`` yields a function
     import sympy.ntheory.primetest as primetest
+    from sympy.core.numbers import Integer
+    seen, ask = [], assumptions._ask
 
-    def no_isprime(n):
-        raise AssertionError("primality test on a huge integer")
-    monkeypatch.setattr(primetest, "isprime", no_isprime)
+    isprime, eval_is_prime = primetest.isprime, Integer._eval_is_prime
+
+    def huge(x):
+        if not isinstance(x, (int, sp.Rational)):
+            return False
+        x = sp.Rational(x)
+        return max(abs(x.p), x.q).bit_length() > HUGE_BITS
+
+    def refuse(what):
+        seen.append(what)
+        raise AssertionError(f"{what} on a huge exact number")
+
+    def guarded_ask(fact, obj):
+        return refuse(f"sympy fact query is_{fact}") if huge(obj) else ask(fact, obj)
+    monkeypatch.setattr(assumptions, "_ask", guarded_ask)
+    monkeypatch.setattr(primetest, "isprime", lambda n: refuse("isprime") if huge(n) else isprime(n))
+    monkeypatch.setattr(Integer, "_eval_is_prime",
+                        lambda self: refuse("isprime") if huge(self) else eval_is_prime(self))
+    sp.core.cache.clear_cache()                               # no fact may come from an earlier test's cache
+    yield seen
+    sp.core.cache.clear_cache()
+
+
+def test_guard_catches_the_pre_fix_calls(huge_fact_queries):
+    """The simulation is live: ``sp.Abs`` / ``sp.log`` of a huge Integer — the pre-4a797a8 code — trip the guard."""
+    q = sp.Integer(3 ** 20_000 + 7)
+    for symbolic in (sp.Abs, sp.log):
+        with pytest.raises(AssertionError, match="huge exact number"):
+            symbolic(q)
+    assert abs(q) == q and huge_fact_queries                  # built-in abs asks nothing (recorded: the two above)
+
+
+def test_huge_integer_logs_are_correct_and_ask_sympy_nothing(huge_fact_queries):
+    """log q and δ = −1 − log err / log q of a 27 000-digit q are correct to 25 digits without sympy fact queries."""
     q = sp.Integer(3 ** 56_600 + 7)                           # ≈ 27 000 digits (built in Python: sp.Integer ** may ask is_prime)
     err = sp.Rational(1, 10 ** 5000)
     with mpmath.workdps(60):
@@ -33,6 +76,7 @@ def test_huge_integer_logs_are_correct_and_never_primality_tested(monkeypatch):
         expected_delta = -1 + 5000 * mpmath.log(10) / log_q
         assert abs(mpmath.mpf(log_of_integer(q)._mpf_) - log_q) < log_q * mpmath.mpf(10) ** -25
         assert abs(mpmath.mpf(delta_from_error(err, q)._mpf_) - expected_delta) < mpmath.mpf(10) ** -25
+    assert huge_fact_queries == []
 
 
 def _pell(n):
@@ -46,15 +90,12 @@ def _pell(n):
     return r
 
 
-def test_handler_delta_of_huge_reduced_denominator_matches_closed_form(monkeypatch):
+def test_handler_delta_of_huge_reduced_denominator_matches_closed_form(huge_fact_queries):
     """The handler's δ (built-in abs, reduced denominator, signed estimate, delta_from_error) on a 10⁴-digit Pell
-    convergent of ±√2, scaled by 10⁵⁰⁰ so the unreduced q·walk is wrong, equals the closed form to 1e-20, no isprime."""
-    import sympy.ntheory.primetest as primetest
+    convergent of ±√2, scaled by 10⁵⁰⁰ so the unreduced q·walk is wrong, equals the closed form to 1e-20, and asks
+    sympy no fact about the huge numbers (a return to ``sp.Abs`` / ``sp.log`` on them fails here)."""
     from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
-    def no_isprime(n):
-        raise AssertionError("primality test on a huge integer")
-    monkeypatch.setattr(primetest, "isprime", no_isprime)
     n, k = 26_100, 10 ** 500
     x, y = _pell(n)                                           # y ≈ 10⁹⁹⁹⁰
     with mpmath.workdps(60):
@@ -68,6 +109,22 @@ def test_handler_delta_of_huge_reduced_denominator_matches_closed_form(monkeypat
         with mpmath.workdps(60):
             # err is resolved against a 20 000-digit constant (≈ 20 significant digits of a 10⁻¹⁹⁹⁸⁰ error)
             assert abs(mpmath.mpf(delta._mpf_) - expected) < mpmath.mpf(10) ** -20, (sign, delta)
+    assert huge_fact_queries == []
+
+
+def test_gcd_slope_of_huge_denominators_asks_sympy_nothing(huge_fact_queries, monkeypatch):
+    """``gcd_slope`` fits log q̃ₙ of 10³–10⁴-digit denominators (qₙ = 3^(1000·n)) to the exact slope 1000·log 3 without
+    sympy fact queries; it swallows exceptions, so the recorded queries are what catches ``sp.log(q)`` here."""
+    from types import SimpleNamespace
+    from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+
+    h = TrajectoryAttributesHandler(sp.eye(2), constant=sp.sqrt(2), walk_type=2)
+    monkeypatch.setattr(h, "_initial_values", lambda: [1, 0])
+    monkeypatch.setattr(h, "_limits", lambda depths: [
+        SimpleNamespace(as_rational=lambda d=d: sp.Rational(1, 3 ** (1000 * d))) for d in depths])
+    slope = h.gcd_slope(depth=8)
+    assert slope is not None and abs(float(slope) - 1000 * float(mpmath.log(3))) < 1e-6
+    assert huge_fact_queries == []
 
 
 # Euler–Gompertz in MeijerG(0,2,2,1,1): start (1,1,0), direction (3,3,-5), dual walk, depth 1000.
