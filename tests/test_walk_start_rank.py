@@ -69,3 +69,18 @@ def test_degenerate_matrices():
     assert start_factor_rank(sp.Matrix([[n, 2 * n], [1, 2]]), walk_type=1) == 0
     assert start_factor_rank(sp.Matrix([[1, 2], [3, 4]]), walk_type=1) == 2
     assert start_factor_rank(sp.Matrix([[1, 2], [2, 4]]), walk_type=2) == 1
+
+
+def test_prefix_whose_leading_terms_cancel_is_taken_exactly():
+    """Type 2, M(n) = [[1, n], [1/(n−1), n]]: the leading terms of M(0) and M(1) multiply to the zero matrix, but
+    the exact product M(ε)M(1+ε) → [[2, 1], [0, −1]] (rank 2).  Multiplying leading terms called this informative
+    prefix rank 0, "frozen" (BEHAVIOR_BUGS #8); the exact product is needed only when they cancel."""
+    import sympy as sp
+    from dreamer.utils.walk_start import start_rank, walk_prefix
+    n = sp.Symbol("n")
+    m = sp.Matrix([[1, n], [1 / (n - 1), n]])
+    k, f = walk_prefix(m, 2)
+    assert k == 2 and f.rank() == 2
+    assert [[sp.Rational(str(f[i, j] / f[0, 0])) for j in range(2)] for i in range(2)] == [[1, sp.Rational(1, 2)],
+                                                                                         [0, sp.Rational(-1, 2)]]
+    assert start_rank(m, 2) == 2
