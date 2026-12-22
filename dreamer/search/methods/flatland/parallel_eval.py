@@ -6,9 +6,9 @@ to evaluate a *batch* of flatland directions (GA population children, SA
 neighbours, GD forward-difference probes).  The per-direction cost is the
 symbolic walk (``TrajectoryAttributesHandler.from_cmf`` + δ / LIReC) — heavy,
 GIL-holding work that a thread pool barely speeds up.  A feasibility benchmark
-(``examples/benchmark_ga_parallel_eval.py``) showed the walk is ~380 ms while
-pickling the result back is ~0.3% of that, so a **persistent per-shard process
-pool** is a large, clean win shared by all three methods.
+showed the walk is ~380 ms while pickling the result back is ~0.3% of that, so a
+**persistent per-shard process pool** is a large, clean win shared by all the
+methods.
 
 Design
 ------
@@ -16,15 +16,15 @@ Design
   independent, so they are handed to the workers a single time via the
   ``initializer`` — copy-on-write / one pickle, not per task).
 * Each task sends only the small per-walk payload and returns the exact
-  ``(trajectory_matrix, value_sympy, dto)`` tuple the serial Case-C path feeds
-  to the ``sink``.  The main process keeps sole ownership of the
+  ``(None, value_sympy, dto)`` tuple the serial evaluator feeds to the
+  ``sink``.  The main process keeps sole ownership of the
   ``seen_trajectories`` / ``handler_cache`` dicts and the file sink, so the
   cross-run dedup semantics are unchanged.
 
 :func:`evaluate_batch` is the single orchestration entry point: it resolves the
-cheap cases in the main process (invalid → −∞; Case A — δ already cached; Case B
-— handler cached this run → serial recompute, no walk) and dispatches only
-genuinely-new Case-C walks, de-duplicating directions that share a primitive
+cheap cases in the main process (invalid → −∞; Case A — score already cached;
+Case B — handler cached this run → serial recompute, no walk) and dispatches only
+genuinely-new walks (Case C), de-duplicating directions that share a primitive
 ray.  ``pool=None`` evaluates serially in-process.
 """
 
@@ -63,7 +63,8 @@ from dreamer.search.methods.flatland.parallel_eval_worker import (  # noqa: E402
 
 
 def resolve_eval_workers(cap: Optional[int]) -> int:
-    """Resolve a ``*_NUM_EVAL_WORKERS`` knob against the global core budget.
+    """
+    Resolve a ``*_NUM_EVAL_WORKERS`` knob against the global core budget.
 
     The per-method knobs are interpreted as **optional caps**: ``None`` or
     ``<= 0`` means "use the full search budget"
@@ -82,14 +83,16 @@ def resolve_eval_workers(cap: Optional[int]) -> int:
 
 
 def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
-    """Create a shard's **eval pool**, or ``None`` if disabled.
+    """
+    Create a shard's **eval pool** (a :class:`ResilientPool` whose workers run :func:`_pool_init` once), or
+    ``None`` if disabled.
 
     :param shard: The shard being searched (handed to workers once).
     :param start: Interior start :class:`Position`.
     :param workers: Per-method worker cap (see :func:`resolve_eval_workers`);
         the effective count is capped by the global core budget.  A resolved
         count ``<= 1`` returns ``None`` (serial in-process evaluation).
-    :return: A ready :class:`multiprocessing.Pool`, or ``None``.
+    :return: A ready :class:`ResilientPool` (``multiprocessing.Pool``-like API), or ``None``.
     """
     effective = resolve_eval_workers(workers)
     if effective <= 1:
@@ -105,7 +108,10 @@ def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
 
 
 def _start_manager() -> SyncManager:
-    """``multiprocessing.Manager()`` whose server process exits when its owner dies."""
+    """
+    Start a ``multiprocessing.Manager()`` whose server process exits when its owner dies.
+    :return: The started :class:`SyncManager`.
+    """
     from dreamer.utils import mp_context
     manager = SyncManager(ctx=mp.get_context())
     manager.start(initializer=mp_context.start_parent_watchdog)
@@ -113,7 +119,8 @@ def _start_manager() -> SyncManager:
 
 
 def make_shared_eval_pool(shard, start, workers: int):
-    """Per-shard eval pool with a shared ``(p, q)`` cache log attached.
+    """
+    Per-shard eval pool with a shared ``(p, q)`` cache log attached.
 
     Wraps :func:`make_eval_pool`.  When a real (multi-worker) pool will be
     created, a :class:`multiprocessing.Manager` list is attached to
@@ -145,7 +152,8 @@ def make_shared_eval_pool(shard, start, workers: int):
 
 
 class WalkPrefetcher:
-    """Asynchronous speculative walks on an eval pool, using idle workers only.
+    """
+    Asynchronous speculative walks on an eval pool, using idle workers only.
 
     A sequential optimiser (simulated annealing) needs the walks of step *k*
     before it can choose step *k + 1*.  A step has at most ``2·d_flat`` walks and
@@ -170,17 +178,19 @@ class WalkPrefetcher:
     Groups are taken in the order given (most likely first) and may be started
     **partially**: every finished walk of the real next neighbourhood shortens
     that step.
-
-    :param pool: The per-shard eval pool (its workers hold the shard / start).
-    :param eval_ctx: The evaluation context of the run (same dict passed to
-        :func:`evaluate_batch`).
-    :param workers: Fixed worker count; only used when the pool cannot report
-        its idle slots (test doubles).  Default: ``pool._processes``, read live.
-    :param max_age: Finished, unclaimed results are dropped after this many
-        steps (:meth:`next_step` calls) — bounds memory.
     """
 
     def __init__(self, pool, eval_ctx: dict, *, workers: Optional[int] = None, max_age: int = 2):
+        """
+        Bind the prefetcher to a pool and an evaluation context.
+        :param pool: The per-shard eval pool (its workers hold the shard / start).
+        :param eval_ctx: The evaluation context of the run (same dict passed to
+            :func:`evaluate_batch`).
+        :param workers: Fixed worker count; when given it is used instead of the pool's live idle-slot count
+            (test doubles).  Default: read live from the pool.
+        :param max_age: Finished, unclaimed results are dropped after this many
+            steps (:meth:`next_step` calls) — bounds memory.
+        """
         self.pool = pool
         self.ctx = eval_ctx
         self._fixed_workers = int(workers) if workers else None
@@ -192,36 +202,56 @@ class WalkPrefetcher:
 
     @property
     def workers(self) -> int:
-        """Current worker count of the pool (it can grow or shrink mid-run)."""
+        """
+        Current worker count of the pool (it can grow or shrink mid-run).
+        :return: The fixed count when given, else ``pool._processes`` (at least 1).
+        """
         if self._fixed_workers:
             return self._fixed_workers
         return int(getattr(self.pool, "_processes", 1) or 1)
 
     def outstanding(self) -> int:
-        """Number of speculative walks submitted and not yet finished."""
+        """
+        Number of speculative walks submitted and not yet finished.
+        :return: The count.
+        """
         return sum(1 for res, _gen in self._entries.values() if not res.ready())
 
     def free_slots(self) -> int:
-        """Idle workers available for speculation right now."""
+        """
+        Idle workers available for speculation right now.
+        :return: ``pool.idle_slots()`` when the pool has it (and no fixed count was given), else workers minus
+            outstanding speculation.
+        """
         idle = getattr(self.pool, "idle_slots", None)
         if callable(idle) and not self._fixed_workers:
             return int(idle())
         return self.workers - self.outstanding()
 
     def pending_handles(self) -> list:
-        """Handles of speculative walks still running (for waiting on any of them)."""
+        """
+        Handles of speculative walks still running (for waiting on any of them).
+        :return: Their ``AsyncResult`` handles.
+        """
         return [res for res, _gen in self._entries.values() if not res.ready()]
 
     def has(self, tid: str) -> bool:
-        """``True`` if a walk for trajectory *tid* was started (finished or not)."""
+        """
+        Whether a walk for trajectory *tid* was started (finished or not) and not claimed yet.
+        :param tid: Trajectory id.
+        :return: ``True`` if it is held here.
+        """
         return tid in self._entries
 
     def claim(self, tid: str):
-        """Remove the entry for *tid* and return its handle without waiting.
+        """
+        Remove the entry for *tid* and return its handle without waiting.
 
         Claim first, wait later: a claimed walk can no longer be evicted by a
         :meth:`next_step` made before its result is read.
 
+        :param tid: Trajectory id (must be held; see :meth:`has`).
+        :raises KeyError: If no walk for *tid* is held.
         :return: The ``AsyncResult`` of the walk (``.get()[1]`` is the payload).
         """
         res, _gen = self._entries.pop(tid)
@@ -229,15 +259,18 @@ class WalkPrefetcher:
         return res
 
     def take(self, tid: str):
-        """Remove and return the walk result for *tid* (blocks until it is done).
+        """
+        Remove and return the walk result for *tid* (blocks until it is done).
 
-        :return: The ``_pool_walk`` payload — ``(matrix, value_sympy, dto)`` or
+        :param tid: Trajectory id (must be held; see :meth:`has`).
+        :return: The ``_pool_walk`` payload — ``(None, value_sympy, dto)`` or
             :class:`WalkError`.
         """
         return self.claim(tid).get()[1]
 
     def next_step(self) -> None:
-        """Mark the start of a new optimiser step and evict stale results.
+        """
+        Mark the start of a new optimiser step and evict stale results.
 
         Called once per :func:`evaluate_batch` (after it claimed what it needs),
         so a result survives ``max_age`` steps however often :meth:`speculate`
@@ -247,7 +280,8 @@ class WalkPrefetcher:
         self._evict()
 
     def speculate(self, groups: Sequence[Sequence]) -> int:
-        """Start walks of *groups* (in order, most likely first) in idle workers.
+        """
+        Start walks of *groups* (in order, most likely first) in idle workers.
 
         A group's walks are started in order until the idle workers run out; a
         group may be started partially.  Directions already scored (fresh
@@ -303,15 +337,20 @@ def evaluate_batch(
     prefetcher: Optional["WalkPrefetcher"] = None,
     speculate=None,
 ) -> List[Tuple[float, bool]]:
-    """Evaluate a batch of flatland directions, optionally via a process *pool*.
+    """
+    Evaluate a batch of flatland directions, optionally via a process *pool*.
+
+    The result equals calling :func:`evaluate_in_flatland` on each direction in
+    order: rows are sunk and cached in batch order, and directions sharing a
+    primitive ray are walked once.
 
     :param z_list: Flatland integer direction vectors to evaluate.
     :param eval_ctx: The evaluation context dict (the same kwargs
         :func:`evaluate_in_flatland` takes: ``geom, shard, start, constant,
         cmf_id, shard_id, shard_encoding_str, sink, seen_trajectories,
-        handler_cache``).
-    :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`.
-        ``None`` (or a single-element batch) evaluates serially in-process.
+        handler_cache`` and optional ``stats``).
+    :param pool: Optional persistent per-shard eval pool (see :func:`make_eval_pool`).
+        ``None`` (or a single-element batch without *prefetcher*) evaluates serially in-process.
     :param valid_fn: Optional ``z -> bool`` predicate; directions for which it
         returns ``False`` get ``(-inf, False)`` without a walk.  ``None`` treats
         every direction as valid.
@@ -329,7 +368,7 @@ def evaluate_batch(
         known, else ``None``).  Handed to ``prefetcher.speculate`` after this
         batch's own walks are queued and again after each of them finishes; only
         idle workers are used and nothing is committed here.
-    :return: List of ``(delta, identified)`` aligned with *z_list*.
+    :return: List of ``(score, identified)`` (signed objective score, ``-inf`` on failure) aligned with *z_list*.
     """
     n = len(z_list)
     if n == 0:
@@ -477,7 +516,12 @@ def evaluate_batch(
 
 
 def _speculate(prefetcher: "WalkPrefetcher", speculate, partial: list) -> None:
-    """Hand *speculate* (groups, or ``f(partial) -> groups``) to the prefetcher."""
+    """
+    Hand *speculate* (groups, or ``f(partial) -> groups``) to the prefetcher, if it has idle slots.
+    :param prefetcher: The prefetcher.
+    :param speculate: Fixed groups, a ranking callable, or ``None``.
+    :param partial: The batch's results so far (``None`` for unknown entries), passed to a callable.
+    """
     if not speculate or prefetcher.free_slots() <= 0:
         return
     groups = speculate(partial) if callable(speculate) else speculate
@@ -486,7 +530,12 @@ def _speculate(prefetcher: "WalkPrefetcher", speculate, partial: list) -> None:
 
 
 def _preview_score(res, objective_name: str) -> Optional[Tuple[float, bool]]:
-    """Score of a finished walk payload for *ranking* speculation (not committed)."""
+    """
+    Score of a finished walk payload for *ranking* speculation (not committed).
+    :param res: A :func:`_pool_walk` payload or :class:`WalkError`.
+    :param objective_name: The active objective.
+    :return: ``(score, identified)``; ``(-inf, …)`` for a failed walk or a missing objective.
+    """
     if isinstance(res, WalkError):
         return (float("-inf"), False)
     dto = res[2]
@@ -495,13 +544,15 @@ def _preview_score(res, objective_name: str) -> Optional[Tuple[float, bool]]:
 
 
 def _wait_any(handles: list) -> bool:
-    """Block until any of *handles* finishes.
+    """
+    Block until any of *handles* finishes.
 
     Uses the underlying ``concurrent.futures`` futures of :class:`ResilientPool`
     results.  A future that failed (dead worker) also wakes the wait — its
     handle's ``get()`` then runs the pool's recovery.
 
-    :return: ``False`` (without waiting) when no handle exposes a future
+    :param handles: ``AsyncResult``-like handles.
+    :return: ``True`` after waiting; ``False`` (without waiting) when no handle exposes a future
         (other pools, test doubles); the caller then blocks on one ``get()``.
     """
     from concurrent.futures import FIRST_COMPLETED, wait

@@ -23,7 +23,9 @@ _POOL_STATE: dict = {}
 
 
 def _pool_init(config_overrides: dict, shard, start) -> None:
-    """Pool initializer: re-apply config and stash the per-shard walk context.
+    """
+    Pool initializer: re-apply config, start the parent watchdog, attach the shard's (p, q) cache to the shared
+    log, and stash the per-shard walk context.
 
     :param config_overrides: ``config.export_configurations()`` from the parent.
     :param shard: The shard being searched (constant-independent).
@@ -50,13 +52,14 @@ def _pool_init(config_overrides: dict, shard, start) -> None:
 
 @releases_task_memory
 def _pool_walk(args):
-    """Worker task: perform one Case-C walk and return the sink tuple.
+    """
+    Worker task: perform one new walk (the "New" case of :func:`evaluate_in_flatland`) and return the sink tuple.
 
     :param args: ``(idx, direction, constant, cmf_id, shard_id, shard_encoding_str)``
         where ``idx`` is the caller's group index (echoed back so the parent can
         reassemble results dispatched out of order under ``imap_unordered``).
-    :return: ``(idx, (trajectory_matrix, value_sympy, dto))`` on success — the inner
-        tuple is identical to what the serial Case-C path passes to the sink — or
+    :return: ``(idx, (None, value_sympy, dto))`` on success — the inner tuple is
+        identical to what the serial evaluator passes to the sink — or
         ``(idx, WalkError)`` if the walk raised (so the main process can map it to
         δ = −∞ without the exception aborting the whole batch).
     """
@@ -96,7 +99,12 @@ def _pool_walk(args):
 
 
 def _walk_death_result(fn, args):
-    """Result of a walk whose worker died even when run alone: a failed walk
-    (δ = −∞), exactly like a walk that raises."""
+    """
+    Result of a walk whose worker died even when run alone: a failed walk (δ = −∞), exactly like a walk that
+    raises (``on_death`` hook of the resilient pool).
+    :param fn: The task function (unused).
+    :param args: Positional arguments of the task; ``args[0]`` is the :func:`_pool_walk` tuple.
+    :return: ``(idx, WalkError)``.
+    """
     payload = args[0] if args else (None,)
     return payload[0], WalkError("worker process died during the walk (likely out of memory)")

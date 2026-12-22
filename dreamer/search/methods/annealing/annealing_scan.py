@@ -1,8 +1,8 @@
 """
 Simulated Annealing Search — trajectory optimisation with Metropolis acceptance.
 
-Algorithm is faithful to ``context/resources/code/algos/annealing.py`` and
-``positions.py``.  Key design choices:
+The algorithm follows the lab's reference implementation (``annealing.py`` /
+``positions.py``; "reference" below).  Key design choices:
 
 * Genomes are flatland integer vectors (via :class:`FlatlandGeometry`).
 * Neighbours = raw (non-reduced) ±1 unit steps in flatland, filtered by
@@ -11,7 +11,7 @@ Algorithm is faithful to ``context/resources/code/algos/annealing.py`` and
 * On a rejected step the current genome is doubled (length-doubling, no GCD
   reduce); a doubling counter is incremented; on exceeding
   ``ANNEAL_MAX_DOUBLINGS`` the counter is reset and a fresh seed direction is
-  drawn (reference's dead "give up" branch fixed to its evident intent).
+  drawn (the reference's unreachable "give up" branch, implemented as intended).
 * Seeds (initial and every reseed) come from one queue: the shard's stored
   identified rows — usually the analysis stage's — best first, then the fresh
   reservoir.  Rays already used as a seed or accepted as a position are
@@ -57,10 +57,11 @@ search_config = config.search
 
 
 class NoInitialIdentification(Exception):
-    """Raised when no reservoir trajectory identifies the constant in a shard."""
+    """Raised when no seed candidate (stored row or reservoir trajectory) identifies the constant in a shard."""
 
     def __init__(self, shard_id: str, constant: Constant):
         """
+        Build the message from the shard and the constant.
         :param shard_id: Identifier of the shard in which no seed was found.
         :param constant: The constant for which identification failed.
         """
@@ -87,7 +88,11 @@ def _get_temp(T0: float, k: int, schedule: str) -> float:
 
 
 class SimulatedAnnealingSearch(SearchMethod):
-    """Simulated annealing search over flatland trajectory directions, single constant."""
+    """
+    Simulated annealing over the flatland trajectory directions of one shard, for a single constant. Each step
+    evaluates all in-cone ±1 neighbours of the current direction, moves to the best one when it is not worse (else
+    with Metropolis probability ``exp(Δ/T)``), and doubles the direction on rejection; see the module docstring.
+    """
 
     def __init__(
         self,
@@ -96,6 +101,7 @@ class SimulatedAnnealingSearch(SearchMethod):
         use_LIReC: bool = True,
     ):
         """
+        Store the shard and the constant; the seed-candidate state is filled per :meth:`run`.
         :param space: The shard to search in.
         :param constant: The (single) constant this search optimises δ for.
         :param use_LIReC: Use LIReC to identify constants within the shard.
@@ -113,10 +119,10 @@ class SimulatedAnnealingSearch(SearchMethod):
 
     def search(self, starts=None):
         """
-        Standalone entry point — collect emitted DTOs into a list.
+        Standalone entry point — run :meth:`run` with an empty store and collect the emitted items into a list.
 
         :param starts: Unused; present for :class:`SearchMethod` interface compliance.
-        :return: List of emitted ``(traj_matrix, sympy_const, TrajectoryDTO)`` tuples.
+        :return: List of emitted ``(None, const_sympy, TrajectoryDTO)`` tuples.
         """
         collected: list = []
         self.run(
@@ -160,7 +166,7 @@ class SimulatedAnnealingSearch(SearchMethod):
         :param cmf_id: Parent CMF identifier (forwarded to DTOs).
         :param shard_id: Shard identifier (forwarded to DTOs).
         :param shard_encoding_str: Shard encoding string (forwarded to DTOs).
-        :param sink: Callable receiving ``(traj_matrix, sympy_const, dto)`` tuples.
+        :param sink: Callable receiving ``(None, const_sympy, dto)`` tuples.
         :param seen_trajectories: Mutable dict of already-evaluated trajectory records.
         :param handler_cache: Optional shared walk-cache (keyed by trajectory_id).
         :param geom: Pre-built :class:`FlatlandGeometry` for the shard (built once
@@ -177,7 +183,6 @@ class SimulatedAnnealingSearch(SearchMethod):
             valid-neighbour guard — the user chose it explicitly; the reseed/stop
             logic handles an immediate stall).  An invalid one falls back to
             reservoir seeding (see :func:`resolve_injected_seed`).
-        :raises NoInitialIdentification: if no reservoir seed identifies *constant*.
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
@@ -185,6 +190,8 @@ class SimulatedAnnealingSearch(SearchMethod):
             *seen_trajectories*); ``None`` uses *seen_trajectories*.  A re-run after a
             killed attempt passes the rows from before the first attempt, so it starts
             the same search (see ``annealing_mod.run_annealing_shard``).
+        :raises NoInitialIdentification: If no valid initial trajectory is given and no stored row or reservoir seed
+            identifies *constant*.
         """
         if handler_cache is None:
             handler_cache = make_handler_cache()
@@ -447,14 +454,14 @@ class SimulatedAnnealingSearch(SearchMethod):
         — usually the analysis stage's trajectories), then, once those are used
         up, the fresh reservoir (ascending L2 norm).  Candidates whose ray was
         already used as a seed or accepted as a position in this run are skipped,
-        so every reseed moves SA to a region it has not explored yet.  (The
-        sampler is deterministic per shard, so re-drawing the reservoir on every
-        reseed — the old behaviour — always returned the original seed.)
+        so every reseed moves SA to a region it has not explored yet (the sampler
+        is deterministic per shard, so re-drawing the reservoir would return the
+        same seed).
 
         A seed whose entire neighbourhood is filtered by the traj-len cap would
-        immediately enter the no-neighbours stall loop (doubling → reseed → repeat),
-        causing the 12-hour stall.  Skipping such seeds here ensures every accepted
-        seed can actually make a step.
+        immediately enter the no-neighbours stall loop (doubling → reseed → repeat)
+        and can stall a shard for hours.  Skipping such seeds here ensures every
+        accepted seed can actually make a step.
 
         :param geom: Flatland geometry for the current shard.
         :param eval_ctx: Evaluation context dict (forwarded to evaluate_in_flatland).
@@ -524,8 +531,8 @@ class SimulatedAnnealingSearch(SearchMethod):
 
         :param geom: Flatland geometry for the current shard.
         :param eval_ctx: Evaluation context (``seen_trajectories``, ``start`` …).
-        :param rows: Rows to draw candidates from; ``None`` = ``eval_ctx["seen_trajectories"]``.
         :param constant: The constant being searched.
+        :param rows: Rows to draw candidates from; ``None`` = ``eval_ctx["seen_trajectories"]``.
         :return: Flatland vectors, best objective score first (ties by trajectory id).
         """
         start = eval_ctx["start"]
@@ -555,7 +562,12 @@ class SimulatedAnnealingSearch(SearchMethod):
 
     @staticmethod
     def _ray_id(z: np.ndarray, eval_ctx: dict) -> str:
-        """Trajectory id of the primitive ray of flatland vector *z* (no walk)."""
+        """
+        Trajectory id of the primitive ray of flatland vector *z* (no walk).
+        :param z: Flatland vector.
+        :param eval_ctx: Evaluation context (``geom``, ``shard``, ``start``, ``shard_id``, ``shard_encoding_str``).
+        :return: The trajectory id used as key of the per-shard store.
+        """
         _, trajectory_id, _ = flatland_trajectory_key(
             z, geom=eval_ctx["geom"], shard=eval_ctx["shard"], start=eval_ctx["start"],
             shard_id=eval_ctx["shard_id"], shard_encoding_str=eval_ctx["shard_encoding_str"],
@@ -572,7 +584,8 @@ class SimulatedAnnealingSearch(SearchMethod):
         traj_norm_name: str,
     ) -> Optional[np.ndarray]:
         """
-        Attempt to find a fresh seed when the doubling budget is exhausted.
+        Attempt to find a fresh seed when the doubling budget is exhausted, and report the outcome as an
+        ``sa_reseed`` monitoring event.
 
         :param geom: Flatland geometry for the current shard.
         :param eval_ctx: Evaluation context dict.
@@ -597,7 +610,8 @@ class SimulatedAnnealingSearch(SearchMethod):
 # ---------------------------------------------------------------------------
 
 def lookahead_enabled(pool, d_flat: int) -> bool:
-    """Decide whether simulated annealing should speculate the next step.
+    """
+    Decide whether simulated annealing should speculate the next step.
 
     Policy from ``search.ANNEAL_LOOKAHEAD``:
 
@@ -639,7 +653,8 @@ def _next_step_candidates(
     *,
     doubling_allowed: bool,
 ) -> List[Tuple[int, List[np.ndarray]]]:
-    """Candidate neighbourhoods of every possible next SA center, keyed by center.
+    """
+    Candidate neighbourhoods of every possible next SA center, keyed by center.
 
     After this step the center is either one of *neighbours* (the best one, if
     accepted) or ``2 · cur_z`` (on rejection, while doubling is still allowed; a
@@ -648,6 +663,13 @@ def _next_step_candidates(
     is the current one plus this step's neighbours and center.  A mismatch with
     the real next neighbourhood (e.g. tabu truncation) only costs a cache miss.
 
+    :param cur_z: Current center (flatland vector).
+    :param neighbours: This step's filtered neighbours of *cur_z*.
+    :param old_pos_list: Current tabu list (``bytes`` of flatland vectors).
+    :param geom: Flatland geometry of the shard.
+    :param max_traj_len: Trajectory-length cap (``SEARCH_MAX_TRAJ_LEN``).
+    :param traj_norm_name: Norm used for the cap (``SEARCH_TRAJ_NORM``).
+    :param doubling_allowed: Whether a rejection would double the center (doubling budget not exhausted).
     :return: ``(key, group)`` pairs, neighbours first (``key`` = the
         neighbour's index in *neighbours*), then the doubled center
         (``key = -1``); empty groups are left out.
@@ -681,7 +703,11 @@ def _next_step_groups(
     *,
     doubling_allowed: bool,
 ) -> List[List[np.ndarray]]:
-    """The groups of :func:`_next_step_candidates`, in the same order, without keys."""
+    """
+    The groups of :func:`_next_step_candidates`, in the same order, without keys (parameters as there; used by
+    tests only).
+    :return: The non-empty candidate neighbourhoods.
+    """
     return [
         group for _key, group in _next_step_candidates(
             cur_z, neighbours, old_pos_list, geom, max_traj_len, traj_norm_name,
@@ -691,7 +717,8 @@ def _next_step_groups(
 
 
 def _ranked_next_groups(candidates: List[Tuple[int, List[np.ndarray]]], cur_delta: float):
-    """Return ``f(partial) -> groups``: the candidate neighbourhoods, most likely
+    """
+    Return ``f(partial) -> groups``: the candidate neighbourhoods, most likely
     next center first, given this step's results so far.
 
     SA moves to the best neighbour when it is at least as good as the current
@@ -709,8 +736,15 @@ def _ranked_next_groups(candidates: List[Tuple[int, List[np.ndarray]]], cur_delt
 
     :param candidates: Output of :func:`_next_step_candidates`.
     :param cur_delta: Objective value of the current center.
+    :return: The ranking function; it takes the step's partial results (``partial[k]`` is ``(score, …)`` for
+        neighbour ``k`` or ``None`` when not walked yet) and returns the groups in priority order.
     """
     def rank(partial: list) -> List[List[np.ndarray]]:
+        """
+        Order the candidate groups by how likely their center is the next one (rules 1–5 above).
+        :param partial: Results so far, indexed like *neighbours*; ``None`` for unknown ones.
+        :return: Candidate groups, most likely first.
+        """
         known = [(partial[k][0], k) for k, _g in candidates
                  if k >= 0 and k < len(partial) and partial[k] is not None]
         known.sort(key=lambda x: -x[0])

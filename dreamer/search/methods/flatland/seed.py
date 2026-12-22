@@ -1,3 +1,6 @@
+"""
+Seeding helpers: turn a user-supplied real-space trajectory into a validated flatland seed.
+"""
 from __future__ import annotations
 
 from typing import Callable, Optional
@@ -13,7 +16,8 @@ from dreamer.utils.logger import Logger
 def trajectory_to_seed(
     geom: FlatlandGeometry, trajectory: Position
 ) -> Optional[np.ndarray]:
-    """Map a user-supplied real-space trajectory to a validated flatland seed.
+    """
+    Map a user-supplied real-space trajectory to a validated flatland seed.
 
     Used by every search method to convert an injected ``initial_trajectory``
     (a real-space direction the user already believes has a good δ) into the
@@ -46,7 +50,8 @@ def resolve_injected_seed(
     constant: Constant,
     identify_fn: Optional[Callable[[np.ndarray], bool]] = None,
 ) -> Optional[np.ndarray]:
-    """Resolve a user-supplied initial trajectory into a search seed, with messaging.
+    """
+    Resolve a user-supplied initial trajectory into a search seed, with messaging.
 
     Shared by all search methods so the seed-handling policy is implemented once:
 

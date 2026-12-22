@@ -1,18 +1,20 @@
 """
 Genetic Search — population-based trajectory optimisation in flatland space.
 
-Algorithm is faithful to ``context/resources/code/algos/genetic.py``.
-Key differences from the legacy ``GeneticSearchMethod`` (which predates the
-DTO/JSONL refactor):
+The algorithm follows the lab's reference implementation (``genetic.py``;
+"reference" below).  Key differences from the legacy ``GeneticSearchMethod``:
 
 * Genomes are flatland integer vectors (via :class:`FlatlandGeometry`) so that
   in-cone membership is fast and exact.
 * Output uses the modern ``worker_pool`` sink / Tier-1 DTO pipeline.
 * No GCD reduction of genome vectors — raw integer coords so that ``2*z ± 1``
   refinement and magnitude growth are meaningful (reference behaviour).
-* Single-point crossover (reference), ``random.choice(elites)`` parent
-  selection, refine_prob 0.7/0.3 child asymmetry.
-* Early-stop on unchanged-best generations retained (user decision).
+* Single-point crossover (reference), uniform random parent selection among the
+  elites, refine probability 0.7 / 0.3 for the first / second child (hard-coded,
+  so ``GA_REFINE_PROB`` is not used here).
+* Early stop after ``max(0.1 · generations, 5)`` generations whose best score
+  changed by less than 1e-7.
+* All randomness comes from a per-(shard, method, constant) seeded RNG.
 """
 
 import random
@@ -44,6 +46,7 @@ class NoInitialPopulation(Exception):
 
     def __init__(self, shard_id: str, constant: Constant):
         """
+        Build the message from the shard and the constant.
         :param shard_id: Identifier of the shard with no in-cone seed.
         :param constant: Constant whose population could not be seeded.
         """
@@ -56,14 +59,18 @@ class NoInitialPopulation(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Reference operators (translated from resources/code/algos/genetic.py)
+# Reference operators (translated from the reference genetic.py)
 # ---------------------------------------------------------------------------
 
 def _crossover(z1: np.ndarray, z2: np.ndarray, rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
-    """Single-point crossover over the flatland coordinate vector.
+    """
+    Single-point crossover over the flatland coordinate vector (vectors shorter than 2 are copied unchanged).
 
+    :param z1: First parent genome.
+    :param z2: Second parent genome.
     :param rng: seeded :class:`random.Random` (per-(shard, method, constant)) — see
         :func:`dreamer.utils.rand.derive_py_random` — so the operator is reproducible.
+    :return: The two children.
     """
     d = len(z1)
     if d < 2:
@@ -83,7 +90,8 @@ def _mutate(
     refine_coord_prob: float,
     rng: random.Random,
 ) -> np.ndarray:
-    """Mutate a flatland genome vector.
+    """
+    Mutate a flatland genome vector.
 
     Faithful to ``mutate_position`` in the reference: no GCD reduction.
 
@@ -92,7 +100,13 @@ def _mutate(
     * Coarse mode (otherwise): per-coord add ``randint(-max_step, max_step)``
       with ``mutation_prob``.
 
+    :param z: Genome to mutate (not modified).
+    :param max_step: Maximal absolute step in coarse mode.
+    :param mutation_prob: Per-coordinate mutation probability in coarse mode.
+    :param refine_prob: Probability of refine mode.
+    :param refine_coord_prob: Per-coordinate ±1 probability in refine mode.
     :param rng: seeded :class:`random.Random` for reproducibility.
+    :return: The mutated genome.
     """
     if rng.random() < refine_prob:
         new_z = 2 * z.copy()
@@ -118,7 +132,10 @@ def _mutate(
 # ---------------------------------------------------------------------------
 
 class GeneticSearch(SearchMethod):
-    """Population-based search over flatland trajectory directions, single constant."""
+    """
+    Population-based search over the flatland trajectory directions of one shard, for a single constant
+    (hyperparameters from ``search_config.GA_*``).
+    """
 
     def __init__(
         self,
@@ -127,6 +144,7 @@ class GeneticSearch(SearchMethod):
         use_LIReC: bool = True,
     ):
         """
+        Store the shard and the constant.
         :param space: The shard to search in.
         :param constant: The (single) constant this search optimises δ for.
         :param use_LIReC: Use LIReC to identify constants within the shard.
@@ -139,7 +157,11 @@ class GeneticSearch(SearchMethod):
     # ------------------------------------------------------------------
 
     def search(self, starts=None):
-        """Standalone entry point — collect emitted DTOs into a list."""
+        """
+        Standalone entry point — run :meth:`run` with an empty store and collect the emitted items into a list.
+        :param starts: Unused; present for :class:`SearchMethod` interface compliance.
+        :return: List of emitted ``(None, const_sympy, dto)`` tuples.
+        """
         collected: list = []
         self.run(
             constant=self.constant,
@@ -167,15 +189,16 @@ class GeneticSearch(SearchMethod):
         initial_trajectory: Optional[Position] = None,
         stats=None,
     ) -> None:
-        """Run the GA for a single constant, emitting DTOs to *sink*.
+        """
+        Run the GA for a single constant, emitting DTOs to *sink*.
 
-        :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`
-            (see :func:`parallel_eval.make_eval_pool`).  When provided, each
-            generation's batch of genuinely-new trajectory walks is dispatched
-            to worker processes; the main process retains ownership of the
-            ``sink`` and the ``seen_trajectories`` / ``handler_cache`` dicts.
-            ``None`` evaluates serially (or via the legacy thread path).
-
+        :param constant: The constant to optimise δ for.
+        :param cmf_id: Parent CMF identifier (forwarded to DTOs).
+        :param shard_id: Shard identifier (forwarded to DTOs; also seeds the RNG).
+        :param shard_encoding_str: Shard encoding string (forwarded to DTOs).
+        :param sink: Callable receiving ``(None, const_sympy, dto)`` tuples.
+        :param seen_trajectories: Mutable ``{trajectory_id: {constant: record}}`` cache of evaluated rows.
+        :param handler_cache: Optional shared walk cache (keyed by trajectory_id); ``None`` creates one.
         :param geom: Pre-built :class:`FlatlandGeometry` for the shard.  The
             flatland conditioning (integer nullspace + LLL/BKZ reduction) is
             shard-dependent but **constant-independent**, so when a shard is
@@ -184,14 +207,20 @@ class GeneticSearch(SearchMethod):
             ``None`` builds it here (standalone / single-constant path).
         :param start: Pre-fetched interior start :class:`Position` for the
             shard (also constant-independent).  ``None`` fetches it here.
+        :param pool: Optional persistent per-shard eval pool
+            (see :func:`parallel_eval.make_eval_pool`).  When provided, each
+            generation's batch of genuinely-new trajectory walks is dispatched
+            to worker processes; the main process retains ownership of the
+            ``sink`` and the ``seen_trajectories`` / ``handler_cache`` dicts.
+            ``None`` evaluates serially.
         :param initial_trajectory: Optional user-supplied seed direction.  Defaults
             to the shard's ``selected_trajectory``.  When valid (a non-zero recession
             direction) it is seeded into the initial population (the rest sampled as
             usual); an invalid one is ignored (see :func:`resolve_injected_seed`).
-        :raises NoInitialPopulation: if no in-cone seed genome can be built.
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
+        :raises NoInitialPopulation: If no in-cone seed genome can be built.
         """
         if handler_cache is None:
             handler_cache = make_handler_cache()
@@ -242,7 +271,7 @@ class GeneticSearch(SearchMethod):
             geom, pop_size, shard_id, constant, initial_trajectory=initial_trajectory
         )
 
-        # Evaluate initial population in parallel (Fix C).
+        # Evaluate the initial population (in parallel when a pool is given).
         deltas = self._eval_population(population, eval_ctx, pool)
 
         last_best = None
@@ -487,7 +516,7 @@ class GeneticSearch(SearchMethod):
 
         :param population: List of flatland genome vectors to evaluate.
         :param eval_ctx: Evaluation context dict (forwarded to evaluate_in_flatland).
-        :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`.
+        :param pool: Optional persistent per-shard eval pool.
             When provided and the batch has more than one genome, genuinely-new
             walks are dispatched to worker processes (see
             :func:`flatland.parallel_eval.evaluate_batch`); otherwise the batch
