@@ -4,7 +4,7 @@ This is a benchmarking *baseline* for :mod:`dreamer.extraction.samplers.discrete
 it runs the **same** discrete repulsive / PID-annealed walk, but **without** the
 :class:`HyperSpaceConditioner`.  Concretely it sets ``Z = I`` (identity) so the walk
 happens directly in the original lattice ``Z^{d_orig}``, and the equality constraints
-``E v = 0`` are checked *manually* inside the kernel alongside the inequalities ``B v < 0``.
+``E v = 0`` are checked *manually* inside the kernel alongside the closed-cone inequalities ``B v <= 0``.
 
 The point is empirical: on any shard with equality constraints, a ``+-1`` (or any small)
 integer step in raw space almost never preserves ``E v = 0`` exactly, so essentially
@@ -13,7 +13,7 @@ That is the proof of *why* conditioning (mapping into the integer null-space of 
 ``Z``) is mandatory: it makes every lattice move automatically satisfy the equalities.
 
 The njit helpers (``_gcd_abs``, ``_scale_jump``) and the standardized error types are
-imported from :mod:`discrete_raycaster`; that module is left untouched.
+imported from :mod:`discrete_raycaster`. Not used by the pipeline (tests and the benchmark tool only).
 """
 
 import numpy as np
@@ -36,8 +36,8 @@ def _separate_constraints(A_prime):
     """Split ``A_prime`` rows into equality (``E``) and inequality (``B``) matrices.
 
     Mirrors ``HyperSpaceConditioner._extract_constraints`` (standalone, so the baseline
-    truly avoids the conditioner): a row is an equality iff it cannot be made strictly
-    positive while every row stays ``<= 0`` (i.e. it is pinned to ``= 0`` on the cone).
+    truly avoids the conditioner): a row is an equality iff it is pinned to ``= 0`` on the whole
+    cone (LP on the mirrored cone ``A v >= 0``, equivalent by the symmetry ``v -> -v``).
 
     :param A_prime: ``(rows, d_orig)`` constraint matrix.
     :return: ``(E, B)`` — the equality and inequality row matrices.
@@ -89,7 +89,7 @@ def _raw_mcmc_walk(
     :param repulsion_subset: max past harvests sampled for the cosine penalty.
     :param max_useful_norm: only states with ``||v|| <= this`` are harvested.
     :param flatland_box: hard ``max|v_i|`` bound on lateral wandering.
-    :param tol: tolerance for the equality (``|E v|``) and strict-interior (``B v``) tests.
+    :param tol: tolerance for the equality test (``|E v'| <= tol``) and the closed-cone test (reject ``B v' > tol``).
     :param rng_seed: if ``>= 0``, seeds numba's RNG for reproducibility.
     :return: ``(harvest_buffer, harvest_count, accept_rate)`` — buffer is
         ``(quota, d_orig)`` int64; ``accept_rate`` is accepted/proposed over the run.
@@ -322,7 +322,8 @@ class RawSpaceMCMCSampler(Sampler):
         :param seed_bounds: expanding box half-widths for the Chebyshev seed search.
         :param seed_eps: minimum inscribed radius required of the seed.
         :param max_steps_per_quota: chain-length budget = this times the quota.
-        :param tol: tolerance for the equality / strict-interior tests.
+        :param tol: tolerance for the equality and closed-cone tests, and the strictness margin of the seed
+            (``B v0 < -tol``).
         :param rng_seed: seed for numba's RNG (and NumPy) for reproducibility; ``<0`` disables.
         """
         self.A_prime = np.asarray(A_prime, dtype=np.float64)

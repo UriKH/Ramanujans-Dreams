@@ -1,3 +1,8 @@
+"""
+Legacy coordinate hit-and-run (CHRR) sampler of primitive integer points in a polyhedral cone cut by a ball.
+Not used by the pipeline (the production samplers are in ``raycast_sampler``, ``discrete_raycaster`` and
+``parallel_tempering_raycaster``).
+"""
 from dreamer.utils.rand import np
 from dreamer.utils.logger import Logger
 from dreamer.extraction.utils.fast_gcd import get_gcd_of_array
@@ -16,12 +21,15 @@ import time
 @njit(cache=True)
 def is_valid_integer_point(point, A, b, R_sq) -> bool:
     """
-    Checks if a point is inside the cone and radius and has coordinates gcd = 1.
-    :param point: A point to validate
-    :param A: Matrix representing the cone
-    :param b: Vector representing the cone's upper bound
-    :param R_sq: maximum norm of the point
-    :return:
+    Checks if a point is non-zero, inside the ball, passes the row test below, and has coordinates gcd = 1.
+
+    Note: the row test rejects a point when ``A_i · point < b_i`` for some row, i.e. it accepts ``A point >= b``,
+    which is the opposite of the ``A x <= b`` convention used by :func:`get_chrr_limits` (the function is unused).
+    :param point: A point to validate.
+    :param A: Matrix representing the cone.
+    :param b: Vector representing the cone's bound.
+    :param R_sq: Squared maximum norm of the point.
+    :return: ``True`` when all checks pass.
     """
     # Radius check
     norm_sq = 0.0
@@ -30,7 +38,7 @@ def is_valid_integer_point(point, A, b, R_sq) -> bool:
     if norm_sq > R_sq or norm_sq == 0:  # Exclude origin
         return False
 
-    # Cone check (Ax < b)
+    # Row check (see the note in the docstring)
     # Manual dot product for speed
     m, d = A.shape
     for i in range(m):
@@ -100,9 +108,20 @@ def get_chrr_limits(idx, x, A_cols, b, current_Ax, R_sq) -> Tuple[float, float]:
 @njit(cache=True)
 def chrr_walker(A, A_cols, b, R_sq, start_point, n_desired, thinning, buf_out, max_steps, rng_seed=-1):
     """
-    A: (m, d)
-    A_cols: (d, m) - Transposed A for fast column access
-    rng_seed: if >= 0, seeds numba's (serial) RNG for reproducibility.
+    Runs a coordinate hit-and-run walk in ``{x : A x <= b, ||x|| <= R}`` and, every ``thinning`` steps, jitters
+    the point by ``U(-0.5, 0.5)`` per coordinate, rounds it, and stores it when it is non-zero, in the ball,
+    strictly inside ``A x < b - 1e-8`` and primitive.
+    :param A: ``(m, d)`` cone matrix.
+    :param A_cols: ``(d, m)`` transposed ``A`` for fast column access.
+    :param b: ``(m,)`` bound vector.
+    :param R_sq: Squared ball radius.
+    :param start_point: Continuous start point inside the region.
+    :param n_desired: Number of points to store.
+    :param thinning: Harvest every ``thinning``-th step.
+    :param buf_out: ``(n_desired, d)`` int64 output buffer (filled in place).
+    :param max_steps: Hard cap on walk steps.
+    :param rng_seed: if >= 0, seeds numba's (serial) RNG for reproducibility.
+    :return: ``(found, steps)``: points stored and steps taken.
     """
     if rng_seed >= 0:
         np.random.seed(rng_seed)
@@ -154,16 +173,16 @@ def chrr_walker(A, A_cols, b, R_sq, start_point, n_desired, thinning, buf_out, m
 
 class CHRRSampler:
     """
-    Utility class for sampling primitive points in a cone intersecting a hypersphere.
+    Legacy utility class for sampling primitive points in a cone intersecting a hypersphere (unused).
     """
 
     def __init__(self, A, b, R, thinning=3, start=None, *, seed: int = -1):
         """
-        Continuous Hierarchical Random Walker Sampler inside a cone Ax < b intersecting ball with radius R.
-        :param A: Matrix representing the cone
-        :param b: Vector representing the cone's upper bound
-        :param R: Radius of the ball
-        :param thinning: Measure of mixing - one of how many valid points to choose
+        Coordinate hit-and-run sampler inside a cone ``A x < b`` intersecting a ball of radius ``R``.
+        :param A: Matrix representing the cone.
+        :param b: Vector representing the cone's upper bound.
+        :param R: Initial radius of the ball (grown by 50% per failed round in :meth:`sample`).
+        :param thinning: Walk steps between harvest attempts.
         :param start: Starting point for the sampler.
         :param seed: RNG seed for reproducibility (see :func:`dreamer.utils.rand.derive_seed`);
             ``< 0`` uses OS entropy (nondeterministic).  Seeds both the continuous
@@ -181,7 +200,10 @@ class CHRRSampler:
 
     def find_start_point(self):
         """
-        Numerically finds a valid continuous point inside to start the chain.
+        Returns the user start point, or finds a continuous start point by rejection sampling in the box
+        ``[-R/10, R/10]^d`` (10,000 tries).
+        :raises RuntimeError: If no candidate lies strictly inside ``A x < b`` and the ball.
+        :return: The start point.
         """
         # Simple Rejection Sampling Attempt (usually finds one instantly)
         # If the cone is SO thin this fails, we need LP, but let's assume this works.
@@ -199,9 +221,13 @@ class CHRRSampler:
 
     def sample(self, n_samples):
         """
-        Sample points inside a cone.
-        :param n_samples: Number of points in space, sample only the part which is inside the cone
-        :return: A set of points inside the cone with GCD of coordinates = 1
+        Sample primitive points inside the cone; retries up to 5 times, growing the radius by 50% each time.
+
+        Note: when fewer than ``n_samples`` points are found, the unused zero rows of the buffer also end up in the
+        result (as one zero vector).
+        :param n_samples: Number of points to sample.
+        :return: ``(points, seconds)``: an array of distinct points and the elapsed time; ``([], 0)`` when no start
+            point is found.
         """
         t0 = time.time()
         try:

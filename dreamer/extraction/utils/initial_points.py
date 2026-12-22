@@ -1,3 +1,8 @@
+"""
+Exhaustive lattice-point enumeration that finds every shard (sign region of a hyperplane arrangement) hit by an
+integer hypercube and one nearest-to-origin representative point per shard. Used by the legacy (v1) shard
+extraction in ``dreamer.extraction.extractor``.
+"""
 from typing import Callable, Optional, Tuple
 from numba import njit, types
 from numba.typed import Dict
@@ -86,7 +91,19 @@ def __same_shift_indices(shift, p, q):
 
 def filter_symmetrical_cones(mapping, p, q, shift, A, b):
     """
-    Remove pFq-symmetric duplicates by calculating the canonical shard encodings.
+    Remove pFq-symmetric duplicates from a shard-to-point mapping.
+
+    Each representative point is canonicalised by sorting its coordinates inside every group of numerator
+    (resp. denominator) indices that share the same fractional shift; the canonical point's sign vector
+    ``A @ x + b > 0`` is the shard's canonical signature, and one shard is kept per distinct canonical signature.
+    :param mapping: Dictionary mapping shard signatures to representative points.
+    :param p: Number of numerator dimensions.
+    :param q: Number of denominator dimensions.
+    :param shift: Shift vector of length ``p + q`` used to define the symmetry groups.
+    :param A: Hyperplane coefficient matrix (one row per hyperplane).
+    :param b: Hyperplane free-term vector.
+    :raises ValueError: If ``p + q`` does not match ``len(shift)``.
+    :return: Filtered mapping with one (original, not canonicalised) representative per symmetry class.
     """
     if not mapping:
         return {}
@@ -113,13 +130,13 @@ def filter_symmetrical_cones(mapping, p, q, shift, A, b):
         g_idx = np.atleast_1d(group)
         canonical_points[:, p + g_idx] = np.sort(q_part[:, g_idx], axis=1)
 
-    # 2. NEW: Generate Canonical Shard Encodings
+    # 2. Generate canonical shard encodings
     # Matrix multiplication: (N points, D dims) @ (D dims, M hyperplanes) -> (N, M)
     # This evaluates every canonical point against every hyperplane simultaneously.
     hyperplane_evals = np.dot(canonical_points, A.T) + b
 
     # Create a boolean signature matrix (True if > 0, False otherwise)
-    # This represents the universal canonical cone for this symmetry class!
+    # (a canonical point lying on a hyperplane counts as False there)
     canonical_signatures = hyperplane_evals > 0
 
     # 3. Find unique cones based on the algebraic signature, NOT the point
@@ -157,9 +174,15 @@ def __is_candidate_closer(candidate: np.ndarray, current: np.ndarray) -> bool:
 
 def __generate_numba_worker(M):
     """
-    Creates the appropriate numba worker for initial point generation
-    :param M: Length of the shard signature
-    :return: Compiled worker that maps each signature to the closest sampled point.
+    Generates and njit-compiles a worker for initial point generation, specialised to ``M`` hyperplanes.
+
+    The source is built as a string because the shard signature is packed into a tuple of ``ceil(M / 64)`` int64
+    bit chunks (bit ``j`` set when hyperplane ``j`` is positive), and numba typed dicts need the tuple length at
+    compile time. The worker enumerates the hypercube ``[-S//2, S - 1 - S//2]^D`` points whose first coordinates
+    equal ``fixed_prefix``, skips points lying on any hyperplane, and keeps per signature the point of smallest
+    squared norm (ties: smallest sorted coordinates, then lexicographically smallest).
+    :param M: Number of hyperplanes (length of the shard signature).
+    :return: Compiled ``dynamic_compute_block(fixed_prefix, D, S, A, b)`` returning a numba dict signature -> point.
     """
     num_chunks = (M + 63) // 64  # each chunk may use up to 64 bits for signature
     chunk_size = 512  # make sure size fits in L1 cache for fast computing
@@ -243,7 +266,7 @@ def dynamic_compute_block(fixed_prefix, D, S, A, b):
                 should_replace = point_norm < current_norm
 
                 if (not should_replace) and (point_norm == current_norm):
-                    # Deterministic tie-break: keep lexicographically smallest point.
+                    # Deterministic tie-break (same rule as __is_candidate_closer).
                     current_point = unique_mapping[sig_tuple]
                     
                     # Permutation-invariant tie-breaker
@@ -288,10 +311,10 @@ def dynamic_compute_block(fixed_prefix, D, S, A, b):
 def decode_signatures(unique_tuples, M):
     """
     Decode packed shard signatures into a ``{+1, -1}`` sign matrix.
-    :param unique_tuples: Iterable of encoded signature tuples.
-    :param M: Number of hyperplanes
+    :param unique_tuples: Sequence of encoded signature tuples (int64 chunks, bit ``j`` = hyperplane ``j``).
+    :param M: Number of hyperplanes.
     :raises ValueError: If ``M`` is negative.
-    :return: The decoded signatures
+    :return: An ``(N, M)`` int8 matrix with ``+1`` where the hyperplane is positive and ``-1`` otherwise.
     """
     if M < 0:
         raise ValueError(f'M must be non-negative, got {M}')
@@ -317,6 +340,12 @@ def decode_signatures(unique_tuples, M):
 
 
 def __worker_wrapper_adaptor(filter_func, args):
+    """
+    Unpacks one ``(fixed_prefix, D, S, A, b)`` task tuple for ``imap_unordered`` and runs ``__worker_wrapper``.
+    :param filter_func: Optional shard filter forwarded to ``__worker_wrapper``.
+    :param args: The packed task tuple.
+    :return: The worker's signature-to-point mapping.
+    """
     return __worker_wrapper(*args, filter_func=filter_func)
 
 
@@ -324,12 +353,12 @@ def __worker_wrapper(fixed_prefix: np.ndarray, D: int, S: int, A: np.ndarray, b:
                      filter_func: Optional[FILTER_FUNC_DTYPE] = None) -> MAPPING_DICT:
     """
     Compile/cache and execute the numba worker for a single fixed prefix.
-    :param fixed_prefix: Dimension reduction prefix
-    :param D: Hypercube total dimensions
-    :param S: Hypercube side length
-    :param A: Linear equations expression matrix
-    :param b: Linear equations free variables vector
-    :param filter_func: Elimination function for filtering shards
+    :param fixed_prefix: Fixed values (grid indices in ``[0, S)``) of the first coordinates of this slice.
+    :param D: Hypercube total dimensions.
+    :param S: Hypercube side length.
+    :param A: Hyperplane coefficient matrix (one row per hyperplane).
+    :param b: Hyperplane free-term vector.
+    :param filter_func: Optional elimination function applied to the slice's mapping.
     :return: A mapping from shard signature to the closest sampled point in this prefix slice.
     """
     M = A.shape[0]
@@ -349,12 +378,16 @@ def compute_mapping(D: int, S: int, A: np.ndarray, b: np.ndarray, prefix_dims: i
                     filter_func: Optional[FILTER_FUNC_DTYPE] = None) -> MAPPING_DICT:
     """
     Compute a shard-signature mapping using nearest-to-origin representative points.
-    :param D: Dimension of the hypercube
-    :param S: Side length of the hypercube
-    :param A: Linear equations expression matrix
-    :param b: Linear equations free variables vector
-    :param prefix_dims: Manually compute prefix_dims out of the D of the points
-    :param filter_func: Elimination function for filtering shards
+
+    Enumerates all ``S^D`` points of the centred integer hypercube in parallel (one task per value of the first
+    ``prefix_dims`` coordinates), merges the per-task mappings keeping the closest point per signature, and applies
+    ``filter_func`` (called with ``A=`` and ``b=`` bound) per task and once more on the merged mapping.
+    :param D: Dimension of the hypercube.
+    :param S: Side length of the hypercube.
+    :param A: Hyperplane coefficient matrix of shape ``(M, D)``.
+    :param b: Hyperplane free-term vector of length ``M``.
+    :param prefix_dims: Number of leading coordinates fixed per parallel task (capped at ``D``); gives ``S^prefix_dims`` tasks.
+    :param filter_func: Optional elimination function ``f(mapping, A=..., b=...)`` for filtering shards.
     :raises ValueError: If dimensions are invalid or matrix/vector shapes are inconsistent.
     :return: A mapping from shard signature to its closest sampled point.
     """

@@ -77,8 +77,8 @@ def format_hrep(
     :param c: Hyperplane constants, shape ``(N,)``.
     :param sign_vector: Length-``N`` sequence of ``+1`` / ``-1``.
     :param name: Free-form label written as the first line of the file.
-    :return: Full file contents ready to hand to ``lrs``.
     :raises ValueError: If shapes are inconsistent or signs are bad.
+    :return: Full file contents ready to hand to ``lrs``.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -133,10 +133,10 @@ def run_lrs(hrep_text: str, *, binary: str = "lrs", timeout: float = 60.0) -> st
         :func:`format_hrep`).
     :param binary: Path or name of the lrs binary.
     :param timeout: Subprocess timeout in seconds.
-    :return: Raw stdout text emitted by ``lrs``.
     :raises FileNotFoundError: If the binary is not on ``PATH``.
-    :raises subprocess.TimeoutExpired: On timeout.
-    :raises subprocess.CalledProcessError: If ``lrs`` exits non-zero.
+    :raises subprocess.TimeoutExpired: On timeout (from ``subprocess.run``).
+    :raises subprocess.CalledProcessError: If ``lrs`` exits non-zero (from ``subprocess.run``).
+    :return: Raw stdout text emitted by ``lrs``.
     """
     if not lrs_available(binary):
         raise FileNotFoundError(

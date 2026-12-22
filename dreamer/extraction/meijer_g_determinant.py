@@ -35,7 +35,13 @@ from ramanujantools.cmf.d_finite import theta
 
 
 def meijer_g_axis_sign(n: int, m: int, axis: sp.Symbol) -> int:
-    """The sign RT's ``MeijerG.construct_matrix`` multiplies the axis matrix by."""
+    """
+    The sign RT's ``MeijerG.construct_matrix`` multiplies the axis matrix by.
+    :param n: The Meijer-G ``n``.
+    :param m: The Meijer-G ``m``.
+    :param axis: ``a_i`` or ``b_j`` symbol.
+    :return: ``-1`` for ``a_i`` with ``i >= n`` and for ``b_j`` with ``j < m``, else ``1``.
+    """
     index = int(axis.name[1:])
     if axis.name.startswith("a"):
         return -1 if index >= n else 1
@@ -45,8 +51,14 @@ def meijer_g_axis_sign(n: int, m: int, axis: sp.Symbol) -> int:
 def meijer_g_determinant(m: int, n: int, p: int, q: int, z, axis: sp.Symbol) -> sp.Expr:
     """Factored determinant of the ``MeijerG(m, n, p, q, z)`` axis matrix of *axis*.
 
+    :param m: The Meijer-G ``m``.
+    :param n: The Meijer-G ``n``.
+    :param p: The Meijer-G ``p``.
+    :param q: The Meijer-G ``q``.
+    :param z: The Meijer-G argument ``z``.
     :param axis: ``a_i`` or ``b_j`` symbol of the CMF.
     :raises ValueError: for a symbol that is not an a/b axis.
+    :return: The factored determinant (see the module docstring for the formulas).
     """
     name = axis.name
     if not (name[:1] in ("a", "b") and name[1:].isdigit()):

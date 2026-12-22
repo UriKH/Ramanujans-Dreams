@@ -24,9 +24,9 @@ Why tempering helps (see ``context/sampling_trajectories/SAMPLING_MATH.md`` §12
   evaluate, and swap (a low-norm state they find trickles down to replica 0 via a swap,
   and is harvested only once replica 0 holds it).  The PID tracks this cold-chain yield.
 
-The helper njit kernels (``_gcd_abs``, ``_scale_jump``) and the standardized error types
-are imported from :mod:`discrete_raycaster` — that module is intentionally left
-untouched so the single-chain sampler cannot regress.
+This is the default trajectory sampler (``SAMPLING_METHOD="pt"`` for search and analysis).  The
+helper njit kernels (``_gcd_abs``, ``_scale_jump``, the bank hash table) and the error types are
+imported from :mod:`discrete_raycaster`.
 """
 
 import numpy as np
@@ -377,8 +377,8 @@ def _pt_mcmc_walk(
 class ParallelTemperingSampler(Sampler):
     """Replica-exchange MCMC sampler over a shard's conditioned lattice.
 
-    Drop-in alternative to :class:`DiscreteMCMCSampler` for benchmarking: same
-    construction (raw constraint matrix ``A_prime``, conditioned once) and same
+    The default engine (``SAMPLING_METHOD="pt"``); a drop-in alternative to
+    :class:`DiscreteMCMCSampler` with the same construction (raw constraint matrix ``A_prime``, conditioned once) and same
     diagnostics surface (``d_flat``, ``A_prime``, ``B``, ``last_accept_rate``), but runs
     a temperature ladder of replicas with periodic swaps so hot explorers can carry the
     cold harvester past barriers a single chain cannot cross.
@@ -428,7 +428,8 @@ class ParallelTemperingSampler(Sampler):
         :param max_steps_per_quota: outer-step budget = this times the quota (default 400 —
             a generous budget so the walker can overcome repulsion collisions and fill the
             quota with a healthy angular spread rather than a tiny near-origin volume).
-        :param tol: feasibility tolerance for the strict in-cone test.
+        :param tol: closed-cone feasibility tolerance (a move is rejected if ``B z' > tol``) and the strictness
+            margin of the seed (``B z0 < -tol``).
         :param rng_seed: seed for numba's RNG (and NumPy) for reproducibility; ``<0`` disables.
         """
         self.A_prime = np.asarray(A_prime, dtype=np.float64)
@@ -522,17 +523,19 @@ class ParallelTemperingSampler(Sampler):
     def harvest(self, compute_n_samples, exact: bool = False) -> np.ndarray:
         """Harvest useful primitive integer directions via parallel-tempering MCMC.
 
-        :param compute_n_samples: quota as an int (taken literally), or a callable
-            ``d_flat -> int``.  For a callable the requested count is scaled by the
-            cone-volume fraction (``requested * fraction * 1.05``, floor 5) — the same
-            volume-dependent quota the raycaster uses — unless ``exact`` is set.
+        :param compute_n_samples: quota as an int, or a callable ``d_flat -> int``.  An int
+            ``n`` gives the quota ``int(n * 1.05)`` (5% over the request).  For a callable the
+            requested count is scaled by the cone-volume fraction (``requested * fraction *
+            1.05``, floor 5) — the same volume-dependent quota the raycaster uses — unless
+            ``exact`` is set.
         :param exact: if ``True`` with a callable, the requested count is used as-is
             (no volume scaling); the walk targets the quota exactly and stops on reaching it.
+            Ignored for an int.
         :return: ``(n, d_orig)`` array of unique primitive integer vectors sorted by
             ascending norm, with ``n <= quota``.  The walk is bounded by the step budget,
             so a genuinely sparse cone returns a **partial harvest** (``n < quota``, logged
-            as a warning) rather than hanging; an empty array signals a handled failure
-            (no usable points within budget — logged to the log file).
+            at debug level) rather than hanging; an empty array signals a handled failure
+            (no usable points within budget, or no seed — also logged at debug level).
         """
         if callable(compute_n_samples):
             requested = int(compute_n_samples(self.d_flat))
@@ -601,8 +604,8 @@ class ParallelTemperingSampler(Sampler):
         n_unique = int(valid_harvest.shape[0])
 
         # 3. Partial harvest — the step budget ran out before the quota was met.  This is
-        #    an expected outcome for a genuinely sparse cone (not a bug), so surface it as
-        #    a warning rather than failing.
+        #    an expected outcome for a genuinely sparse cone (not a bug), so log it (debug)
+        #    rather than failing.
         if n_unique < quota:
             Logger(
                 f"PT walk exhausted {max_steps} steps. Found {n_unique} points "

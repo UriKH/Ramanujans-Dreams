@@ -1,3 +1,8 @@
+"""
+Guide-ray raycaster behind :class:`~dreamer.extraction.samplers.raycast_sampler.RaycastPipelineSampler`: random
+walks on the unit sphere inside the conditioned cone give continuous guide directions, and each guide ray is walked
+outward and rounded onto the integer lattice to collect primitive directions.
+"""
 import scipy.optimize as opt
 from numba import njit, prange
 import time
@@ -7,6 +12,21 @@ from dreamer.utils.logger import Logger
 
 @njit(parallel=True)
 def _raycast(d_orig, d_flat, Z_int, B, continuous_rays, R_max, t_step=0.1, max_per_ray=5):
+    """
+    Walks each guide ray ``t * v`` for ``t = 1, 1 + t_step, ...  <= R_max``, rounds it to an integer ``z``, and
+    records ``Z_int @ z`` when ``z`` is non-zero, inside the closed cone ``B z <= 1e-9``, primitive, and different
+    from the ray's previous record; at most ``max_per_ray`` records per ray. Rays run in parallel (no RNG).
+    :param d_orig: Dimension of the original space.
+    :param d_flat: Dimension of the sampling space.
+    :param Z_int: ``(d_orig, d_flat)`` integer basis.
+    :param B: ``(m, d_flat)`` inequality matrix.
+    :param continuous_rays: ``(n, d_flat)`` unit guide directions.
+    :param R_max: Largest ray parameter ``t``.
+    :param t_step: Increment of ``t``.
+    :param max_per_ray: Maximum records per ray.
+    :return: ``(buffer, counts)``: an ``(n * max_per_ray, d_orig)`` buffer where ray ``i`` owns rows
+        ``[i * max_per_ray, i * max_per_ray + counts[i])``.
+    """
     num_rays = len(continuous_rays)
     m = len(B)
 
@@ -90,6 +110,18 @@ def _raycast(d_orig, d_flat, Z_int, B, continuous_rays, R_max, t_step=0.1, max_p
 # kernel below stays `parallel=True`.
 @njit
 def _guide_rays_mcmc(d_flat, B, start_pos, target_rays, mix_steps=200, rng_seed=-1):
+    """
+    Generates guide directions with 16 hit-and-run chains in the cone ``B z <= 0``, each step projected back to the
+    unit sphere (steps capped at ±100); every chain burns in 1000 steps, then records a direction every
+    ``mix_steps`` steps.
+    :param d_flat: Dimension of the sampling space.
+    :param B: ``(m, d_flat)`` inequality matrix.
+    :param start_pos: Interior start point (normalised to the sphere).
+    :param target_rays: Number of directions to return.
+    :param mix_steps: Steps between recorded directions.
+    :param rng_seed: If ``>= 0``, seeds numba's RNG.
+    :return: ``(target_rays, d_flat)`` unit directions.
+    """
     if rng_seed >= 0:
         np.random.seed(rng_seed)
     rays = np.zeros((target_rays, d_flat), dtype=np.float64)
@@ -147,7 +179,7 @@ def _guide_rays_mcmc(d_flat, B, start_pos, target_rays, mix_steps=200, rng_seed=
                 for k in range(d_flat):
                     pos[k] *= 0.99
 
-            # THE FIX: Simply project back to Unit Sphere after jumping
+            # Project back to the unit sphere after the jump
             norm_pos = 0.0
             for k in range(d_flat):
                 norm_pos += pos[k]*pos[k]
@@ -218,6 +250,18 @@ def _guide_rays_mcmc(d_flat, B, start_pos, target_rays, mix_steps=200, rng_seed=
 # Serial + seeded for reproducibility — see the note on ``_guide_rays_mcmc``.
 @njit
 def _guide_rays_mhs(d_flat, B, start_pos, target_rays, mix_steps=200, rng_seed=-1):
+    """
+    Generates guide directions with 16 Metropolis chains on the unit sphere: Gaussian proposals with a random
+    scale (0.5, 0.1, 0.01 or 0.001), accepted iff they stay in the cone ``B z <= 0``; 1000 burn-in steps, then a
+    direction every ``mix_steps`` steps.
+    :param d_flat: Dimension of the sampling space.
+    :param B: ``(m, d_flat)`` inequality matrix.
+    :param start_pos: Interior start point (normalised to the sphere).
+    :param target_rays: Number of directions to return.
+    :param mix_steps: Steps between recorded directions.
+    :param rng_seed: If ``>= 0``, seeds numba's RNG.
+    :return: ``(target_rays, d_flat)`` unit directions.
+    """
     if rng_seed >= 0:
         np.random.seed(rng_seed)
     rays = np.zeros((target_rays, d_flat), dtype=np.float64)
@@ -290,14 +334,19 @@ def _guide_rays_mhs(d_flat, B, start_pos, target_rays, mix_steps=200, rng_seed=-
 
 
 class RayCastingSamplingMethod:
+    """
+    Harvests primitive integer directions of a conditioned cone: guide directions from a seeded serial walk
+    started at the Chebyshev center, then the parallel raycast kernel along each of them.
+    """
     def __init__(self, Z_reduced: np.ndarray, B_reduced: np.ndarray, d_orig: int, guidance_method: str = 'mcmc', rng_seed: int = -1):
         """
         :param Z_reduced: The sample space basis matrix
         :param B_reduced: The sample bound matrix
         :param d_orig: The original dimensions of the sample space (before reduction)
-        :param guidance_method: The ray guidance method to use (MCMC or MHS)
+        :param guidance_method: The ray guidance method to use (``'mcmc'`` or ``'mhs'``).
         :param rng_seed: seed for the (serial) guide-ray walk kernel; ``< 0`` disables
             seeding (nondeterministic).
+        :raises ValueError: If ``guidance_method`` is unknown.
         """
         self.Z = np.array(Z_reduced, dtype=np.int64)
         self.B = np.array(B_reduced, dtype=np.float64)
@@ -314,8 +363,10 @@ class RayCastingSamplingMethod:
 
     def _get_chebyshev_center(self):
         """
-        Compute the chebyshev center point inside bounds
-        :return: The chebyshev center point
+        Compute the Chebyshev center of the cone cut by the box ``[-1, 1]^d``: the point maximising the inscribed
+        radius ``r`` with ``B_i x + ||B_i|| r <= -1e-5``.
+        :return: The center, or ``None`` when the LP fails or ``r <= 1e-9`` (closed cone; also when ``B`` has no
+            rows, as the LP is then unbounded).
         """
         m, d = self.B.shape
         c = np.zeros(d + 1)
@@ -335,10 +386,10 @@ class RayCastingSamplingMethod:
 
     def _generate_continuous_guide_rays(self, target_rays: int, mix_steps: int = 200):
         """
-        Ultra-fast parallel C-kernel generation of continuous guide rays.
-        :param target_rays: Number of the target rays
-        :param mix_steps: Number of mix steps for sampling
-        :return: The sampled points
+        Generates continuous guide rays with the configured (serial, seeded) numba walk.
+        :param target_rays: Number of guide rays.
+        :param mix_steps: Walk steps between recorded rays.
+        :return: ``(target_rays, d_flat)`` unit directions, or ``None`` when no Chebyshev center exists.
         """
         start_pos = self._get_chebyshev_center()
         if start_pos is None:
@@ -352,11 +403,12 @@ class RayCastingSamplingMethod:
 
     def harvest(self, target_rays: int, R_max: float, max_per_ray: int = 1) -> np.ndarray:
         """
-        Harvest samples
-        :param target_rays: Number of the target rays
-        :param R_max: Radius of the hyperball which is supposed to contain the target rays
-        :param max_per_ray: Maximum points sampled by each ray
-        :return: The sampled points
+        Harvest primitive directions along ``target_rays`` guide rays.
+        :param target_rays: Number of guide rays to shoot.
+        :param R_max: Radius of the ball the rays are walked to.
+        :param max_per_ray: Maximum points recorded per ray.
+        :return: The distinct primitive directions (``(n, d_orig)``; an empty array when ``d_flat == 0`` or no
+            Chebyshev center exists).
         """
         if self.d_flat == 0:
             return np.array([])
