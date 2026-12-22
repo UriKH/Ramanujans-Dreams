@@ -1,3 +1,6 @@
+"""
+Linear hyperplanes of a CMF (zeros of axis-matrix determinants and poles), kept in a canonical integer form.
+"""
 from ramanujantools import Position
 from dataclasses import dataclass
 from dreamer.utils.caching import cached_property
@@ -10,13 +13,23 @@ from dreamer.utils.rand import np
 @dataclass
 class Hyperplane:
     """
-    Represents a hyperplane as a sympy expression.
+    Represents a hyperplane ``expr = 0`` as a linear sympy expression.
     The expression might miss some symbols as the space the hyperplane lives in consists of more axes than defined.
+
+    On construction the expression is scaled to coprime integer coefficients with a positive leading coefficient
+    (``sp.Poly(expr).coeffs()[0]``), so equal hyperplanes get equal expressions.
+
+    :ivar expr: The canonical linear expression.
+    :ivar symbols: The ordered symbols of the space (defaults to the expression's free symbols, in set order).
     """
     expr: sp.Expr
     symbols: Optional[List[sp.Symbol]] = None
 
     def __post_init__(self):
+        """
+        Validates and canonicalises ``expr``; sets ``sym_coef_map``, ``free_term`` and ``linear_term``.
+        :raises ValueError: If ``expr`` has a symbol outside ``symbols`` or is not linear.
+        """
         if self.symbols is None:
             self.symbols = list(self.expr.free_symbols)
         if not self.expr.free_symbols.issubset(self.symbols):
@@ -50,7 +63,9 @@ class Hyperplane:
 
     def is_in_integer_shift(self) -> bool:
         """
-        Checks if the hyperplane passes in shift points (Integer Solutions check).
+        Checks whether the hyperplane contains integer points (``gcd(coefficients)`` divides the free term), i.e.
+        whether it can be met by the integer lattice of start points.
+        :return: ``True`` when an integer solution exists.
         """
         coeffs = [self.sym_coef_map.get(s, sp.Integer(0)) for s in self.symbols]
 
@@ -63,7 +78,8 @@ class Hyperplane:
 
     def apply_shift(self, shift: Position) -> 'Hyperplane':
         """
-        Applies a shift to this hyperplane.
+        Applies a shift to this hyperplane: substitutes ``x -> x + shift``, so the result in shifted coordinates
+        ``z`` equals the original at ``z + shift``.
         :param shift: a shift in each axis
         :return: The shifted hyperplane
         """
@@ -72,9 +88,9 @@ class Hyperplane:
 
     def remove_shift(self, shift: Position) -> 'Hyperplane':
         """
-        Applies a shift to this hyperplane.
+        Undoes :meth:`apply_shift`: substitutes ``x -> x - shift``.
         :param shift: a shift in each axis
-        :return: The shifted hyperplane
+        :return: The unshifted hyperplane
         """
         expr = self.expr.subs({sym: sym - shift[sym] for sym in self.expr.free_symbols})
         return Hyperplane(expr, symbols=self.symbols)
@@ -82,7 +98,7 @@ class Hyperplane:
     @cached_property
     def equation_like(self) -> Tuple[sp.Expr, sp.Expr]:
         """
-        :return: lhs = rhs where lhs is the linear term and the rhs is the free trem
+        :return: ``(lhs, rhs)`` of ``lhs = rhs``, where lhs is the linear term and rhs is minus the free term
         """
         return self.linear_term, -self.free_term
 
@@ -115,6 +131,11 @@ class Hyperplane:
         return -linear, free
 
     def __eq__(self, other: "Hyperplane"):
+        """
+        Equal when both have the same symbol order and the same equation up to sign.
+        :param other: Another hyperplane.
+        :return: Whether the hyperplanes are equal.
+        """
         if len(self.symbols) != len(other.symbols):
             return False
         if self.symbols == other.symbols:   # If symbols in the same order do simple equality
@@ -124,6 +145,9 @@ class Hyperplane:
         return False
 
     def __hash__(self):
+        """
+        :return: Hash of the equation and the symbol set.
+        """
         return hash((self.equation_like, frozenset(self.symbols)))
 
 
