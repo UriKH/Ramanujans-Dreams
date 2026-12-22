@@ -110,6 +110,14 @@ def _legacy_symmetry_audit(shift):
     return len(true_orbits), len(kept), len({orbit(z) for z in kept.values()})
 
 
+def test_filter_symmetrical_cones_groups_negative_shifts_by_floor():
+    """Shifts -1/2 and 1/2 differ by an integer, so the swap is a symmetry and each orbit keeps one shard
+    (truncation v - int(v) used to split them: -0.5 != 0.5, no dedup)."""
+    from fractions import Fraction
+    n_orbits, n_kept, n_covered = _legacy_symmetry_audit([Fraction(-1, 2), Fraction(1, 2)])
+    assert n_kept == n_covered == n_orbits
+
+
 def test_filter_symmetrical_cones_never_drops_an_orbit_for_integer_shift_offsets():
     """Shifts 0 and 2 share the fractional part but not the integer part: the swap must act on absolute
     coordinates.  Sorting the shifted-lattice point directly merged distinct orbits and lost a shard."""

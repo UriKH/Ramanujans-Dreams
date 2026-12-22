@@ -848,6 +848,9 @@ class TestFamilyGroupings:
         (2, 2, [0, 0, 0, 0], [[0, 1], [2, 3]]),
         (3, 2, [0, _HALF, 1, 0, 3 * _HALF], [[0, 2]]),
         (2, 3, [0, 0, _HALF, 0, 3 * _HALF], [[0, 1], [2, 4]]),
+        # negative shifts: the fractional part is v - floor(v), so -1/2 ~ 1/2 and -2/3 ~ 1/3 (not 2/3)
+        (2, 1, [-_HALF, _HALF, 0], [[0, 1]]),
+        (3, 1, [sp.Rational(1, 3), sp.Rational(2, 3), sp.Rational(-2, 3), 0], [[0, 2]]),
     ])
     def test_pfq_groups_are_absolute_column_indices(self, p, q, shift, expected):
         """pFq groups are absolute columns and split by fractional shift (mixed shifts are the regression cases)."""
@@ -900,6 +903,7 @@ class TestNoLostShards:
         (lambda: _rt_pfq(3, 1), [0, 0, 0, 0], "pFq(3,1)", 50),
         (lambda: _rt_pfq(2, 2), [0, 0, 0, 0], "pFq(2,2)", 100),
         (lambda: _rt_pfq(2, 2), [0, _HALF, 0, 0], "pFq(2,2) mixed shift", None),
+        (lambda: _rt_pfq(2, 2), [-_HALF, _HALF, 0, 0], "pFq(2,2) negative shift", None),
         (lambda: _rt_mg(2, 1, 2, 2), [0, 0, 0, 0], "MeijerG(2,1,2,2)", None),
     ])
     def test_every_true_orbit_is_represented_exactly_once(self, cmf_factory, shift, label, reference_orbits):

@@ -29,7 +29,8 @@ FILTER_FUNC_DTYPE = Callable[[MAPPING_DICT], MAPPING_DICT]
 
 def __same_shift_indices(shift, p, q):
     """
-    Build index groups of equal fractional shifts for numerator and denominator blocks.
+    Build index groups of equal fractional shifts ``v - floor(v)`` for numerator and denominator blocks
+    (shifts differing by an integer, e.g. ``-1/2`` and ``1/2``, share a group).
     :param shift: Shift vector used for pFq symmetry grouping.
     :param p: Number of numerator parameters.
     :param q: Number of denominator parameters.
@@ -38,7 +39,7 @@ def __same_shift_indices(shift, p, q):
     """
     if p + q != len(shift):
         raise ValueError(f'p + q must be the dimension of the space: {len(shift)} != {p} + {q}')
-    reduced = np.array([v - int(v) for v in shift])
+    reduced = np.array([v - math.floor(v) for v in shift])
     reduced_nom = reduced[:p]
     reduced_denom = reduced[p:]
 
