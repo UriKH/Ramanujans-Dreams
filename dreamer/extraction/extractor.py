@@ -425,7 +425,8 @@ class ShardExtractor(ExtractionScheme):
                         # of each of them (R62); without one RD stops here, before any search, and asks for it.
                         enc = self._shard_ray_encoding(hps, enc, contained, p, traj, shard_ray, symbols)
                         self._check_shard_side(point_dict, Position(
-                            {sym: sp.sympify(step) for sym, step in zip(symbols, shard_ray)}))
+                            {sym: sp.sympify(step) for sym, step in zip(symbols, shard_ray)}),
+                            traj=traj, enc=enc, hps=hps, symbols=symbols)
                     elif on_boundary:
                         raise ValueError(
                             f'start point {p} + trajectory {traj} lies on hyperplane(s) '
@@ -689,32 +690,81 @@ class ShardExtractor(ExtractionScheme):
             f'frozen. The run goes on with it; check the seed if its results look constant.',
             Logger.Levels.warning, start=str(start), direction=str(ray))
 
-    def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
-        """Warn when the shard a user's shard ray picks is frozen from the given start (R62 + R59).
+    #: Largest ``c`` tried for the side direction ``c·seed + shard ray`` (:meth:`_side_direction`).
+    SIDE_DIRECTION_MAX_SCALE = 64
 
-        Exact rank of the walk along the shard ray from the given start (:meth:`_start_check`, R64: rank only).
-        Rank ≤ 1: a ``shard_side_frozen`` warning event.  The start is not moved; walks of that shard from the given
-        start will be frozen.  Does nothing unless ``extraction.CHECK_USER_START``.
+    def _side_direction(self, point_dict, traj, shard_ray, enc, hps, symbols) -> Optional[Position]:
+        """A direction the seed takes into the side the shard ray picks: ``c·seed + shard ray`` for the smallest
+        ``c = 1, 2, 4, …`` whose ray, past its crossings, lies in the shard ``enc`` (R76).
+
+        The seed lies inside the contained hyperplanes, so adding the shard ray gives their side; a large enough ``c``
+        keeps the seed's side of every other hyperplane.
+
+        :param point_dict: ``{symbol: coordinate}`` of the absolute start.
+        :param traj: The seed trajectory (one step per symbol).
+        :param shard_ray: The user's shard ray (one step per symbol).
+        :param enc: The shard encoding the shard ray picked.
+        :param hps: The CMF hyperplanes.
+        :param symbols: The CMF symbols.
+        :return: The direction as a :class:`Position`, or ``None`` when no ``c ≤`` :attr:`SIDE_DIRECTION_MAX_SCALE`
+            works.
+        """
+        c = 1
+        while c <= self.SIDE_DIRECTION_MAX_SCALE:
+            d = [c * sp.sympify(t) + sp.sympify(r) for t, r in zip(traj, shard_ray)]
+            k = self._steps_past_crossings(hps, point_dict, d, symbols)
+            got, on_boundary = Shard.encoding_at(
+                hps, {sym: point_dict[sym] + k * step for sym, step in zip(symbols, d)})
+            if not on_boundary and tuple(got) == tuple(enc):
+                return Position({sym: step for sym, step in zip(symbols, d)})
+            c *= 2
+        return None
+
+    def _check_shard_side(self, point_dict, shard_ray: Position, traj=None, enc=None, hps=None,
+                          symbols=None) -> None:
+        """Warn when the shard a user's shard ray picks is frozen from the given start (R62 + R59, R76).
+
+        The side is judged by the direction the seed takes into it, ``c·seed + shard ray``
+        (:meth:`_side_direction`): one frozen ray does not make a shard frozen (the MG55 joint example: −a0 alone has
+        rank 1, seed − a0 has rank 4).  Exact rank from the given start (:meth:`_start_check`, R64).  Rank ≤ 1: a
+        ``shard_side_frozen`` warning event, and an ``only_selected`` run stops (R65).  Without a seed direction into
+        the side (no ``traj``/``enc``/``hps``, or none found) the shard ray alone is checked and only warns, never
+        stops.  The start is not moved.  Does nothing unless ``extraction.CHECK_USER_START``.
 
         :param point_dict: ``{symbol: coordinate}`` of the absolute start.
         :param shard_ray: The user's shard ray.
-        :raises SelectedSeedError: When the side is frozen and the CMF is ``only_selected`` (R65).
+        :param traj: The seed trajectory, or ``None``.
+        :param enc: The shard encoding the shard ray picked, or ``None``.
+        :param hps: The CMF hyperplanes, or ``None``.
+        :param symbols: The CMF symbols (order of ``traj``), or ``None``.
+        :raises SelectedSeedError: When the seed's direction into the side is frozen and the CMF is
+            ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
             return
         start = Position(point_dict)
-        got = self._start_check(start, shard_ray)
+        direction = None
+        if traj is not None and enc is not None and hps is not None and symbols is not None:
+            ray_steps = [shard_ray[sym] for sym in symbols]
+            direction = self._side_direction(point_dict, traj, ray_steps, enc, hps, symbols)
+        checked = direction if direction is not None else shard_ray
+        got = self._start_check(start, checked)
         if got is None:
-            self._report_unfinished_check(start, shard_ray)
+            self._report_unfinished_check(start, checked)
             return
         if got.usable:
             return
-        msg = (f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: '
-               f'the walk along the shard ray keeps rank {got.rank}. The start is not moved; walks of this shard from '
-               f'it will be frozen — choose another start, or another side.')
+        if direction is not None:
+            msg = (f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: '
+                   f'the seed\'s walk into it (direction {dict(direction)}) keeps rank {got.rank}. The start is not '
+                   f'moved; walks of this shard from it will be frozen — choose another start, or another side.')
+        else:
+            msg = (f'The walk along the shard ray {dict(shard_ray)} from the given start {dict(start)} keeps rank '
+                   f'{got.rank}; other directions into this shard may still walk. The start is not moved.')
         Logger.event('shard_side_frozen', msg, Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray),
-                     rank=got.rank)
-        self._stop_if_only_selected(msg)
+                     direction=str(checked), rank=got.rank)
+        if direction is not None:
+            self._stop_if_only_selected(msg)
 
     def _load_cached_encodings(
         self, hps: List[Hyperplane], symbols: List[sp.Symbol]

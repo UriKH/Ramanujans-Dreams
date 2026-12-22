@@ -209,3 +209,26 @@ def test_informative_side_with_a_long_exact_prefix_gives_no_warning(logs):
     assert extractor._start_check(Position(point), ray).rank == 3
     extractor._check_shard_side(point, ray)
     assert not [r for r in logs if r[0] == "shard_side_frozen"]
+
+
+# ---------------------------------------------------------------------------
+# R76: the side is judged by the direction the seed takes into it, not by the shard ray alone.
+# ---------------------------------------------------------------------------
+
+def test_side_is_checked_along_seed_plus_shard_ray_not_the_shard_ray_alone(logs):
+    """MG55 joint example (examples/joint_delta/run_mg55_half_zeta2_zeta3.py): start and seed lie inside
+    Σa − Σb = 4 and the shard ray −a0 picks the side.  The type-1 walk along −a0 alone has rank 1, but the seed nudged
+    into that side (seed − a0) has full rank 4, so the shard is walkable and an only_selected run must not stop
+    (it ran on b45b9c7 with joint δ ≈ 0.0329; R76)."""
+    from dreamer.loading import MeijerG
+    from dreamer.utils.constants.ready_made_consts import joint
+    shifts = [0, 0, 0, 0, R(1, 2), 0, 0, 0, 0, R(1, 2)]
+    start = (1, 1, 0, 0, R(5, 2), 0, 0, 0, 0, R(1, 2))
+    const = joint(zeta(2), zeta(3))
+    data = MeijerG(const, 5, 2, 5, 5, 1, shifts=shifts,
+                   selected_start_points=[tuple(sp.sympify(x) - s for x, s in zip(start, shifts))],
+                   selected_trajectories=[(13, 12, -16, -17, 8, 0, 1, 2, -1, -2)],
+                   selected_shard_rays=[(-1,) + (0,) * 9], only_selected=True, use_inv_t=True).to_cmf()
+    shards = ShardExtractor([const], data).extract()
+    assert len(shards) == 1
+    assert not [r for r in logs if r[0] == "shard_side_frozen"]
