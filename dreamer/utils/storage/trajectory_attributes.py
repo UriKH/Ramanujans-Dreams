@@ -744,7 +744,12 @@ class TrajectoryAttributesHandler:
         Whether the trajectory matrix can be walked numerically (exact FLINT rationals) from n = 0.
         :return: True for a numeric walk, False when symbolic entries remain.
         """
-        return self._traj._is_numeric_walk({n: 1}, {n: 0})
+        # The matrix never changes, and the check walks every entry's free symbols (it ran once per depth in a δ
+        # sequence, R79), so it is computed once.
+        cached = getattr(self, "_numeric_walk_cached", None)
+        if cached is None:
+            cached = self._numeric_walk_cached = bool(self._traj._is_numeric_walk({n: 1}, {n: 0}))
+        return cached
 
     def _try_prefix(self) -> bool:
         """
@@ -1691,8 +1696,17 @@ class TrajectoryAttributesHandler:
         # would be ≈ 2|C| off for C < 0).  Built-in abs() below, not sp.Abs: sympy's
         # assumption system can primality-test a huge denominator (minutes, hash-seed dependent).
         estimated = sp.Rational(numerator, denom)
-        denom_int = abs(sp.denom(estimated))
+        return self.__delta_of_estimate(estimated, abs(sp.denom(estimated)), constant)
 
+    def __delta_of_estimate(self, estimated: sp.Rational, denom_int: int, constant: sp.Expr) -> Tuple[bool, float | sp.Expr]:
+        """
+        The part of :meth:`__compute_delta` after the estimate is built: the denominator guard, the precision
+        escalation and δ.
+        :param estimated: The reduced rational estimate.
+        :param denom_int: Its (positive) denominator.
+        :param constant: The symbolic constant.
+        :return: ``(success, delta)`` as :meth:`__compute_delta`.
+        """
         if denom_int <= search_config.MIN_ESTIMATE_DENOMINATOR:
             Logger(f'Guardrail reached - not good enough approximation. Ignoring trajectory\n'
                    f'Reason: Denominator <= {search_config.MIN_ESTIMATE_DENOMINATOR}',
@@ -1720,6 +1734,42 @@ class TrajectoryAttributesHandler:
         # (which can be a fractional Rational).
         return True, delta_from_error(err, denom_int)
 
+    def __delta_at_depth_type1(self, p_int: list, q_int: list, depth: int) -> Optional[Tuple[bool, float | sp.Expr]]:
+        """
+        δ at one depth for a numeric type-1 walk, straight from the FLINT column (R79).
+
+        The estimate ``(p·w)/(q·w)`` does not change when the column ``w`` is divided by its top entry, so it is
+        built from the raw column in exact FLINT arithmetic — the same reduced rational, hence the same δ, as
+        :meth:`__compute_delta` on the normalised column, without sympy numbers per entry.
+        :param p_int: The identified p vector (integers).
+        :param q_int: The identified q vector (integers).
+        :param depth: Walk depth.
+        :return: ``(success, delta)``, or ``None`` when the depth has no usable column (walk failure, no
+            normalisable column, degenerate column — the cases :meth:`_effective_walk_values` skips).
+        """
+        from flint import fmpq
+        try:
+            raw, col_index = self._type1_raw_column(depth)
+        except Exception as e:
+            Logger(f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
+            return None
+        if raw is None:
+            Logger(f'Could not normalize any walk matrix column. Skipping trajectory... {self._trajectory_repr()}',
+                   Logger.Levels.warning).log()
+            return None
+        if raw[0] == 0:
+            Logger(f'Projection column {col_index} is degenerate at depth {depth}; skipping this depth. '
+                   f'{self._trajectory_repr()}', Logger.Levels.debug).log()
+            return None
+        num = sum((fmpq(a) * c for a, c in zip(p_int, raw)), fmpq(0))
+        den = sum((fmpq(b) * c for b, c in zip(q_int, raw)), fmpq(0))
+        if den == 0:
+            Logger(f'Zero denominator in delta estimate (q·walk == 0); skipping. {self._trajectory_repr()}',
+                   Logger.Levels.debug).log()
+            return False, float('-inf')
+        est = num / den
+        return self.__delta_of_estimate(sp.Rational(int(est.p), int(est.q)), abs(int(est.q)), self.constant())
+
     def delta_sequence(self, depth: Optional[int | list] = None) -> list:
         """
         δ values of the identified form at several depths, showing how the irrationality measure evolves with walk
@@ -1746,12 +1796,31 @@ class TrajectoryAttributesHandler:
             deltas = []
 
             if len(depth) > 1:
-                limits = self._limits(depth)
-                for l in limits:
-                    walk_values, _ = self._effective_walk_values(None, l.current)
-                    if walk_values is None:
-                        continue
-                    success, delta = self.__compute_delta(p, q, walk_values, self.constant())
+                # One continued walk for all depths, then each depth's projection column straight from its FLINT
+                # product (walk type 1: one solve, no sympy inverse) — the same exact values the Limit path read,
+                # without building, inverting and converting full matrices per depth (R79).
+                if self._initial_values() is None:
+                    return []
+                ordered = sorted(set(depth))
+                try:
+                    self._extend_checkpoints(ordered)
+                except Exception as e:
+                    Logger(f'δ-sequence walk failed at depths up to {ordered[-1]}: {e} {self._trajectory_repr()}',
+                           Logger.Levels.warning).log()
+                    return []
+                fast = self.walk_type() == 1 and self._numeric_walk_possible()
+                p_int, q_int = [int(v) for v in p], [int(v) for v in q]
+                for d in depth:
+                    if fast:
+                        got = self.__delta_at_depth_type1(p_int, q_int, d)
+                        if got is None:
+                            continue
+                        success, delta = got
+                    else:
+                        walk_values, _ = self._effective_walk_values(d)
+                        if walk_values is None:
+                            continue
+                        success, delta = self.__compute_delta(p, q, walk_values, self.constant())
                     deltas.append(float(delta.evalf(10)) if success else delta)
             else:
                 # Single depth: walk the requested depth's column explicitly (the
