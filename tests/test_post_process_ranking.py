@@ -164,3 +164,14 @@ def test_failing_tier3_task_does_not_abort_the_stage(tmp_path, monkeypatch):
     lines = [json.loads(s) for s in (tmp_path / "s.jsonl").read_text().splitlines()]
     assert [r["trajectory_id"] for r in lines] == ["good-trajectory"]
 
+
+def test_each_row_uses_its_own_constant_when_a_shard_is_under_several(tmp_path):
+    """A shard listed under two constants (one CMF searched for both) has rows of both constants in its JSONL; each
+    row must be resolved to its own constant, not to the one the shard was listed under first."""
+    shard = _shard("myCMF", (1, -1, 1))
+    _, sid, _ = derive_cmf_and_shard_ids(shard)
+    a, b = _const("A"), _const("B")
+    a.value_sympy, b.value_sympy = "value-A", "value-B"
+    stage = Tier3PostProcessModV1({a: [shard], b: [shard]})
+    assert stage._constant_sympy({"shard_id": sid, "constant": "A"}) == "value-A"
+    assert stage._constant_sympy({"shard_id": sid, "constant": "B"}) == "value-B"

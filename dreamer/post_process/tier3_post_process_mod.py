@@ -186,7 +186,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
             version='1.0.0',
         )
         self._cmf_lookup: Dict[str, object] = self._build_cmf_lookup(priorities)
-        self._shard_lookup: Dict[str, Tuple[Searchable, Constant]] = (
+        self._shard_lookup: Dict[Tuple[str, str], Tuple[Searchable, Constant]] = (
             self._build_shard_lookup(priorities)
         )
 
@@ -434,8 +434,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
     def _constant_sympy(self, record: dict):
         """Resolve the sympy constant of a stored row.
 
-        Prefers the typed constant from the shard lookup (the constant the row's
-        shard was first listed under in the priorities); falls back to parsing
+        Prefers the typed constant from the shard lookup (the row's own constant,
+        matched by ``(shard_id, constant)`` name); falls back to parsing
         the row's ``constant`` string (populated by the searcher) so post-process
         can run standalone — without it, attributes that need the limit
         (``delta_sequence``) silently error out.
@@ -443,7 +443,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         :param record: The stored row.
         :return: The constant's sympy value, or ``None`` when it cannot be resolved.
         """
-        shard_entry = self._shard_lookup.get(record.get("shard_id"))
+        shard_entry = self._shard_lookup.get((record.get("shard_id"), record.get("constant")))
         constant = shard_entry[1] if shard_entry is not None else None
         if constant is not None:
             return constant.value_sympy
@@ -642,25 +642,26 @@ class Tier3PostProcessModV1(PostProcessModScheme):
     @staticmethod
     def _build_shard_lookup(
         priorities: Dict[Constant, List[Searchable]],
-    ) -> Dict[str, Tuple[Searchable, Constant]]:
-        """Return ``{shard_id: (shard, constant)}`` from in-memory priorities.
+    ) -> Dict[Tuple[str, str], Tuple[Searchable, Constant]]:
+        """Return ``{(shard_id, constant name): (shard, constant)}`` from in-memory priorities.
 
         Empty when post-process runs standalone (no priorities); callers must
         tolerate a missing entry and fall back to ``constant=None,
         searchable=None`` (acceptable since Tier-3 attrs don't require them).
-        A shard listed under several constants keeps the first one.
+        A shard listed under several constants has one entry per constant (its
+        JSONL holds rows of each, keyed by the constant's name).
 
         :param priorities: The search-stage priorities.
-        :return: ``{shard_id: (shard, constant)}``.
+        :return: ``{(shard_id, constant name): (shard, constant)}``.
         """
-        lookup: Dict[str, Tuple[Searchable, Constant]] = {}
+        lookup: Dict[Tuple[str, str], Tuple[Searchable, Constant]] = {}
         for constant, shards in priorities.items():
             for shard in shards:
                 try:
                     _, sid, _ = derive_cmf_and_shard_ids(shard)
                 except Exception:
                     continue
-                lookup.setdefault(sid, (shard, constant))
+                lookup.setdefault((sid, constant.name), (shard, constant))
         return lookup
 
     @staticmethod
