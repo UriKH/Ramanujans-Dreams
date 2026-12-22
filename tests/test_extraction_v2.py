@@ -329,6 +329,20 @@ class TestRayShootingExtractor:
         assert {k: v.tolist() for k, v in serial.items()} == {k: v.tolist() for k, v in par.items()}
         assert all(par[k].tolist() == list(k) for k in par)
 
+    def test_parallel_refine_honours_a_passed_deadline(self):
+        """With the deadline already passed, the parallel refinement (like the serial one) changes no witness."""
+        A, c = BaseExtractor.hyperplanes_to_matrix(_hps_axes_2d())
+        big = {s: 90 * np.array(s, dtype=np.int64) for s in [(1, 1), (1, -1), (-1, 1), (-1, -1)]}
+        ext = RayShootingExtractor(refine_witnesses=True, refine_l1_threshold=0, refine_workers=2)
+        ext._PARALLEL_MIN = 1
+        out = {k: v.copy() for k, v in big.items()}
+        t0 = time.time()
+        ext._refine_witnesses(A, c, out, deadline=t0 - 1.0)
+        assert {k: v.tolist() for k, v in out.items()} == {k: v.tolist() for k, v in big.items()}
+        par = {k: v.copy() for k, v in big.items()}
+        ext._refine_parallel(A, c, par, list(par.keys()), deadline=t0 - 1.0)
+        assert {k: v.tolist() for k, v in par.items()} == {k: v.tolist() for k, v in big.items()}
+
     def test_plateau_stop_fires_before_a_huge_ray_cap(self):
         """The Good-Turing plateau stop ends a saturated run (finite huge cap or num_rays=None) with all 4 cells."""
         hps = _hps_axes_2d()
