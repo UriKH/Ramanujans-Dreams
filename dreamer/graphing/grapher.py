@@ -53,9 +53,22 @@ from dreamer.graphing.bumpiness import (
 graph_config = config.graph
 
 
+#: Longest slug :func:`_safe` returns; longer ones keep a prefix and a hash of the full name (R80).
+_MAX_SLUG = 64
+
+
 def _safe(name: str) -> str:
-    """Filesystem-safe slug for a CMF / constant / encoding string."""
-    return re.sub(r"[^0-9A-Za-z._-]+", "_", str(name)).strip("_") or "x"
+    """Filesystem-safe slug for a CMF / constant / encoding string.
+
+    A long name (a 6F5 / 8F7 shard encoding has ~73 signs) is shortened to a prefix plus a 12-hex-digit hash of the
+    whole name, so file names stay within the filesystem limit and distinct names stay distinct (R80).
+    """
+    slug = re.sub(r"[^0-9A-Za-z._-]+", "_", str(name)).strip("_") or "x"
+    if len(slug) <= _MAX_SLUG:
+        return slug
+    import hashlib
+    digest = hashlib.sha1(str(name).encode("utf-8")).hexdigest()[:12]
+    return f"{slug[:_MAX_SLUG - 13]}_{digest}"
 
 
 class Grapher:
