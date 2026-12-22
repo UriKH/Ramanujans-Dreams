@@ -261,7 +261,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
             ):
                 if isinstance(res, TaskError):
                     Logger(
-                        f"Tier-3 handler error for trajectory {task.patch['trajectory_id'][:8]}…: "
+                        f"Tier-3 handler error for trajectory {str(task.record.get('trajectory_id'))[:8]}…: "
                         f"{res.message}",
                         Logger.Levels.warning,
                     ).log()
