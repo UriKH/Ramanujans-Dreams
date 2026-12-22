@@ -271,3 +271,51 @@ def test_ranking_puts_a_best_score_of_zero_above_negative_scores(tmp_path, monke
     mod = am.AnalyzerModV1({LOG2: [neg, zero]})
     monkeypatch.setattr(mod, "_finish_shard", lambda run: best[run.shard_id])
     assert mod.execute()[LOG2] == [zero, neg]
+
+
+# ---------------------------------------------------------------------------
+# R75 (lazy orthogonality defect): filled into the shard records by the analysis stage
+# ---------------------------------------------------------------------------
+
+class TestLazyOrthogonalityDefect:
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_analysis_fills_the_defect_into_the_shard_records(self, shards, env, tmp_path, monkeypatch, workers):
+        """Extraction writes ``orthogonality_defect=None``; the analysis stage records the defect of the sampler's
+        flatland basis (from the pool workers too) and persists it, equal to the direct computation."""
+        from dreamer.utils.storage.atlas_writer import (
+            _compute_orthogonality_defect, read_shard_records, write_shard_records,
+        )
+        cmf_name = shards[0].cmf_name
+        export = tmp_path / "cmfs"
+        for s in shards:
+            s.orthogonality_defect = None
+        write_shard_records(str(export), cmf_name, shards, found_constants=[])
+        assert all(d.orthogonality_defect is None for d in read_shard_records(str(export), cmf_name))
+
+        _workers(monkeypatch, workers)
+        monkeypatch.setattr(sys_config, "EXPORT_CMFS", str(export))
+        _analyse(shards, tmp_path / "out", monkeypatch)
+
+        stored = {d.shard_id: d.orthogonality_defect for d in read_shard_records(str(export), cmf_name)}
+        expected = {derive_cmf_and_shard_ids(s)[1]: _compute_orthogonality_defect(s.A) for s in shards}
+        assert None not in expected.values()
+        assert stored == expected
+
+
+def test_update_shard_orthogonality_defects_fills_only_missing_values(tmp_path):
+    """A stored numeric defect (older records computed it at extraction) is kept; a None is filled; other shards and
+    unknown ids are untouched."""
+    import json
+    from dreamer.utils.storage.atlas_writer import (
+        read_shard_records, shard_records_path, update_shard_orthogonality_defects,
+    )
+    path = shard_records_path(str(tmp_path), "c")
+    rows = [dict(shard_id=f"c__{i}", cmf_id="c", shard_encoding=[1], dimensionality=2, dimension=1,
+                 found_constants=[], interior_point=None, orthogonality_defect=v)
+            for i, v in enumerate([None, 1.5, None])]
+    with open(path, "w") as f:
+        f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+    assert update_shard_orthogonality_defects(str(tmp_path), "c", {"c__0": 1.25, "c__1": 9.0, "zz": 2.0})
+    assert [d.orthogonality_defect for d in read_shard_records(str(tmp_path), "c")] == [1.25, 1.5, None]
+    assert not update_shard_orthogonality_defects(str(tmp_path), "c", {"c__0": 3.0})
+    assert not update_shard_orthogonality_defects(str(tmp_path / "missing"), "c", {"c__0": 3.0})

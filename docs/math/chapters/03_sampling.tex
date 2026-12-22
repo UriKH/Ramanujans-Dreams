@@ -106,7 +106,9 @@ $E\smZ=0$ and $\smB=B_0\smZ$ on a 4D example with $\smdf=3$. LLL/BKZ make the ba
 $\mathbf z$ map to short $\vd$, and $\pm1$ moves in flatland are moves of similar length in the original space.
 $\beta_{\max}=25$ for the lattice walkers and 10 for the raycast pipeline. The shard record stores the defect of
 $\smZ$ for the shard's own walls with $\beta_{\max}=25$ (\code{orthogonality_defect}; 1 for the whole space; squared
-norms and $\det\smZ^{\mathsf T}\smZ$ exact), so it is finite for every shard.
+norms and $\det\smZ^{\mathsf T}\smZ$ exact), so it is finite for every shard. It is filled when the shard is first
+sampled: the lattice walker conditions that cone anyway, so extraction does no extra conditioning; with trajectory
+constraints or the raycast pipeline (a different $\smZ$) it stays empty.
 
 \paragraph{Why the Hermite normal form: every lattice direction is reachable.} The flatland must be a basis of the
 \emph{whole} lattice $\ker E\cap\Z^D$ (index~1, a \emph{saturated} lattice); a basis of a sublattice silently skips

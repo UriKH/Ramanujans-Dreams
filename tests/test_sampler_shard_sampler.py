@@ -79,3 +79,51 @@ def test_whole_space_shard_uses_zero_constraint_matrix(monkeypatch, cmf_2d, symb
 
     assert observed_dim[0] == 2
     assert len(trajectories) == 1
+
+
+# ---------------------------------------------------------------------------
+# R75 (lazy orthogonality defect): the defect of Z is recorded when the shard's sampler is built
+# ---------------------------------------------------------------------------
+
+def _skewed_shard(cmf_3d):
+    """A 3D shard on the plane x + 2y + 3z = 0 (an equality pair) with two inequalities: its flatland basis is not
+    orthogonal (defect ≈ 1.035)."""
+    syms = list(cmf_3d.matrices.keys())
+    A = np.array([[1, 2, 3], [-1, -2, -3], [-1, 0, 0], [0, -1, 1]], dtype=np.float64)
+    return Shard.from_matrices(cmf_3d, e, A, np.zeros(4), _position(syms, [0, 0, 0]))
+
+
+@pytest.mark.parametrize("method", ["pt", "discrete"])
+def test_orchestrator_records_the_defect_of_the_shards_own_walls(method):
+    """The lattice walkers condition the shard's own cone with β_max = 25: the defect of that Z is stored on the
+    shard, equal to the direct computation."""
+    from dreamer.utils.storage.atlas_writer import _compute_orthogonality_defect
+
+    shard = _skewed_shard(rt_pFq(2, 1, sp.Integer(-1)))
+    assert shard.orthogonality_defect is None
+    ShardSamplingOrchestrator(shard, sampling_method=method)
+    expected = _compute_orthogonality_defect(shard.A)
+    assert expected > 1.0
+    assert shard.orthogonality_defect == expected
+
+
+def test_orchestrator_records_no_defect_for_an_augmented_cone_or_the_raycaster(monkeypatch):
+    """Trajectory constraints augment the cone (a different Z) and the raycaster uses β_max = 10: neither is the
+    stored defect's definition, so nothing is recorded."""
+    from dreamer.configs import config
+
+    cmf = rt_pFq(2, 1, sp.Integer(-1))
+    shard = _skewed_shard(cmf)
+    ShardSamplingOrchestrator(shard, sampling_method="raycast")
+    assert shard.orthogonality_defect is None
+
+    monkeypatch.setattr(config.extraction, "TRAJECTORY_CONSTRAINTS", {str(list(cmf.matrices)[0]): 1})
+    ShardSamplingOrchestrator(shard, sampling_method="pt")
+    assert shard.orthogonality_defect is None
+
+
+def test_orchestrator_records_defect_one_for_the_whole_space(cmf_2d, symbols):
+    """A whole-space shard (Z = identity) has defect 1.0."""
+    shard = Shard(cmf_2d, e, [], [], _position(symbols, [0, 0]))
+    ShardSamplingOrchestrator(shard, sampling_method="pt")
+    assert shard.orthogonality_defect == 1.0

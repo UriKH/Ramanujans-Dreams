@@ -89,6 +89,10 @@ class Shard(Searchable, JSONable):
         self.selected_trajectory = selected_trajectory
         self.type2_source = type2_source
         self.is_whole_space = self.A is None or self.b is None
+        # Orthogonality defect of the flatland basis Z of the shard's own cone (docs/math ch. 3). Not computed at
+        # extraction: the trajectory sampler records it when it first conditions this cone (R75), and the analysis
+        # stage writes it into the shard record. None = not computed yet.
+        self.orthogonality_defect: Optional[float] = None
 
     @classmethod
     def from_cmf_data(cls, cmf_data: CMFData, constants: Union[Constant, List[Constant]],

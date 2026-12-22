@@ -7,7 +7,8 @@ Used by:
   * Loading stage  — writes ``cmfs.jsonl`` + ``cmf_families.jsonl`` (the stage itself writes the per-constant
                      formatter JSON ``<const>/<cmf_name>.json``).
   * Extraction stage — writes ``<cmf>__shards.jsonl`` per CMF and fills ``cmf_hyperplanes``.
-  * Analysis stage — adds found constants to the CMF and shard records.
+  * Analysis stage — adds found constants to the CMF and shard records, and the shards' orthogonality defects
+                     (recorded by the samplers, R75).
 
 Writes are idempotent: each file is keyed by the appropriate id field
 (``cmf_id`` / ``family_id`` / ``shard_id``) and existing ids are skipped
@@ -76,12 +77,13 @@ def _hadamard_ratio(Z: np.ndarray) -> Optional[float]:
 
 def _compute_orthogonality_defect(A: Optional[np.ndarray]) -> Optional[float]:
     """
-    Computes the orthogonality defect of the shard's flatland basis ``Z``: the reduced integer basis of the cone's
-    lattice that :class:`HyperSpaceConditioner` builds and the cone samplers walk in (docs/math ch. 3). ``Z`` is
-    recomputed here from the shard's own cone ``A v <= 0`` with the lattice walkers' settings (``max_beta=25``,
-    ``defect_tolerance=5``); run-time trajectory direction constraints are not included. A shard without
-    constraints (whole space, ``Z`` = identity) has defect 1.0. Unlike a defect of the hyperplane normals, it is
-    finite also when there are more hyperplanes than variables.
+    Computes the orthogonality defect of the shard's flatland basis ``Z`` directly: the reduced integer basis of the
+    cone's lattice that :class:`HyperSpaceConditioner` builds and the lattice walkers walk in (docs/math ch. 3), from
+    the shard's own cone ``A v <= 0`` with the lattice walkers' settings (``max_beta=25``, ``defect_tolerance=5``);
+    run-time trajectory direction constraints are not included. A shard without constraints (whole space, ``Z`` =
+    identity) has defect 1.0. The pipeline does not call this (it costs one conditioning per shard): the sampler
+    records the defect of the ``Z`` it builds anyway (:func:`record_orthogonality_defect`); this is the reference
+    computation for tests and tools.
     :param A: The shard's constraint matrix, one hyperplane normal per row (None or empty for the whole space).
     :return: The defect of ``Z`` (1.0 = orthogonal), or None when the conditioning fails (e.g. a 0-dimensional cone,
         or fpylll missing).
@@ -89,11 +91,31 @@ def _compute_orthogonality_defect(A: Optional[np.ndarray]) -> Optional[float]:
     if A is None or np.asarray(A).size == 0:
         return 1.0
     try:
-        from dreamer.extraction.samplers.conditioner import HyperSpaceConditioner
-        Z, _, _ = HyperSpaceConditioner(np.asarray(A, dtype=np.float64), max_beta=25, defect_tolerance=5.0).process()
+        from dreamer.extraction.samplers.conditioner import (
+            HyperSpaceConditioner, LATTICE_WALKER_DEFECT_TOLERANCE, LATTICE_WALKER_MAX_BETA,
+        )
+        Z, _, _ = HyperSpaceConditioner(
+            np.asarray(A, dtype=np.float64), max_beta=LATTICE_WALKER_MAX_BETA,
+            defect_tolerance=LATTICE_WALKER_DEFECT_TOLERANCE,
+        ).process()
         return _hadamard_ratio(Z)
     except Exception:
         return None
+
+
+def record_orthogonality_defect(shard, Z: Optional[np.ndarray]) -> None:
+    """
+    Records on ``shard`` the orthogonality defect of a flatland basis ``Z`` that a sampler has just built for it,
+    unless one is already recorded (R75: the defect costs no extra conditioning). The caller must pass only a
+    ``Z`` of the shard's own cone conditioned with the lattice walkers' settings (the definition of the stored
+    defect, see :func:`_compute_orthogonality_defect`); ``Z=None`` stands for the whole space (defect 1.0).
+    The exact Hadamard ratio of a small integer basis costs microseconds.
+    :param shard: The shard (its ``orthogonality_defect`` attribute is set).
+    :param Z: The ``(D, d_flat)`` reduced basis, or None for a shard without walls.
+    """
+    if getattr(shard, "orthogonality_defect", None) is not None:
+        return
+    shard.orthogonality_defect = 1.0 if Z is None else _hadamard_ratio(Z)
 
 
 # ---------------------------------------------------------------------------
@@ -188,8 +210,9 @@ def build_shard_dto(
     ``dimensionality`` when ``A`` is empty or the rank cannot be computed.
 
     ``orthogonality_defect`` is the defect of the shard's flatland basis ``Z`` (the conditioned lattice the cone
-    samplers walk in), computed by :func:`_compute_orthogonality_defect`. 1.0 means an orthogonal basis (also the
-    whole space); higher means a more skewed sampling lattice.
+    samplers walk in) when the shard was already sampled, else None: extraction does not condition the cone (R75).
+    The sampler records it when it first conditions the shard (:func:`record_orthogonality_defect`) and the analysis
+    stage fills it into the record (:func:`update_shard_orthogonality_defects`).
 
     :param shard: The shard.
     :param found_constants: The constant names to record as *found* in this shard.
@@ -220,9 +243,7 @@ def build_shard_dto(
         # truncate the fraction.  Strings round-trip through ``sympify``.
         interior_point = tuple(_pq_to_jsonsafe(v) for v in shard.start_coord.values())
 
-    orthogonality_defect = _compute_orthogonality_defect(
-        shard.A if shard.A is not None else None
-    )
+    orthogonality_defect = getattr(shard, "orthogonality_defect", None)
 
     return ShardDTO(
         shard_id=shard_id,
@@ -408,6 +429,48 @@ def update_shard_found_constants(
             if new_consts:
                 record["found_constants"] = sorted(existing | new_consts)
                 updated = True
+        out_lines.append(json.dumps(record))
+
+    if updated:
+        with open(path, "w") as f:
+            f.write("\n".join(out_lines) + "\n")
+    return updated
+
+
+def update_shard_orthogonality_defects(
+    root: str,
+    cmf_name: str,
+    defect_by_shard_id: Dict[str, float],
+) -> bool:
+    """
+    Fills the ``orthogonality_defect`` of per-shard records in ``<root>/<cmf>__shards.jsonl`` (R75). The extraction
+    stage writes it as None; the analysis stage calls this with the defects its samplers recorded. Only a missing
+    (None) value is filled: a stored number (records from before R75 computed it at extraction, with the same
+    definition) is kept. The file is rewritten only when something changed.
+    :param root: Export root directory holding the shard files.
+    :param cmf_name: Name of the CMF whose shard file is updated.
+    :param defect_by_shard_id: ``{shard_id: defect}``.
+    :return: True if any record was updated, False otherwise (including a missing file).
+    """
+    path = shard_records_path(root, cmf_name)
+    if not defect_by_shard_id or not os.path.exists(path):
+        return False
+
+    with open(path, "r") as f:
+        lines = [ln for ln in (line.strip() for line in f) if ln]
+
+    updated = False
+    out_lines: List[str] = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            out_lines.append(line)
+            continue
+        value = defect_by_shard_id.get(record.get("shard_id"))
+        if value is not None and record.get("orthogonality_defect") is None:
+            record["orthogonality_defect"] = float(value)
+            updated = True
         out_lines.append(json.dumps(record))
 
     if updated:
