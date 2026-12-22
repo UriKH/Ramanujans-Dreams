@@ -122,3 +122,37 @@ def test_line_runs_to_the_depth_actually_walked(row):
     assert patch["verify_expected_digits"] == pytest.approx(ratio * patch["verify_digits_at_delta_depth"] - tol,
                                                             abs=1e-9)
     assert patch["verified"] is True
+
+
+def test_joint_forms_are_reported_as_not_checked(tmp_path, monkeypatch):
+    """Joint rows (one p per constant, no p_vector/q_vector) are not verified yet (R78); the stage must say how many
+    distinct joint forms it left unchecked instead of printing nothing (R77)."""
+    from dreamer.post_process import tier3_post_process_mod as mod
+    joint_row = {"trajectory_id": "j1", "constant": "joint[zeta-2,zeta-3]", "identified": True, "p_vector": None,
+                 "q_vector": None, "joint_forms": {"q": [0, 0, -18, 0], "p": [[0, -3, -34, 0], [-3, 8, -4, 0]]},
+                 "delta": 0.03, "delta_depth": 500, "identify_digits": 40, "cmf_id": "c", "shard_id": "s"}
+    same_form = dict(joint_row, trajectory_id="j2", delta=0.02)
+    path = tmp_path / "s.jsonl"
+    path.write_text(json.dumps(joint_row) + "\n" + json.dumps(same_form) + "\n")
+    messages = []
+
+    class _Logger:
+        Levels = mod.Logger.Levels
+        buffer_print = staticmethod(mod.Logger.buffer_print)
+
+        def __init__(self, msg, level=None):
+            messages.append(str(msg))
+
+        def log(self):
+            return None
+
+        @classmethod
+        def event(cls, *a, **k):
+            return None
+
+    monkeypatch.setattr(mod, "Logger", _Logger)
+    stage = mod.Tier3PostProcessModV1.__new__(mod.Tier3PostProcessModV1)
+    stage._cmf_lookup = {"c": rt_pFq(3, 2, sp.Rational(1, 2))}
+    monkeypatch.setattr(stage, "_shard_paths", lambda: [str(path)])
+    stage._verify_forms_stage()
+    assert any("1 joint form" in m and "not checked" in m for m in messages)
