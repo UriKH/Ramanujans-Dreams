@@ -1,0 +1,193 @@
+\chapter{Evaluating constants at high precision}\label{ch:constants}
+
+Computing $\delta$ (\cref{ch:delta}) and identifying forms (\cref{ch:identification}) need the target constant $L$ to
+more digits than the approximation agrees with it: $D = (1+\delta)\log_{10} Q$ digits, routinely $10^3$--$10^5$ and up
+to $\sim 3\cdot10^5$ on long rays.  This chapter describes how RD evaluates $L$ at such precisions, how it decides that a
+precision is enough, and how it keeps memory bounded.  Numerical checks: \code{context/investigations/finalize/math_checks/07_constants/}.
+
+% local macro (prefix "cs")
+\newcommand{\csulp}{\operatorname{ulp}}
+
+% ======================================================================================================================
+\section{Ball arithmetic (Arb) and the fallback}\label{sec:const-arb}
+
+\paragraph{Why not mpmath.}  sympy's \code{expr.evalf(digits)} evaluates through mpmath, whose special-function
+algorithms and memo caches grow roughly quadratically with the precision: $\zeta(3)$ at $80\,000$ digits costs
+$\approx7$\,s and $\approx2.8$\,GB ($5.7$\,GB at $160\,000$), and mpmath keeps the cache memory for the life of the
+process.  This was the cause of the multi-gigabyte per-worker peaks on long trajectories (2026-10-11).  FLINT's Arb
+\cite{c07:arb2017}, used through python-flint, computes the same value in $\approx0.1$\,s and a few MB ($\zeta(3)$ at
+$10^6$ digits: $0.4$\,s, $\approx20$\,MB).
+
+\paragraph{The converter.}  \code{high_precision(expr, digits)} translates the sympy expression tree recursively into
+Arb ball arithmetic: integers, rationals and floats exactly; $\pi$, $e$, $\gamma$, Catalan, $\varphi$; $+$, $\times$,
+powers (integer exponents, rational exponents of positive bases); $\exp$, $\log$ (positive argument), $\zeta(s)$ and
+the Hurwitz $\zeta(s,a)$, $\psi_m$ (integer order), $\mathrm{Ei}$, $E_\nu$, $\mathrm{Li}_s$, $\Gamma$, $\log\Gamma$
+(positive argument), $|\cdot|$, trigonometric, hyperbolic and inverse functions, generalized hypergeometric ${}_pF_q$,
+Bessel $J,Y,I,K$, $\operatorname{erf}$, $\operatorname{erfc}$, $\operatorname{erfi}$, Airy, $\mathrm{Si},\mathrm{Ci},
+\mathrm{Shi},\mathrm{Chi}$, $\mathrm{li}$, Fresnel, principal Lambert $W$, incomplete $\Gamma$ and complete elliptic
+$K,E$ (ledger R28).  Any other node, a non-real value (checked through the imaginary part of complex balls) or NaN raises
+\code{Unsupported} and the expression goes to the fallback.
+
+\paragraph{Accuracy.}  With target precision $P = \code{dps_to_prec}(\text{digits}) \approx \text{digits}\cdot\log_2 10 + 4$
+bits (the precision \code{evalf} would use), the expression is evaluated at $P+g$ bits, $g = 64$, and accepted when the
+ball is finite with relative accuracy $\ge P+4$ bits; otherwise $g$ doubles (at most 4 attempts, $g\le512$), then the
+fallback.  The ball's midpoint is rounded to $P$ bits (round to nearest) and returned as a sympy \code{Float} of
+precision $P$, so every downstream formula sees the same type and precision as with \code{evalf}.  Since the radius is at
+most $2^{-(P+4)}|L| \le \csulp/8$, the result is within $(\tfrac12+\tfrac18)\,\csulp$ of $L$; it is the correctly rounded
+value except when $L$ lies within $\csulp/8$ of a rounding boundary.  Verified (\code{check_constants.py}): at 2000
+digits, $\zeta(3)$, $\pi^2$, $\gamma$, Catalan, $\mathrm{Li}_3(\tfrac12)$, $\psi_1(\tfrac14)$, $\zeta(2,\tfrac13)$ and the
+Gompertz constant $-e\,\mathrm{Ei}(-1)$ are within $0.48\,\csulp$ of an independent mpmath value; at $80\,000$ digits Arb
+and sympy agree bit for bit on 15 constants, and for $\zeta(3)$, where they differ by one ulp, an independent
+exact-integer evaluation of the Amdeberhan--Zeilberger series \cite{c07:amdeberhan1997} equals Arb's value (sympy rounds
+twice: at $P+4$ bits, then at $P$).
+
+\paragraph{Polylogarithm route (R32).}  For an integer order $s\ge1$ and real $|z|<1$,
+$\mathrm{Li}_s(z) = z\,{}_{s+1}F_s(1,\ldots,1;2,\ldots,2;z)$, which Arb sums by binary splitting ($\mathrm{Li}_3(\tfrac12)$
+at $10^4$ / $3\cdot10^4$ digits: $0.05$ / $0.19$\,s, against $17$\,s / $>30$ min for Arb's generic \code{polylog} and
+$0.4$ / $2.8$\,s for mpmath).  Near $|z|=1$ the hypergeometric ball loses accuracy ($\mathrm{Li}_4(0.99)$: 546 of 3400
+bits), so when it is less accurate than the working precision the generic \code{polylog} is used.  User requirement
+(R32): always the faster evaluator, values unchanged.
+
+\paragraph{Fallback and memory guard (R29, R31).}  An expression Arb cannot evaluate falls back to \code{evalf}.  mpmath's
+largest cache, the Borwein coefficients of $\zeta(n)$, holds $\approx0.42\,\text{MB}\cdot(\text{digits}/1000)^2$ (42\,MB
+at $10^4$ digits, 168\,MB at $2\cdot10^4$), never freed.  From a per-constant budget $B$ = \code{search.MAX_CONSTANT_CACHE_MB}
+(default 50) RD derives the precision
+\begin{equation}
+  \text{digits}_{\text{release}} = 1000\sqrt{B/0.42}\qquad(50\text{ MB}\to10\,910,\ 20\text{ MB}\to6\,900),
+\end{equation}
+above which a fallback logs a warning (once per expression) and clears mpmath's memo caches afterwards.  This bounds the
+memory kept after the call, not the peak during it; re-evaluating then costs one cold evaluation.  No value changes.
+
+\begin{algorithm}[ht]
+\caption{High-precision evaluation of a constant $L$}\label{alg:high-precision}
+\begin{algorithmic}[1]
+\State $P\gets \code{dps_to_prec}(\text{digits})$;\quad $g\gets64$
+\For{$4$ attempts}
+  \State $b\gets$ Arb ball of $L$ at $P+g$ bits \Comment{recursive converter; Unsupported $\to$ line 7}
+  \If{$b$ finite \textbf{and} rel.\ accuracy$(b)\ge P+4$} \State \Return midpoint of $b$ rounded to $P$ bits \EndIf
+  \State $g\gets 2g$
+\EndFor
+\State $x\gets L.\code{evalf}(\text{digits})$
+\If{$\text{digits}\ge\text{digits}_{\text{release}}$} \State warn once; clear mpmath caches \EndIf
+\State \Return $x$
+\end{algorithmic}
+\end{algorithm}
+Results are memoised per process (16 entries, keyed by expression and digits).
+
+\impl{dreamer/utils/constants/high_precision.py::high_precision}
+\impl{dreamer/utils/constants/high_precision.py::arb_value}
+\impl{dreamer/utils/constants/high_precision.py::fallback_release_digits}
+
+% ======================================================================================================================
+\section{When is the precision enough: resolved errors}\label{sec:const-resolved}
+
+Both $\delta$ paths compare an exact rational $r$ with a rounded constant; the rounding must not be mistaken for the
+approximation error.
+
+\paragraph{Floating-point path} (\code{resolved_error}, used by $\delta$ at an arbitrary depth, \cref{ch:delta}).  The
+constant is used rounded to $P$ bits, $\tilde L$, and $|r-\tilde L|$ is computed at $P$ bits, so
+$\bigl||r-\tilde L|-|r-L|\bigr|\le u\cdot\csulp(\tilde L)$ with $u\approx1$--$2$ (half an ulp rounding $r$, half to one
+ulp for $\tilde L$).  An error within a few ulps --- in particular $0$ --- says only that $r$ agrees with $L$ beyond $P$
+bits.  The error is \emph{resolved} when
+\begin{equation}
+  \log_2|r-\tilde L| - \log_2\csulp(\tilde L) \;\ge\; B,\qquad B = \code{ERROR_MARGIN_BITS} = 40;
+\end{equation}
+otherwise the precision doubles, from \code{CONSTANT_NO_DIGITS_HIGH_RES} ($10^4$) up to \code{MAX_CONSTANT_RESOLUTION}
+($10^6$), and without resolution there is no $\delta$.  A resolved error is known to relative accuracy $2^{1-B}$, hence
+$\delta$ to $2^{1-B}/\ln Q$.  \emph{Why.}  The old rule escalated only on an error of exactly $0$; a one-ulp error (sympy's
+double rounding) was then taken as the error, giving $\delta\approx-1+P\log_{10}2/\log_{10} Q$ --- a number set by the
+precision, not by the trajectory (${}_4F_3$, $\zeta(3)$: $-0.456$ instead of $-0.266$; fixed 2026-10-11).  $B=4$ would
+already exclude the noise; $40$ makes the error itself accurate to $\sim12$ digits and costs $40/P$ of the precision.
+Check: an estimate agreeing with $\zeta(3)$ to $3000$ digits starting at $1000$ digits escalates to $4000$ and returns
+the error $10^{-3000.017}$; with a cap of $2000$ it returns no error.
+
+\paragraph{Integer path} (identification and the stored $\delta$, \cref{sec:delta-stored}): $\Lambda_P =
+\operatorname{round}(L\,10^P)$ with $|\Lambda_P-L10^P|\le1$, computed exactly from the binary value (with 10 guard
+digits) by an integer shift and multiplication; a score is resolved when $e\ge 2|q\cdot a|$.
+
+\impl{dreamer/utils/constants/high_precision.py::error_is_resolved}
+\impl{dreamer/utils/identification/scoring.py::lint_from_mpf}
+
+% ======================================================================================================================
+\section{The per-worker constant cache}\label{sec:const-cache}
+
+Identification asks for $\Lambda_P$ at many precisions $P$, changing per trajectory.  Holding $L$ costs $\approx0.42$
+bytes per digit (26\,KB at $60\,000$ digits), while re-evaluating costs up to $0.17$\,s for ordinary constants and
+seconds to minutes (and gigabytes) for polygamma / Hurwitz forms.  So each worker process keeps \emph{one} binary value
+per constant, at the largest precision asked for so far (plus 10 guard digits), and derives $\Lambda_P$ for any smaller
+$P$ by a shift and one multiplication.  A larger $P$ re-evaluates once at $\max(P, 1.5\,P_{\max})$, so slowly rising
+precisions do not re-evaluate every time.  An evaluation that grows the process by more than 100\,MB is reported with
+the constant, suggesting a series form (e.g.\ $L(2,\chi_{-3})$ as the ${}_3F_2$ form ``calegary'', $\approx1300\times$
+faster at $60\,000$ digits).  Memory goal (user, 2026-11-20): $\le100$\,MB acceptable, 1\,GB per process not.
+
+\impl{dreamer/utils/identification/constants.py::ConstantCache}
+
+\paragraph{Inputs to LIReC.}  With the LIReC engine the constant and the column ratios are passed to LIReC as
+\code{PreciseConstant} objects (value, precision = number of digits of its decimal string, name \code{c<i>}), exactly what
+LIReC would build from strings itself, which skips its \code{parse_expr} of every $\approx2000$-digit string ($\approx20\%$
+of LIReC's time) without changing its answers (R40).
+
+\impl{dreamer/utils/identification/lirec.py::_lirec_inputs}
+
+% ======================================================================================================================
+\section{Polygamma and Hurwitz $\zeta$ at rational arguments}\label{sec:const-polygamma}
+
+Arb evaluates $\psi_m(x)$, $\zeta(s,x)$ and Dirichlet $L$-functions by Euler--Maclaurin summation
+\cite{c07:johansson2015}, whose cost and memory grow quickly with the precision: $\psi_1(\tfrac13)$ takes $1.4$\,s /
+35\,MB at $10^4$ digits and $62$\,s / $\approx1$\,GB at $5\cdot10^4$.  For the denominator $3$ there is a hypergeometric
+route that Arb sums by binary splitting (ledger R33, part a).  With
+\begin{equation}
+  S \;=\; \sum_{n\ge1}\frac{1}{n^3\binom{2n}{n}} \;=\; \tfrac12\,{}_4F_3\bigl(1,1,1,1;\,2,2,\tfrac32;\,\tfrac14\bigr),
+\end{equation}
+\begin{align}
+  \psi_1(\tfrac13)-\psi_1(\tfrac23) &= 9\,L(2,\chi_{-3}) \;=\; \frac{18}{\pi\sqrt3}\Bigl(S+\frac{4\zeta(3)}{3}\Bigr),\\
+  \psi_1(\tfrac13)+\psi_1(\tfrac23) &= \frac{4\pi^2}{3}.
+\end{align}
+The first equality follows from $\psi_1(x) = \sum_{n\ge0}(n+x)^{-2}$; the third is the reflection formula
+$\psi_1(1-x)+\psi_1(x) = \pi^2/\sin^2(\pi x)$.  The second is the evaluation of the central-binomial sum in Clausen
+form,
+\begin{equation}\label{eq:const-S-clausen}
+  S \;=\; \frac{2\pi}{3}\,\mathrm{Cl}_2\bigl(\tfrac{\pi}{3}\bigr)-\frac43\zeta(3),\qquad
+  \mathrm{Cl}_2(\theta)=\sum_{n\ge1}\frac{\sin n\theta}{n^2},
+\end{equation}
+as listed in OEIS A145438 \cite{c07:oeisA145438}, combined with $\mathrm{Cl}_2(\frac\pi3)=\frac{3\sqrt3}{4}L(2,\chi_{-3})$.
+The latter is elementary: $\sin\frac{n\pi}{3}=\frac{\sqrt3}{2}(-1)^{n+1}\chi_{-3}(n)$, and splitting off the even $n$
+with $\chi_{-3}(2)=-1$ gives $\sum_n(-1)^{n+1}\chi_{-3}(n)n^{-2}=(1+\frac12)L(2,\chi_{-3})$.  Sums of the form
+$\sum_k\binom{2k}{k}^{-1}k^{-n}$ are treated by Zucker \cite{c07:zucker1985}; we did not confirm in which primary source
+\eqref{eq:const-S-clausen} first appears (Zucker's paper was not consulted), so RD relies on the identity as verified
+numerically: \eqref{eq:const-S-clausen}, the Clausen--$L$ relation, the resulting
+$L(2,\chi_{-3}) = \frac{2}{\pi\sqrt3}(S+\frac43\zeta(3))$ and the ${}_4F_3$ form of $S$ agree to more than 2030
+digits at 2030-digit working precision (\code{check_l2chi3_identity.py}), and the three displayed equalities to 2000
+digits (\code{check_constants.py}).  Other arguments $p/3 = r+n$, $r\in\{\tfrac13,\tfrac23\}$, use the exact recurrence
+$\psi_1(x+1) = \psi_1(x)-x^{-2}$ (the rational correction summed exactly), for $|n|\le\code{MAX_SHIFT}=1000$; and
+$\zeta(2,x) = \psi_1(x)$ for $x>0$.  The converter uses this route for $\psi_1(p/3)$ and $\zeta(2,p/3)$.
+
+Cost: $0.008$\,s / 2\,MB at $10^4$ digits, $0.06$\,s / 4\,MB at $5\cdot10^4$ (measured here: $\psi_1(\tfrac13)$ at
+$2\cdot10^4$ digits $0.03$\,s against $7.6$\,s for Arb's generic polygamma).  Check: ten arguments $p/3$ ($p = 1, 2, 4,
+5, 7, -1, -2, -4, 31, -29$) agree with mpmath to $10^{-2019}$ at 2000 digits.
+
+\paragraph{Not implemented.}  The general case $\psi_m(p/q)$, $\zeta(s,p/q)$ for any order and denominator (via
+Dirichlet-$L$ decomposition and theta series) is part (b) of ledger R33 and still open; such constants use Arb's generic
+Euler--Maclaurin evaluation.
+
+\impl{dreamer/utils/constants/rational_polygamma.py::trigamma_third}
+
+% ======================================================================================================================
+\section{Parameters}\label{sec:const-params}
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+Knob & Default & Role\\
+\midrule
+\code{search.CONSTANT_NO_DIGITS_HIGH_RES} & $10\,000$ & first precision of the resolved-error rule\\
+\code{search.CONSTANT_NO_DIGITS_LOW_RES} & $1000$ & LIReC input precision\\
+\code{search.MAX_CONSTANT_RESOLUTION} & $10^6$ & precision cap (digits)\\
+\code{search.MAX_CONSTANT_CACHE_MB} & $50$ & mpmath-cache budget of the fallback\\
+\code{ERROR_MARGIN_BITS} (module constant) & $40$ & resolved-error margin\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Limitations.}  Constants outside the converter's node list pay mpmath's cost (time and peak memory);
+complex-valued intermediate results are not supported; the per-process memo (16 entries) and the per-worker cache hold
+one value per constant and precision class.

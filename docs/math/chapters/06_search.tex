@@ -1,0 +1,748 @@
+\chapter{Search over directions}\label{ch:search}
+
+\begingroup\sloppy % local: long code identifiers break lines less badly; ends at the chapter's end
+% Chapter-local notation (prefix \chs...).
+\newcommand{\chsC}{\mathcal{C}}            % recession cone of a shard
+\newcommand{\chsF}{\mathcal{F}_L}          % feasible primitive rays (length cap L)
+\newcommand{\chsZ}{Z}                      % flatland basis matrix Z_reduced
+\newcommand{\chsN}{\mathcal{N}}            % neighbourhood
+\newcommand{\chsT}{\mathcal{T}}            % tabu list
+\newcommand{\chsJ}{J}                      % objective (signed score)
+\newcommand{\chsdflat}{d_{\mathrm{flat}}}  % flatland dimension
+\newcommand{\chsprim}{\operatorname{prim}} % primitive part of an integer vector
+
+The search stage receives, for every constant $c$, the shards that the analysis stage ranked as promising
+(\cref{ch:shards_extraction,ch:sampling}), and looks inside each shard for trajectory directions whose walk
+approximates $c$ with a large irrationality measure $\delta$ (\cref{ch:delta}). Every direction it evaluates is
+written as one row per (trajectory, constant) to \code{<shard_id>.jsonl}; the ``result'' of a search is that set of
+rows, and the best row per (shard, constant) is read from it afterwards.
+
+RD has two families of searchers, both plugged in as \code{System(searcher=...)}:
+\begin{itemize}
+  \item the \emph{hedgehog} searcher (\code{SearcherModV1}): sample many directions once and evaluate all of them
+        (\cref{sec:search-hedgehog});
+  \item the \emph{direction-space optimisers}: simulated annealing (\cref{sec:search-sa}), hybrid SPSA/Adam,
+        gradient ascent and small-angle hill climbing (the last two deprecated; \cref{sec:search-gradient}) and a
+        genetic algorithm
+        (\cref{sec:search-genetic}). They choose the next directions from the values of the previous ones.
+\end{itemize}
+All optimisers share one geometry (``flatland'', \cref{sec:search-flatland}), one cached evaluator
+(\cref{sec:search-evaluator}) and one endgame (the micro-climb, \cref{sec:search-microclimb}).
+
+\paragraph{Which searcher is ``the default''.} The code has no default: \code{searcher} is a required argument of
+\code{System} (\code{dreamer/system/system.py}), and no config knob selects a searcher. The user-facing material uses
+the hedgehog: the top-level README, \code{dreamer/search/README.md} (``the default hedgehog searcher'') and
+\code{examples/main_example.py} all pass \code{SearcherModV1}. The project's research runs (laptop and Zeus) use
+\code{SimulatedAnnealingMod}, and the deprecation warnings of \cref{sec:search-gradient} recommend it as ``the
+default''. In this chapter, ``the default searcher'' therefore means the hedgehog of the examples, and simulated
+annealing is called the \emph{main optimiser}. Simulated annealing is the only optimiser that runs several shards
+concurrently and speculates ahead (\cref{sec:search-concurrency}), and it is the one this chapter treats in most
+detail.
+
+%==================================================================================================================
+\section{The search problem and its objective}\label{sec:search-objective}
+
+\subsection{Feasible directions}
+A shard is a cell $\{\vx : A\vx \le \mathbf b\}$ of the hyperplane arrangement of the CMF
+(\cref{ch:shards_extraction}). A trajectory from an interior start point $\vs$ in direction $\vd\in\Z^D$ stays in
+the shard for every step $n\ge 0$ exactly when $\vd$ lies in the recession cone
+\begin{equation}\label{eq:search-cone}
+  \chsC = \{\vd\in\R^D : A\vd \le 0\},
+\end{equation}
+intersected with the extra linear direction constraints of \cref{ch:sampling} when the user configured any (strict
+sign conditions on fixed coordinates are checked separately, since the closed cone admits their boundary). The
+search uses one start point per shard, \code{shard.get_interior_point()}.
+
+\begin{definition}[Primitive ray, feasible set]
+For $\vd\in\Z^D\setminus\{0\}$ let $\chsprim(\vd)=\vd/\gcd(d_1,\dots,d_D)$. Given a length cap $L$ and a norm
+$\|\cdot\|_\star$, the \emph{feasible set} of the search is
+\[
+  \chsF = \{\vd\in\Z^D\cap\chsC : \vd\ne 0,\ \gcd(\vd)=1,\ \|\vd\|_\star\le L\}.
+\]
+$L$ is \code{search.SEARCH_MAX_TRAJ_LEN} (default $60$) and $\|\cdot\|_\star$ is \code{search.SEARCH_TRAJ_NORM}
+(\code{l2} by default; \code{l1} and \code{linf} are available). The norm is always taken on the primitive real-space
+ray, so $\vd$ and $2\vd$ have the same length.
+\end{definition}
+
+$\chsF$ is finite, so the search is a discrete optimisation problem over a finite set. It is hard because every
+evaluation is a symbolic walk plus an identification, about $0.4$--$4\,\mathrm{s}$ per direction for 5- to
+7-dimensional pFq CMFs (laptop, \code{context/investigations/sa_idle_cores/}), and $|\chsF|$ grows like
+$L^{\chsdflat}$.
+
+\paragraph{Why a length cap.} The cost of building the trajectory matrix grows with the $\ell_1$ length of the
+direction (one CMF matrix product per unit step), and the walk depth of \cref{ch:delta} is a function of the length
+(\code{DEPTH_FROM_TRAJECTORY_LEN}, between $1000$ and $1500$ steps). The cap bounds both. It is measured in the real
+coordinates of the shard, not in flatland coordinates (\cref{sec:search-flatland}), because the real vector is what is
+walked.
+
+\subsection{The objective}
+For a constant $c$ and a feasible direction $\vd$, let $\delta_c(\vd)$ be the $\delta$ of the walk from $\vs$ in
+direction $\vd$, computed and identified as in \cref{ch:delta,ch:identification}. The optimisers maximise a signed
+score
+\begin{equation}\label{eq:search-objective}
+  \chsJ_c(\vd) =
+  \begin{cases}
+    \sigma\, a_c(\vd) & \text{if the attribute $a_c(\vd)$ is a finite number},\\
+    -\infty & \text{otherwise,}
+  \end{cases}
+\end{equation}
+where $a$ is the attribute named by \code{system.OPTIMIZATION_OBJECTIVE} and $\sigma=+1$ for an attribute to be
+maximised, $\sigma=-1$ for one to be minimised. The registered objectives are \code{delta} (the default),
+\code{convergence_rate} and \code{joint_delta} (\cref{ch:delta}); all three are maximised today, and the sign flip
+exists so that a future ``min'' objective needs no change in any optimiser.
+\impl{dreamer/utils/storage/optimization_objectives.py::score_record}
+
+\paragraph{Failed and unidentified directions.} The handler returns $\delta=-\infty$ when the walk fails, when the
+convergence check fails, or when no form is identified (\code{TrajectoryAttributesHandler.delta}); the evaluator also
+returns $-\infty$ when the walk raises, when a pool worker dies during it, or when a direction is outside the cone. So
+an unidentified direction is not ``bad'' but \emph{unusable}: it is never preferred to a direction with a finite
+score, and every optimiser treats it as a wall to walk around. A row that is identified only after shifting the start
+point one step (\cref{ch:identification}) scores the direction with its own $\delta$ (\code{preferred_row}).
+
+\paragraph{Scale invariance.} $\chsJ_c(k\vd)=\chsJ_c(\vd)$ for every integer $k\ge 1$ \emph{by construction}: the
+evaluator always walks $\chsprim(\vd)$ and keys the cache by the primitive ray. Longer copies of a ray are therefore
+used by the optimisers only as finer \emph{positions} for local moves (\cref{sec:search-flatland}); they never cost a
+second walk.
+
+\paragraph{Summary per shard.} Every evaluated direction is stored. The quantity reported for a (shard, constant) is
+the maximum of $\chsJ_c$ over its identified rows. The analysis-stage ranking, the seed queue of simulated annealing
+and the micro-climb all read stored rows through the same \code{score_record}, so they agree on what ``best'' means.
+Identification is required for a row to count as best, whatever the objective.
+
+\subsection{The cached evaluator}\label{sec:search-evaluator}
+All optimisers evaluate a direction through one function. For a flatland vector $z$ (\cref{sec:search-flatland}) it
+computes the primitive real ray, its trajectory id and the Tier-1 configuration fingerprint (walk depth, walk type,
+identification tolerances; \cref{ch:delta}), and then:
+\begin{enumerate}
+  \item \emph{reused / revisited}: a stored row for this constant has a matching fingerprint and the objective
+        column $\Rightarrow$ return its score, no walk;
+  \item \emph{cached walk}: another constant walked this ray in this run (handler cache of at most
+        \code{HANDLER_CACHE_SIZE} handlers, least recently used evicted) $\Rightarrow$ compute only this constant's
+        values;
+  \item \emph{new}: build the handler and walk (on the eval pool when a batch is evaluated, \cref{sec:search-concurrency}).
+\end{enumerate}
+A batch of directions is first split into these cases in the main process, and directions that share a primitive ray
+are walked once. The main process is the only writer of the shard's file and of the cache, so the cache semantics do
+not depend on the number of workers.
+\impl{dreamer/search/methods/flatland/evaluator.py::evaluate_in_flatland}
+\impl{dreamer/search/methods/flatland/parallel_eval.py::evaluate_batch}
+
+%==================================================================================================================
+\section{Flatland: the coordinates of the optimisers}\label{sec:search-flatland}
+
+The cone \eqref{eq:search-cone} may lie in a proper subspace (equality constraints, ``corridor'' shards). The
+conditioner of \cref{ch:sampling} computes an integer basis $\chsZ\in\Z^{D\times\chsdflat}$ of the lattice
+$\Z^D\cap\operatorname{span}(\chsC)$, reduced with LLL/BKZ \cite{c06:lll1982}, so that small integer coefficient
+vectors give short, well-conditioned directions. A \emph{flatland vector} $z\in\Z^{\chsdflat}$ represents the
+direction $\vd=\chsZ z$. The cone test becomes $Mz\le 10^{-9}$ with $M=A\chsZ$ precomputed (plus the strict
+fixed-sign test), and the zero vector is rejected. A stored direction is mapped back by
+$z=\operatorname{round}((\chsZ^{\top}\chsZ)^{-1}\chsZ^{\top}\vd)$, which is exact because $\vd$ lies in the lattice.
+When the shard has no equality constraints, $\chsZ$ is the identity (true for all 60 shards of pFq$(3,2,\tfrac12)$
+measured in June 2026), and flatland is the original lattice.
+\impl{dreamer/search/methods/flatland/geometry.py::FlatlandGeometry}
+
+\paragraph{The map to real space is exact.} The real vector $\chsZ z$ (and its primitive ray, whose length is
+compared with the cap) is computed in 64-bit integers only while
+$\max_{ij}|\chsZ_{ij}|\cdot\max_j|z_j|\cdot\chsdflat<2^{62}$. Every partial sum of an entry of $\chsZ z$ is then below
+$2^{62}$ in absolute value, so nothing can overflow. Otherwise the product is taken in Python's unbounded integers. The
+case is real: simulated annealing doubles a stuck vector up to \code{ANNEAL_MAX_DOUBLINGS} $=50$ times in a row
+(\cref{sec:search-sa}), so the entries of $z$ can reach $2^{50}$ times those of the seed. On a shard with a non-trivial
+basis the int64 product used to wrap silently and give a wrong ray and a wrong length (fixed by PR \#53). The cone test
+$Mz\le10^{-9}$ is done in floating point. Apart from values within the tolerance $10^{-9}$, its outcome does not change
+when $z$ is doubled, so it needs no exact arithmetic.
+\impl{dreamer/search/methods/flatland/geometry.py::FlatlandGeometry.lift}
+
+\paragraph{Local moves and angular resolution.} Every local method moves from $z$ to one of the $2\chsdflat$
+\emph{orthogonal neighbours} $z\pm e_i$ (raw, not reduced to primitive). The angle of such a move is
+\[
+  \angle(z, z\pm e_i) \approx \frac{\|e_i^{\perp}\|}{\|z\|} \le \frac{1}{\|z\|}\qquad(\|z\|\gg 1),
+\]
+where $e_i^{\perp}$ is the component of $e_i$ orthogonal to $z$. So the step size of a lattice move is set by the
+\emph{length} of the current representative, not by its ray: replacing $z$ by $2z$ (same ray, same $\chsJ$) halves the
+angle of the next move. This is the ``length doubling'' used by every method below. It is an adaptive step-size rule
+in angle, not a change of trajectory. The real-space angle differs from the flatland angle by the conditioning of
+$\chsZ$ (not at all when $\chsZ$ is the identity).
+
+\paragraph{The finest resolution.} The cap $L$ limits how finely directions can be resolved:
+\begin{lemma}\label{lem:search-min-angle}
+Two non-parallel integer vectors $\mathbf a,\mathbf b$ with $\|\mathbf a\|_2,\|\mathbf b\|_2\le L$ satisfy
+$\sin\angle(\mathbf a,\mathbf b)\ge 1/L^2$.
+\end{lemma}
+\begin{proof}
+By Lagrange's identity $\|\mathbf a\|^2\|\mathbf b\|^2-(\mathbf a\cdot\mathbf b)^2=\sum_{i<j}(a_ib_j-a_jb_i)^2$. This
+is a sum of squares of integers, non-zero because the vectors are not parallel, so it is at least $1$, and
+$\sin\angle(\mathbf a,\mathbf b)=\sqrt{\cdot}\,/(\|\mathbf a\|\|\mathbf b\|)\ge 1/L^2$.
+\end{proof}
+With $L=60$ this gives $\theta_{\min}=\arcsin(1/3600)\approx 2.78\cdot10^{-4}$ (the bound was also checked by brute
+force over all primitive vectors in dimensions 2 and 3 for small $L$). It is a lower bound on the spacing of distinct
+rays, used by SPSA as a perturbation floor (\cref{sec:search-gradient}); it does not guarantee that every perturbation
+of that size lands on a different ray.
+
+\paragraph{Snapping a real direction to the lattice.} The continuous methods hold a real direction $\mathbf y\in
+\R^{\chsdflat}$ and need an integer one. \code{snap_to_trajectory} forms the candidates
+$\operatorname{round}(\ell\,\mathbf y/\|\mathbf y\|)$ for $\ell=1,\dots,\lceil L/\|\chsZ\hat{\mathbf y}\|\rceil+1$, keeps
+those that are non-zero, in the cone and within the real-space cap, and returns the one with the largest cosine to
+$\mathbf y$ (or nothing). The result is the angle-best feasible lattice direction among these rounded multiples; it is
+not a closest-vector computation over the whole lattice.
+\impl{dreamer/search/methods/flatland/lattice.py::snap_to_trajectory}
+
+%==================================================================================================================
+\section{Hedgehog search}\label{sec:search-hedgehog}
+
+The hedgehog searcher evaluates a fixed sample of directions per shard, like a hedgehog's spines around one start
+point:
+\begin{enumerate}
+  \item sample $N=\code{NUM_TRAJECTORIES_FROM_DIM}(\chsdflat)$ distinct primitive directions with the shard sampler
+        of \cref{ch:sampling} (\code{search.SAMPLING_METHOD}, default parallel tempering \code{pt}; default count
+        $N=10^{\chsdflat}$). The sampled directions obey the sampler's bound \code{search.MAX_TRAJECTORY_LENGTH}
+        (default $60$), not \code{SEARCH_MAX_TRAJ_LEN};
+  \item for every (direction, constant) that analysis identified on this shard, decide from the stored rows and the
+        per-attribute fingerprints (\code{system.REUSE_POLICY}): no valid Tier-1 row $\Rightarrow$ walk and compute
+        Tier-1 and the configured Tier-2 attributes in one task; valid Tier-1 but missing or stale Tier-2
+        $\Rightarrow$ compute only those, from a handler seeded with the stored values; otherwise skip;
+  \item run all tasks of all shards on one stage-wide process pool and write the rows in task order.
+\end{enumerate}
+There is no objective in the loop: the hedgehog does not adapt to $\delta$. The sample is deterministic for a fixed
+\code{GLOBAL_SEED} (\cref{sec:search-repro}).
+\impl{dreamer/search/searchers/hedgehog_scan_mod.py::SearcherModV1}
+\impl{dreamer/search/methods/hedgehog_scan.py::SerialSearcher.sample_pairs}
+
+\paragraph{Why keep it.} It is embarrassingly parallel (every core is busy until the last task), it gives an unbiased
+picture of the $\delta$ landscape of a shard (useful for the Tier-2 attribute data and for checking the optimisers),
+and its cost is known in advance. Its limitations: the cost $10^{\chsdflat}$ grows exponentially with the dimension,
+it never refines around a good direction, and its resolution is that of the sampler. It does not run the micro-climb;
+it does run the shard consolidation pass (\cref{sec:search-consolidation}).
+
+%==================================================================================================================
+\section{Simulated annealing}\label{sec:search-sa}
+
+Simulated annealing (SA) \cite{c06:kirkpatrick1983,c06:metropolis1953} is RD's main optimiser. RD's version follows a
+reference implementation of the group (\code{context/resources/code/algos/annealing.py}) and combines four ideas: a
+best-of-neighbourhood proposal, Metropolis acceptance with a cooling temperature, a tabu list \cite{c06:glover1989},
+and length doubling with reseeding. It runs once per (shard, constant).
+\impl{dreamer/search/methods/annealing/annealing_scan.py::SimulatedAnnealingSearch.run}
+
+\subsection{State, neighbourhood and move}
+The state is a flatland vector $z$ (not reduced to primitive), its score $J=\chsJ_c(\chsZ z)$, a temperature $T$, a
+tabu list $\chsT$ of at most \code{ANNEAL_TABU_SIZE} recent vectors, and a doubling counter. The neighbourhood is
+\[
+  \chsN(z)=\bigl\{z\pm e_i : i=1,\dots,\chsdflat\bigr\}\cap\{\text{in the cone}\}\cap
+  \{z' : \|\chsprim(\chsZ z')\|_\star\le L\}\setminus\chsT .
+\]
+One step evaluates \emph{all} of $\chsN(z)$ (at most $2\chsdflat$ walks, as one batch) and proposes the best neighbour
+$z'=\arg\max_{\chsN(z)}\chsJ_c$. All evaluated neighbours and $z$ are then appended to $\chsT$ (truncated to the most
+recent \code{ANNEAL_TABU_SIZE} entries), and $z'$ is accepted with probability
+\begin{equation}\label{eq:search-metropolis}
+  P(\text{accept}) = \begin{cases} 1 & J' \ge J,\\ \exp\bigl((J'-J)/T\bigr) & J' < J,\end{cases}
+\end{equation}
+using a seeded uniform draw. With the $-\infty$ convention, an unidentified best neighbour ($J'=-\infty$) is never
+accepted from an identified state, and from an unidentified state ($J=-\infty$, possible only for an injected seed)
+every move is accepted.
+
+\begin{remark}
+Because the proposal is the \emph{best} neighbour rather than a random one, RD's SA is not a Metropolis--Hastings
+sampler of $\exp(\chsJ/T)$. It is a greedy local search that may take a downhill best move with probability
+\eqref{eq:search-metropolis}. The temperature is a tolerance for leaving a local maximum, not the temperature of a
+stationary distribution, and the convergence theory of annealing \cite{c06:hajek1988} does not apply as stated. The
+tabu list is what keeps the greedy move from returning to where it came from.
+\end{remark}
+
+\subsection{Temperature schedule}
+$T$ changes only after an \emph{accepted} move. After $k$ accepted moves
+\begin{equation}\label{eq:search-schedule}
+  T_k = \begin{cases} T_0/\ln(k+1) & \text{\code{log} (default)},\ k\ge 1,\\ T_0/(k+1) & \text{\code{linear}},\end{cases}
+  \qquad T_0=\text{\code{ANNEAL_T0}}=1 .
+\end{equation}
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+$k$ & 0 & 1 & 2 & 10 & 500\\
+\midrule
+\code{log} & 1.000 & 1.443 & 0.910 & 0.417 & 0.161\\
+\code{linear} & 1.000 & 0.500 & 0.333 & 0.091 & 0.002\\
+\bottomrule
+\end{tabular}
+\end{center}
+Consequences for the defaults (checked numerically):
+\begin{itemize}
+  \item With \code{log}, $T_1=1/\ln 2>T_0$: the first accepted move \emph{raises} the temperature.
+  \item With \code{log}, $T\le$ \code{ANNEAL_TMIN} $=10^{-4}$ would need $k\ge e^{10^4}-1$ accepted moves, so the stop
+        is always the move budget \code{ANNEAL_MAX_ITERS} $=500$ (or a safety net). With \code{linear} it would need
+        $k\ge 9999$, again beyond the budget. \code{ANNEAL_TMIN} is only a safety net.
+  \item At the end of a default run $T_{500}\approx0.161$, so a $\delta$ drop of $0.01$, $0.05$, $0.1$ or $0.3$ is
+        still accepted with probability $0.94$, $0.73$, $0.54$ or $0.16$. On the $\delta$ scale of pFq CMFs, where the
+        best $\delta$ values of a shard typically differ by a few tenths, SA stays exploratory to the end. The
+        refinement of the final answer is left to the micro-climb (\cref{sec:search-microclimb}).
+\end{itemize}
+The logarithmic schedule is the classical one for which annealing converges to a global optimum when the constant is
+large enough \cite{c06:geman1984,c06:hajek1988}; RD keeps it from the reference implementation.
+\textbf{[check, open question for the authors: was $T_0=1$ with the \code{log} schedule chosen for the $\delta$
+scale (if so, on which CMFs and by what criterion), or taken over unchanged from the reference implementation? No
+record of a tuning exists in \code{context/}.]}
+
+\subsection{Length doubling, reseeding and termination}
+When the best neighbour is rejected, or when $\chsN(z)$ is empty, SA replaces $z$ by $2z$ (same ray; the next
+neighbourhood is twice as fine, \cref{sec:search-flatland}) and increments the doubling counter; an accepted move
+resets it. Accepted vectors are not reduced either, so between reseeds the angular step size of SA never increases:
+SA starts coarse and refines where it is rejected. Once $2^j\|z\|$ exceeds the cap all neighbours are filtered out, and
+the remaining doublings cost no walks (their real-space images are computed exactly however large $z$ grows,
+\cref{sec:search-flatland}). After \code{ANNEAL_MAX_DOUBLINGS} consecutive doublings SA \emph{reseeds}: it
+takes the next candidate of the seed queue, clears the tabu list, and continues with the same temperature and move
+budget.
+
+\paragraph{Seed queue.} The initial seed and every reseed come from one queue:
+\begin{enumerate}
+  \item the shard's stored identified rows for $c$ (usually the analysis stage's) with a finite score, the same start
+        point and an exact flatland preimage, ordered by score (best first, ties by trajectory id);
+  \item then \code{ANNEAL_RESERVOIR_SIZE} fresh directions from the shard sampler, shortest ($\ell_2$) first.
+\end{enumerate}
+A candidate is skipped if its ray was already used as a seed or accepted as a position in this run, or if none of its
+neighbours is inside the cone and the cap (such a seed would only double and reseed); otherwise it is walked and used
+if it identifies $c$. When no candidate qualifies at the start, the constant is skipped (\code{NoInitialIdentification}).
+\impl{dreamer/search/methods/annealing/annealing_scan.py::SimulatedAnnealingSearch._select_seed}
+
+\paragraph{Why this seeding.} Until October 2026 SA seeded only from the reservoir. The reservoir is deterministic per
+shard and often clustered in one part of the cone, so shards where analysis had identified 60--75\,\% of its
+trajectories got no annealing at all, and every reseed returned the original seed. Seeding from the stored rows was
+added with PR \#10; on 12 searched 5-dimensional shards SA then did better on 6 and equally well on 5
+(\code{context/IDEAS_INDEX.md}, C4).
+
+\paragraph{Termination.} The run stops at the first of: \code{ANNEAL_MAX_ITERS} accepted moves; $T\le$
+\code{ANNEAL_TMIN}; \code{ANNEAL_MAX_TOTAL_STEPS} loop iterations (accepted, rejected and doubling steps); or
+\code{ANNEAL_MAX_RESEEDS} consecutive reseeds that found no candidate. The last two are safety nets added after a
+12-hour stall in June 2026 (a seed whose whole neighbourhood was outside the cap doubled and reseeded without end).
+
+\begin{algorithm}[ht]
+\caption{Simulated annealing for one (shard, constant)}\label{alg:search-sa}
+\begin{algorithmic}[1]
+\Require seed queue $Q$, cap $L$, knobs of \cref{tab:search-sa-knobs}
+\State $z\gets$ injected seed if valid, else the first usable candidate of $Q$;\ $J\gets\chsJ_c(z)$
+\State $T\gets T_0$;\ $k\gets 0$;\ $\chsT\gets[z]$;\ $m\gets 0$ \Comment{$k$ accepted moves, $m$ doublings}
+\While{$k<k_{\max}$ \textbf{and} $T>T_{\min}$ \textbf{and} steps $\le$ step cap}
+  \State $\chsN\gets\{z\pm e_i\}$ in the cone, within $L$, not in $\chsT$
+  \If{$\chsN=\emptyset$}
+     \If{$m\ge m_{\max}$} \State reseed from $Q$: $z\gets$ next candidate, $\chsT\gets[z]$, $m\gets0$
+     \Else \State $z\gets 2z$, $m\gets m+1$
+     \EndIf
+     \State \textbf{continue}
+  \EndIf
+  \State evaluate $\chsN$ as one batch; $z'\gets\arg\max_{\chsN}\chsJ_c$; append $\chsN$ and $z$ to $\chsT$
+  \If{$J'\ge J$ \textbf{or} $u<\exp((J'-J)/T)$ with $u\sim U(0,1)$}
+     \State $z\gets z'$, $J\gets J'$, $k\gets k+1$, $m\gets0$, $T\gets T_k$
+  \ElsIf{$m\ge m_{\max}$}
+     \State reseed from $Q$ (stop after \code{ANNEAL_MAX_RESEEDS} consecutive failures)
+  \Else
+     \State $z\gets 2z$, $m\gets m+1$
+  \EndIf
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{p{0.40\textwidth}p{0.11\textwidth}p{0.40\textwidth}}
+\toprule
+Knob (\code{config.search}) & Default & Effect\\
+\midrule
+\code{ANNEAL_T0} & $1.0$ & initial temperature $T_0$\\
+\code{ANNEAL_SCHEDULE} & \code{log} & \eqref{eq:search-schedule}; \code{log} or \code{linear}\\
+\code{ANNEAL_MAX_ITERS} & $500$ & accepted moves $k_{\max}$; the actual stop condition\\
+\code{ANNEAL_TMIN} & $10^{-4}$ & $T_{\min}$; never reached with the defaults\\
+\code{ANNEAL_TABU_SIZE} & $70$ & tabu list length (reference: $14\cdot5$)\\
+\code{ANNEAL_MAX_DOUBLINGS} & $50$ & $m_{\max}$, consecutive doublings before a reseed\\
+\code{ANNEAL_MAX_TOTAL_STEPS} & $10\,000$ & step cap: all loop iterations\\
+\code{ANNEAL_MAX_RESEEDS} & $5$ & consecutive failed reseeds before stopping\\
+\code{ANNEAL_RESERVOIR_SIZE} & $10$ & fresh samples appended to the seed queue\\
+\code{ANNEAL_NUM_EVAL_WORKERS} & $0$ & eval-pool cap ($0$ = the shard's whole core budget)\\
+\code{ANNEAL_LOOKAHEAD} & \code{auto} & speculative next-step walks (\cref{sec:search-concurrency})\\
+\code{ANNEAL_CONCURRENT_SHARDS} & $0$ & shards at once ($0$ = automatic, $1$ = sequential)\\
+\code{ANNEAL_WORKERS_PER_SHARD} & $0$ & workers per shard process ($0$ = automatic)\\
+\code{ANNEAL_OVERSUBSCRIBE} & $1.25$ & total workers $\le$ cores $\times$ this factor\\
+\code{SEARCH_MAX_TRAJ_LEN}, \code{SEARCH_TRAJ_NORM} & $60$, \code{l2} & length cap shared by the optimisers\\
+\bottomrule
+\end{tabular}
+\caption{Simulated-annealing knobs. The \code{SA_*} knobs belong to the small-angle search, not to simulated
+annealing.}\label{tab:search-sa-knobs}
+\end{table}
+
+\paragraph{Cost.} A step costs at most $2\chsdflat$ walks: mostly new walks early on, mostly cache hits after a reseed
+into an explored region. A run costs at most $2\chsdflat\cdot$\code{ANNEAL_MAX_TOTAL_STEPS} walks and in practice a
+few hundred to a few thousand per (shard, constant) (4285 rows for four 2F1 shards with 500 accepted moves each,
+laptop, November 2026). A step waits for its slowest walk; walk times within a shard spread about $7\times$, which is
+what the look-ahead below exploits.
+
+\paragraph{Why simulated annealing.} SA needs no gradient (the objective is piecewise constant on the lattice and
+$-\infty$ on unidentified cells), uses each step's $2\chsdflat$ walks as one parallel batch, can leave a local maximum,
+and refines its own step size through doubling. The alternatives are implemented and kept
+(\cref{sec:search-gradient,sec:search-genetic}). A replica-exchange (parallel tempering) variant
+\cite{c06:hukushima1996} was built in November 2026 to use more cores per shard; it lost to $K$ independent chains on
+synthetic landscapes and showed no significant difference on a real 2F1 A/B test (sign test $p\approx0.77$), and it
+was dropped in favour of running several shards at once (\code{IDEAS_INDEX.md} C2, C3). No head-to-head benchmark of
+SA against the other optimisers on real CMFs is recorded in \code{context/}.
+\textbf{[check, open question for the authors: does the paper claim that SA is the best searcher? If it does, a
+benchmark is needed: SA against the GA, SPSA and the hedgehog on the same real-CMF shards, at equal walk budget,
+comparing the best $\delta$ per (shard, constant). If it does not, this paragraph should say only that SA is the
+optimiser used in the project's runs.]}
+
+%==================================================================================================================
+\section{Look-ahead and concurrent shards}\label{sec:search-concurrency}
+
+\subsection{Pools}
+An optimiser evaluates batches on a per-shard \emph{eval pool} created once per shard (the shard and the start point
+are sent to the workers once). Its size is the method's \code{*_NUM_EVAL_WORKERS} capped by the core budget
+($0$ = the whole budget); one worker or fewer means serial evaluation in the main process. The hedgehog uses one
+stage-wide pool instead. Pools are resilient: a dead worker's task is re-run, and a walk whose worker dies even when
+run alone counts as a failed walk ($-\infty$).
+\impl{dreamer/search/methods/flatland/parallel_eval.py::make_shared_eval_pool}
+
+\subsection{Speculative look-ahead}
+A step of SA has at most $2\chsdflat$ walks and must see all of them before it can move. Workers therefore idle beyond
+the step's walks and while the step waits for its slowest walk. The \emph{look-ahead} fills idle workers with walks of
+the next step:
+\begin{enumerate}
+  \item After this step the center is either one of the current neighbours (accepted) or $2z$ (rejected, while
+        doubling is allowed; a reseed is not predicted). For each possible center, its next neighbourhood is predicted
+        with the same filters and with $\chsT$ extended by this step's neighbours and $z$. A full look-ahead has at most
+        $2\chsdflat(2\chsdflat+1)$ walks.
+  \item The groups are ranked from the results known so far: (1) the best known neighbour; (2) $2z$, if that neighbour
+        is worse than $z$ (a rejection is then likely); (3) the neighbours not yet known; (4) the other known
+        neighbours, best first; (5) $2z$, if not yet placed. The ranking is redone after each finished walk.
+  \item Speculative walks go only into idle workers (the pool's free slots, read live) and are parked, never written.
+        When a later batch asks for a speculated ray, the parked walk is taken (and waited for if still running).
+        Unclaimed finished walks are dropped after two steps.
+\end{enumerate}
+\code{ANNEAL_LOOKAHEAD} is \code{off}; \code{on} (whenever the pool has more than one worker); or \code{auto} (default:
+when the pool's requested size exceeds $\chsdflat$).
+\impl{dreamer/search/methods/flatland/parallel_eval.py::WalkPrefetcher}
+\impl{dreamer/search/methods/annealing/annealing_scan.py::_ranked_next_groups}
+
+\begin{proposition}\label{prop:search-lookahead}
+If each ray's identification outcome is fixed, the look-ahead changes neither the search path nor the written rows.
+\end{proposition}
+\begin{proof}
+A batch commits its results (row, cache entry, returned score) after all its walks are in, in the batch's own order,
+whether a walk was dispatched now or taken from the prefetcher. Speculated walks that are never requested are never
+committed. SA's decisions depend only on the returned scores and on its seeded RNG, whose draws happen at the same
+points. Hence the sequence of states, RNG draws and rows is the same as without speculation.
+\end{proof}
+The hypothesis matters. Identification uses the shard's shared $(p,q)$ form cache (\cref{ch:identification}), which
+the workers fill in timing order, so a ray can identify, or identify with $(-p,-q)$, depending on which forms were
+cached when it was walked. This ``cache race'' was seen on one shard out of eight in the Zeus measurements
+(\code{investigations/sa_idle_cores/cache_race_example_2026-11-24.md}); it does not come from the look-ahead itself.
+
+\subsection{Several shards at once}
+Shards are independent searches: each has its own seed queue, its own RNG stream (derived from its shard id), its own
+$(p,q)$ cache and its own output file. Running $K$ of them side by side therefore changes no shard's rows (with the
+same caveat), and the run takes about $\lceil \#\text{shards}/K\rceil$ shard-times. With $C$ cores (the search core
+budget), $n$ shards and $D$ the largest CMF dimension,
+\begin{equation}\label{eq:search-plan}
+\begin{gathered}
+  W=\min\bigl(C,\ \max(D+1,\ \lfloor C/n\rfloor)\bigr),\qquad
+  K=\min\bigl(n,\ \bigl\lfloor \lfloor \rho C\rfloor / W\bigr\rfloor,\ K_{\mathrm{mem}}\bigr),\\
+  W'=\max(W,\lfloor C/K\rfloor),
+\end{gathered}
+\end{equation}
+where $\rho$ is \code{ANNEAL_OVERSUBSCRIBE} and $K_{\mathrm{mem}}$ is the number of shard processes (each with one
+worker) that fit in memory. Each of the $K$ shard processes gets $W'$ cores and $1/K$ of the memory budget for its own
+eval pool. \code{ANNEAL_WORKERS_PER_SHARD} overrides $W$; \code{ANNEAL_CONCURRENT_SHARDS} fixes $K$ (then
+$W'=\lfloor C/K\rfloor$); $K=1$ runs the shards one after another in the main process. Examples with memory not
+limiting (checked against the code): $C=128$, $D=5$, 18 shards $\Rightarrow K=18$, $W'=7$; 3 shards $\Rightarrow
+K=3$, $W'=42$; $C=24$, 8 shards $\Rightarrow K=5$, $W'=6$ (30 workers on 24 cores).
+\impl{dreamer/search/searchers/shard_concurrency.py::plan_shards}
+
+\paragraph{Why these numbers (R3, R26).} A single SA shard gains little from many workers: a 5-D shard with $D+1=6$
+workers was as fast as with 9 and did $1.7\times$ more work per core than with 18, and halving a shard's workers made it
+only 5--31\,\% slower. More shards with small pools is the better use of the cores (laptop: 3F2, 4 shards,
+$1.32\times$ faster than sequential, identical rows). Oversubscription lets the extra workers use the cores that one
+shard leaves idle, but only when the look-ahead gives them work. On Zeus (3F2, 8 shards, 24 workers, two rounds), the
+time per shard relative to ``look-ahead on, $\rho=1$'' was $0.78$ (look-ahead off, $\rho=1$), $0.65$ (on, $\rho=1.25$)
+and $0.77$ (on, $\rho=1.5$), for about 20\,\% more memory; without look-ahead, $\rho>1$ gave nothing. Hence the defaults
+$\rho=1.25$ and look-ahead \code{auto} (\code{investigations/sa_idle_cores/README.md}). A single worker pool shared by
+all shards (R23) would recover about 3.5\,\% of the core time and is on hold.
+
+\paragraph{Crash recovery (R34).} Every shard runs in its own one-process executor. If that process dies (e.g.\ killed
+for memory), only its shard is re-queued at the front and restarted, with an eval pool that starts at one worker; after
+\code{MAX_SHARD_ATTEMPTS} $=2$ deaths it is reported as failed. The re-run seeds only from the rows the shard's file had
+\emph{before} its first attempt (the killed attempt's rows still serve as cached walks), so it performs the same search
+as an uninterrupted run; this was confirmed byte for byte on 12 shard files.
+\impl{dreamer/search/searchers/shard_concurrency.py::run_shards}
+
+%==================================================================================================================
+\section{Micro-climb finalisation}\label{sec:search-microclimb}
+
+Every optimiser ends a shard with a method-independent endgame on its best rows (\code{ENABLE_MICRO_HILL_CLIMB},
+default on). For each constant it reads the shard's identified rows, takes the best score $J^\ast$ and every row whose
+score rounds to the same two decimals, maps each to flatland and climbs from it:
+\begin{description}
+  \item[Phase A (orthogonal climb).] Evaluate the in-cone, capped neighbours $z\pm e_i$; move to the best one if it is
+        identified and beats the current score by more than $\varepsilon$; repeat until none does. The end point is a
+        \emph{discrete local maximum}: no single lattice step improves it.
+  \item[Phase B (resolution doubling).] Probe the fan $\{2^jz\pm e_i : j=1,\dots,K,\ i=1,\dots,\chsdflat\}$ with
+        \begin{equation}\label{eq:search-K}
+          K=\max\bigl(1,\lceil\log_2(L/\|\chsprim(z)\|_\star)\rceil\bigr),
+        \end{equation}
+        where each probe is treated as a real direction and snapped to the lattice (so its length is cut to at most
+        $L$). Level $j$ deviates from $z$ by an angle of at most about $1/(2^j\|z\|)$, so $K$ is the level at which the
+        probe reaches the finest resolution the cap allows; there is no separate round count. Rays equal to $z$,
+        duplicates and rays this climb already probed are dropped. The whole fan is one parallel batch. If a ray
+        improves by more than $\varepsilon$, move there and return to Phase A; otherwise stop.
+\end{description}
+Here $\varepsilon=10^{-9}$ (\code{_IMPROVE_EPS}). Each climb strictly increases a finite score over the finite set
+$\chsF$, so it terminates. The tied anchors are climbed concurrently, one round of all active climbs per batch. This
+gives the same result per anchor as climbing them one by one (a climb's moves depend only on its own candidates'
+scores, read from the shared cache) while keeping the pool busy. New rows are appended to the shard file.
+\impl{dreamer/search/methods/flatland/discrete_local_max.py::parallel_micro_climb}
+\impl{dreamer/search/searchers/micro_climb_finalize.py::finalize_best_trajectories}
+
+\paragraph{Why.} Every optimiser maximises a function that is constant on lattice cells and known only at the points
+it visited. The micro-climb certifies that the reported best is a local maximum at the resolution $L$ and recovers peaks
+that sit between the coarse rays of the search (Phase B), at a cost of $O(\chsdflat K)$ walks per round. It does not
+make the result a global maximum.
+
+\section{Shard consolidation}\label{sec:search-consolidation}
+After the micro-climb (and after the hedgehog), every identified row of the shard is offered the identified forms
+found on the shard's \emph{other} rows (all of them; \code{CONSOLIDATION_MAX_FORMS} caps their number). A form enters
+only if it passes every identification check on that row's own stored walk columns (\cref{ch:identification}), and it
+replaces the row's form only if its $\delta$ is higher by more than $10^{-9}$, so a row's $\delta$ never decreases.
+The reason is order dependence: with parallel workers a trajectory sees only the forms found before it, and a form
+found elsewhere can give a much larger $\delta$ on it (4F3$(\tfrac12)$ shard 4140: $\delta=-0.070$ with its own form,
+$+0.152$ with a sibling's form whose $P,Q$ share a factor of size $10^{877}$ at depth 1000). Switched off with
+\code{CONSOLIDATE_SHARD_FORMS} $=$ \code{False}.
+\impl{dreamer/search/searchers/shard_consolidation.py::consolidate_shard}
+
+%==================================================================================================================
+\section{Gradient-type methods and small-angle search}\label{sec:search-gradient}
+
+Of the three methods in this section only hybrid SPSA is maintained. Gradient ascent and small-angle search are
+\emph{deprecated} (2026-12-21, PR \#57): constructing \code{GradientAscentMod} or \code{SmallAngleSearchMod} emits a
+\code{DeprecationWarning} that names \code{SimulatedAnnealingMod} or \code{HybridSPSAMod} as the replacement, and
+both are to be removed in dreamer v2. Their descriptions are kept below, with the defects behind the decision.
+\impl{dreamer/utils/deprecation.py::warn_deprecated}
+
+$\delta$ is a continuous function of the direction's angle away from walls (\cref{ch:delta}). This motivates methods
+that hold a real direction $\mathbf y\in\R^{\chsdflat}$, estimate a gradient, and snap each iterate to the lattice
+(\cref{sec:search-flatland}). On the lattice the function they actually see, $\chsJ_c(\operatorname{snap}(\mathbf y))$,
+is piecewise constant, so all of them stop on lattice-based criteria and finish with the Phase-A climb of
+\cref{sec:search-microclimb}. All three methods of this section seed from the reservoir only (the shortest identifying
+sample, or an injected seed), not from the stored rows as SA does.
+
+\subsection{Gradient ascent (deprecated)}
+\begin{enumerate}
+  \item \emph{Gradient by forward differences in angle.} For each axis $i$, rotate $\mathbf y$ by
+        $h=$ \code{GRAD_FD_ANGLE} $=0.1$ rad toward $e_i$ in the plane of $\mathbf y$ and $e_i$ (length preserved),
+        snap, evaluate, and set $g_i=(\chsJ_i-\chsJ)/h$. A probe that cannot be snapped or is unidentified gives
+        $g_i=0$. The probes are one parallel batch of up to $\chsdflat$ walks. The true angle between a snapped probe
+        and the current lattice point differs from $h$; the code divides by $h$.
+  \item \emph{Update.} An optimiser (\code{GRAD_VARIANT}) turns $g$ into a step $\Delta$: vanilla $\Delta=g$; momentum
+        $v\gets\beta v+g$, $\Delta=v$ \cite{c06:polyak1964}; RMSprop $s\gets\beta_2s+(1-\beta_2)g^2$,
+        $\Delta=g/(\sqrt s+\epsilon)$ \cite{c06:tieleman2012}; Adam (default) $m\gets\beta_1m+(1-\beta_1)g$,
+        $s\gets\beta_2s+(1-\beta_2)g^2$, $\Delta=\hat m/(\sqrt{\hat s}+\epsilon)$ with $\hat m=m/(1-\beta_1^t)$,
+        $\hat s=s/(1-\beta_2^t)$ \cite{c06:kingma2015}. Then $\mathbf y'=\mathbf y+\eta\Delta$ with
+        $\eta=$ \code{GRAD_LR}, halving $\eta$ up to five times until $\operatorname{snap}(\mathbf y')$ exists.
+  \item \emph{Stop} when the snapped step returns the current lattice point or nothing (no improving move at this
+        resolution), after \code{GRAD_PATIENCE} steps without a gain above \code{GRAD_IMPROVE_THRESHOLD}, or after
+        \code{GRAD_MAX_STEPS} steps.
+  \item \emph{Unidentified iterates} climb a ladder: keep the last identified direction (up to \code{GRAD_SKIP_LIMIT}
+        times), then double it (up to \code{GRAD_MAX_DOUBLINGS} times), then ``diffract'': try up to
+        \code{GRAD_DIFFRACT_TRIES} random directions $\cos\alpha\,\mathbf b+\sin\alpha\,\|\mathbf b\|\,\mathbf k$
+        around the last identified $\mathbf b$, with $\mathbf k$ a random unit vector and $\alpha\sim U(h,\pi/3)$ (the
+        angle to $\mathbf b$ is only roughly $\alpha$, since $\mathbf k$ is not made orthogonal to $\mathbf b$). If none
+        identifies, the constant is abandoned (\code{SearchStalled}). The optimiser state is reset after each
+        recovery.
+\end{enumerate}
+Since $\chsJ(2z)=\chsJ(z)$, the doubling rung evaluates the same ray again; its only effect is to double
+$\|\mathbf y\|$, which halves the angle of the next update.
+
+\paragraph{Why it is deprecated.} Three defects, all visible above: (i) the doubling rung of the recovery ladder
+re-evaluates the same ray, so it spends a recovery step without new information; (ii) the diffraction kick is not orthogonal to
+$\mathbf b$, so its angle is only roughly the drawn $\alpha$; (iii) the forward difference divides by the nominal angle
+$h$, not by the angle between the snapped probe and the current lattice point, so the gradient estimate is mis-scaled
+by a factor that differs from axis to axis. Hybrid SPSA needs two walks per step instead of $\chsdflat$ and does not
+have these defects.
+\impl{dreamer/search/methods/gradient_ascent/grad_ascent_scan.py::GradientAscentSearch}
+\impl{dreamer/search/methods/gradient_ascent/optimizers.py::optimizer_for}
+
+\subsection{Hybrid SPSA with Adam}
+Forward differences cost $\chsdflat$ walks per step. Simultaneous perturbation stochastic approximation (SPSA)
+\cite{c06:spall1992} estimates the whole gradient from two:
+\begin{equation}\label{eq:search-spsa}
+  \hat g_k=\frac{\chsJ(\operatorname{snap}(\mathbf u+c_k\boldsymbol\Delta))-\chsJ(\operatorname{snap}(\mathbf u-c_k\boldsymbol\Delta))}{2c_k}\,\boldsymbol\Delta,
+  \qquad \boldsymbol\Delta\in\{-1,+1\}^{\chsdflat}\ \text{uniform},\quad \mathbf u=\mathbf y/\|\mathbf y\| .
+\end{equation}
+For a smooth $f$, $\mathbb E_{\boldsymbol\Delta}[\hat g]=\nabla f+O(c^2)$ because $\mathbb E[\Delta_i\Delta_j]=\delta_{ij}$
+(checked exactly, by averaging over all $2^4$ sign vectors for a test function). The perturbation size is
+$c_k=\max\bigl(c_0/(k+1)^{\gamma},\theta_{\min}\bigr)$ with $c_0=$ \code{SPSA_C0} $=0.2$, $\gamma=$ \code{SPSA_GAMMA}
+$=0.101$ (Spall's recommended value \cite{c06:spall1998}) and $\theta_{\min}=\arcsin(1/L^2)$ from
+\cref{lem:search-min-angle}. A draw is retried (up to \code{SPSA_PROBE_RETRIES} draws) when a probe cannot be snapped,
+when both probes snap to the same point, or when a probe is unidentified. $\hat g$ is fed to Adam (\code{SPSA_BETA1},
+\code{SPSA_BETA2}, \code{SPSA_EPSILON}), whose first moment smooths the noisy estimate. The step $\eta\Delta$
+($\eta=$ \code{SPSA_LR}) is applied to the \emph{unit} direction,
+\begin{equation}\label{eq:search-spsa-step}
+  \mathbf y\;\gets\;\mathbf u+\eta\Delta,\qquad \mathbf u=\mathbf y/\|\mathbf y\|,
+\end{equation}
+and the result is snapped; only its angle matters.
+
+The macro phase stops (``stalls'') when no usable probe pair is found, when $\|\eta\Delta\|<\theta_{\min}$, when the
+step leaves the cone, when the new lattice point was visited in the last \code{SPSA_LOOP_WINDOW} steps (momentum
+circling a peak), when the new point is unidentified, or after \code{SPSA_MAX_STEPS} steps. It then always runs the
+Phase-A climb with threshold \code{SPSA_IMPROVE_FALLBACK}. Unlike gradient ascent, it never abandons a constant once
+seeded.
+\impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch}
+
+\begin{remark}[Why the step is applied to $\mathbf u$]
+The probes of \eqref{eq:search-spsa} perturb the unit vector $\mathbf u$, so $\hat g$, Adam's moments and the step
+$\mathbf v=\eta\Delta$ are all in units of the unit sphere. By \eqref{eq:search-spsa-step} the direction turns by the
+angle $\theta$ between $\mathbf u$ and $\mathbf u+\mathbf v$, with $\tan\theta=\|\mathbf v_\perp\|/(1+\mathbf v\cdot\mathbf
+u)$ ($\mathbf v_\perp$ the part of $\mathbf v$ orthogonal to $\mathbf u$). So $\theta=\|\mathbf v_\perp\|+O(\|\mathbf
+v\|^2)$, and $\sin\theta\le\|\mathbf v\|$ when $\|\mathbf v\|<1$: the turn is the step size in radians, whatever
+$\|\mathbf y\|$ is. In particular the stall test $\|\eta\Delta\|<\theta_{\min}$ compares two angles: when it fires, the step
+turns the direction by at most $\arcsin\theta_{\min}\approx\theta_{\min}$, the spacing bound of
+\cref{lem:search-min-angle}. Until December 2026 the step was added to $\mathbf y$ itself, whose length is that of the
+seed's flatland vector; the turn was then about $\|\eta\Delta\|/\|\mathbf y\|$, so a long seed made SPSA take steps
+$\|\mathbf y\|$ times smaller than intended and the stall test compare a length with an angle (fixed by PR \#56).
+\end{remark}
+\impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._apply_step}
+
+\subsection{Small-angle search (deprecated)}
+The oldest optimiser, a steepest-move climb on the orthogonal neighbours. From a seed (the first identifying reservoir
+sample by $\ell_2$ length, out of \code{SA_RESERVOIR_SIZE}, or an injected seed) it repeats up to \code{SA_MAX_DEPTH}
+times: evaluate all in-cone neighbours $z\pm e_i$ (raw, not reduced) as one batch; if none is inside or all score
+$-\infty$, double $z$ (at most \code{SA_MAX_DOUBLINGS} times in a row, then stop); otherwise move to the best neighbour
+\emph{even if it is worse} than $z$, and stop after \code{SA_PATIENCE} moves in a row whose gain is below
+\code{SA_IMPROVE_THRESHOLD}. There is no tabu list, so it can oscillate between two points until its patience runs out,
+and it does not apply the length cap $L$ to its neighbours.
+
+\paragraph{Why it is deprecated.} The two properties just stated are the reasons: without a tabu list the forced move
+to a worse neighbour can oscillate between two points until the patience runs out, and without the length cap the neighbours of a doubled vector (whose primitive rays are
+about as long as the vector) can be longer than $L$, so it walks directions whose cost the cap exists to bound
+(\cref{sec:search-objective}). Simulated annealing is the same best-neighbour move with
+a tabu list, the cap and a controlled acceptance of downhill moves.
+\impl{dreamer/search/methods/small_angle/small_angle_scan.py::SmallAngleSearch}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Knob (\code{config.search}) & Default & Role\\
+\midrule
+\code{GRAD_VARIANT} & adam & optimiser: vanilla, momentum, rmsprop, adam\\
+\code{GRAD_LR} & 1.0 & step scale $\eta$\\
+\code{GRAD_MOMENTUM} & 0.9 & $\beta$ of momentum\\
+\code{GRAD_BETA1}, \code{GRAD_BETA2} & 0.9, 0.999 & Adam / RMSprop moment decays\\
+\code{GRAD_EPSILON} & $10^{-8}$ & denominator guard\\
+\code{GRAD_FD_ANGLE} & 0.1 & probe angle $h$ (rad)\\
+\code{GRAD_MAX_STEPS} & 1000 & safety cap on steps\\
+\code{GRAD_PATIENCE} & 3 & non-improving steps before stopping\\
+\code{GRAD_IMPROVE_THRESHOLD} & $10^{-3}$ & gain that counts as improvement\\
+\code{GRAD_SKIP_LIMIT} & 3 & skips before doubling\\
+\code{GRAD_MAX_DOUBLINGS} & 2 & doublings before diffraction\\
+\code{GRAD_DIFFRACT_TRIES} & 5 & diffraction attempts before giving up\\
+\code{GRAD_RESERVOIR_SIZE} & 10 & reservoir samples for the seed\\
+\midrule
+\code{SPSA_C0}, \code{SPSA_GAMMA} & 0.2, 0.101 & $c_k=c_0/(k+1)^\gamma$, floored at $\theta_{\min}$\\
+\code{SPSA_LR} & 0.5 & step scale $\eta$\\
+\code{SPSA_BETA1}, \code{SPSA_BETA2} & 0.9, 0.999 & Adam moment decays\\
+\code{SPSA_EPSILON} & $10^{-8}$ & Adam denominator guard\\
+\code{SPSA_MAX_STEPS} & 1000 & safety cap on macro steps\\
+\code{SPSA_LOOP_WINDOW} & 10 & history length for loop detection\\
+\code{SPSA_PROBE_RETRIES} & 4 & fresh $\boldsymbol\Delta$ draws per step\\
+\code{SPSA_IMPROVE_FALLBACK} & $10^{-5}$ & gain threshold of the final climb\\
+\code{SPSA_RESERVOIR_SIZE} & 10 & reservoir samples for the seed\\
+\midrule
+\code{SA_MAX_DEPTH} & 50 & small angle: maximum moves\\
+\code{SA_IMPROVE_THRESHOLD} & $10^{-3}$ & small angle: gain that counts\\
+\code{SA_PATIENCE} & 5 & small angle: non-improving moves\\
+\code{SA_MAX_DOUBLINGS} & 10 & small angle: doublings in a row\\
+\code{SA_RESERVOIR_SIZE} & 10 & small angle: reservoir samples\\
+\midrule
+\code{GRAD_/SPSA_/SA_NUM_EVAL_WORKERS} & 0 & eval-pool caps (0 = all cores)\\
+\bottomrule
+\end{tabular}
+\caption{Knobs of the gradient-type and small-angle methods.}
+\end{table}
+
+%==================================================================================================================
+\section{Genetic search}\label{sec:search-genetic}
+
+The genetic algorithm (GA) \cite{c06:holland1975} evolves a population of flatland vectors, following the group's
+reference implementation (\code{context/resources/code/algos/genetic.py}). The current version is
+\code{GeneticSearch}, run by \code{GeneticSearchModV2}:
+\begin{enumerate}
+  \item \emph{Sizes.} Population $P=\max(2,\ \code{GA_POPULATION_SIZE}(\chsdflat))$, default $20+2\chsdflat$;
+        generations $G=\code{GA_GENERATIONS}(\chsdflat)$, default $15+3\chsdflat$ (each knob may also be an integer).
+  \item \emph{Initial population.} The injected seed if valid, then the valid vectors among $\max(3P,10)$ sampled
+        directions (non-zero, in the cone, within $L$), then random $\pm1$ mutations of these. No identification is
+        required. If nothing is valid, the constant is skipped (\code{NoInitialPopulation}).
+  \item \emph{Generation.} Sort by score; keep the top $E=\max(1,\lfloor\code{GA_ELITE_FRACTION}\cdot P\rfloor)$
+        elites with their scores; fill the rest with children of two elites drawn uniformly with replacement:
+        single-point crossover with probability \code{GA_CROSSOVER_PROB} (else copies of the parents), then mutation.
+        The first child uses refine probability $0.7$, the second $0.3$ (hard-coded, as in the reference).
+  \item \emph{Mutation.} Refine mode: $z\gets 2z$, then add $\pm1$ to each coordinate with probability
+        \code{GA_REFINE_COORD_PROB} (at least one coordinate changes) --- a move at half the angle
+        (\cref{sec:search-flatland}). Coarse mode: add a uniform integer in $[-s,s]$, $s=$ \code{GA_MUTATION_STEP}, to
+        each coordinate with probability \code{GA_MUTATION_PROB}.
+  \item \emph{Repair.} An invalid child is replaced by a valid freshly sampled direction (up to
+        $3\cdot$\code{GA_MAX_RETRIES} rounds of 5 samples); otherwise it is kept and scores $-\infty$.
+  \item \emph{Evaluation and stop.} The new children of a generation are one parallel batch. The GA stops after $G$
+        generations, or after $\max(\lfloor 0.1G\rfloor,5)$ generations in a row in which the best score changed by less
+        than $10^{-7}$.
+\end{enumerate}
+\impl{dreamer/search/methods/genetic_search/genetic_scan.py::GeneticSearch}
+
+The GA explores more globally than the local methods (crossover mixes coordinates of distant elites) and its batches
+are $P-E$ walks wide, but it has no step-size control other than the refine mutation, and it needs many evaluations
+per generation.
+
+\paragraph{Legacy GA.} \code{GeneticSearchMethod} (\code{methods/genetic.py}, run by \code{GeneticSearchMod}) is the
+earlier version. It works in the original coordinates instead of flatland, draws from the global \code{random} and
+NumPy generators, scores invalid trajectories as $-2$, uses \code{GA_REFINE_PROB} for both children and
+\code{GA_MAX_NO_IMPROVEMENT_COUNT_RETRY} as a retry budget, and predates the current identification and precision
+fixes. It is deprecated (it warns) and is to be removed in dreamer v2. \code{GA_REFINE_PROB} and
+\code{GA_MAX_NO_IMPROVEMENT_COUNT_RETRY} have no effect on the current GA.
+\impl{dreamer/search/methods/genetic.py::GeneticSearchMethod}
+
+%==================================================================================================================
+\section{Injected seeds and reproducibility}\label{sec:search-repro}
+
+\paragraph{Injected seeds.} A user can give a starting direction (\code{initial_trajectory}, by default the shard's
+\code{selected_trajectory}). It is mapped to flatland. If it is zero or outside the cone, it is ignored with a warning
+and the method seeds as usual; if it is valid but does not identify the constant, a warning is logged and it is used
+anyway. Its length is not checked. SA, gradient ascent, SPSA and small angle start from it; the GA puts it first in its
+initial population.
+\impl{dreamer/search/methods/flatland/seed.py::resolve_injected_seed}
+
+\paragraph{Seeded randomness.} Every random choice derives from one master seed $s_0=$ \code{GLOBAL_SEED} (default
+42) and a context (shard id, method, constant): the context parts are hashed with SHA-256 (not with Python's salted
+\code{hash}) into 64-bit words, and a NumPy \code{SeedSequence}$(s_0,\text{words})$ produces the stream. The streams are
+therefore reproducible across runs and across fork/spawn workers, and independent between shards, methods and
+constants. SA's Metropolis draws, the GA's operators, the diffraction kicks and the SPSA perturbations each use such a
+stream; the samplers use one per (shard, method). Randomness runs only in the main process; workers do deterministic
+walks. \code{GLOBAL_SEED} $=$ \code{None} gives nondeterministic runs.
+\impl{dreamer/utils/rand.py::derive_rng}
+
+\paragraph{What is reproducible.} With a fixed seed, configuration and stored rows, a search makes the same decisions
+and writes the same rows, independently of the number of workers, of the look-ahead and of concurrent shards. Two
+exceptions are known: the shard's shared $(p,q)$ form cache makes some identifications depend on timing
+(\cref{sec:search-concurrency}); and the stored rows are themselves an input (SA seeds from them), so a run on a shard
+file that already holds rows from an earlier run is a different search from a run on an empty file.
+
+\section{Summary of the searchers}
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+Module & Walks per step & Seeds & Shards at once\\
+\midrule
+\code{SearcherModV1} (hedgehog) & all $10^{\chsdflat}$ at once & sampler & stage pool\\
+\code{SimulatedAnnealingMod} & $\le 2\chsdflat$ (+ look-ahead) & stored rows, sampler & yes\\
+\code{GradientAscentMod}$^\dagger$ & $\le\chsdflat+1$ & sampler & no\\
+\code{HybridSPSAMod} & $2+1$ & sampler & no\\
+\code{SmallAngleSearchMod}$^\dagger$ & $\le 2\chsdflat$ & sampler & no\\
+\code{GeneticSearchModV2} & $P-E$ & sampler & no\\
+\bottomrule
+\end{tabular}\\[2pt]
+$^\dagger$deprecated (\cref{sec:search-gradient})
+\end{center}
+All optimisers end a shard with the micro-climb (\cref{sec:search-microclimb}) and the shard consolidation pass
+(\cref{sec:search-consolidation}); gradient ascent and SPSA run a Phase-A climb of their own before that. The hedgehog
+runs only the consolidation pass. Every searcher can also start from an injected seed (\cref{sec:search-repro}).
+\endgroup
