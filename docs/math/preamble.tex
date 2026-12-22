@@ -36,4 +36,7 @@
 % "Where in the code" margin pointer
 % \impl{path::name}: breakable at . / _ :  (reads its argument verbatim, so not for captions/titles)
 \DeclareUrlCommand\implcode{\urlstyle{tt}}
-\newcommand{\impl}{\par\noindent\textit{Implementation:} \implcode}
+% Code paths may break after / . _ : (they are long; a break never changes their meaning).
+\makeatletter\g@addto@macro{\UrlBreaks}{\do\/\do\.\do\_\do\:}\makeatother
+\setlength{\emergencystretch}{2em}  % let paragraphs with long identifiers stretch instead of overflowing
+\newcommand{\impl}{\par\noindent\sloppy\textit{Implementation:}\ \implcode}
