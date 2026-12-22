@@ -11,7 +11,7 @@ its δ depth ``d`` and to ``VERIFY_DEPTH_FACTOR`` × ``d``.  Two checks:
 2. **On its line:** a genuine form's correct digits grow along a line through the origin (``D(n) ≈ s·n + b``), so
    at ``k·d`` it must hold at least
 
-    k·D(d) − (VERIFY_MARGIN_DIGITS + (k − 1)·log10 H)
+    ρ·D(d) − (VERIFY_MARGIN_DIGITS + (ρ − 1)·log10 H),   ρ = ⌈k·d⌉ / d  (the depth actually walked)
 
 digits, ``H`` its largest coefficient — the identification's held-out line rule extended to the deeper depth (the
 constant offset ``b`` of a genuine form grows with its coefficient size, so the tolerance does too).  A form tuned
@@ -19,7 +19,8 @@ to the identification depths, or a bug anywhere before, misses its line.
 
 A failure is reported (a ``form_verification_failed`` warning event) and recorded on the row
 (``verified = False`` with the digits found and expected); no result is ever deleted.  Each checked row gets
-``verified``, ``verify_depth``, ``verify_digits``, ``verify_expected_digits`` and ``verify_delta`` (δ at the deep
+``verified``, ``verify_depth``, ``verify_digits``, ``verify_digits_at_delta_depth``, ``verify_expected_digits``
+and ``verify_delta`` (δ at the deep
 depth).  A form already checked (a row of its group carries ``verified``) is not checked again.
 """
 from __future__ import annotations
@@ -94,12 +95,14 @@ def verify_row(handler, record: dict, constant: sp.Expr, factor: float, margin: 
                      verify_note="q·v = 0")
         return patch
     height = max(abs(x) for x in p + q) or 1
-    expected = factor * at_d.digits - (margin + (factor - 1) * math.log10(height))
+    ratio = deep / d      # the depth actually walked (⌈k·d⌉), not the nominal k: no false part-step shortfall
+    expected = ratio * at_d.digits - (margin + (ratio - 1) * math.log10(height))
     reproduced = at_d.digits >= float(record["identify_digits"]) - margin
     if not reproduced:
         patch["verify_note"] = (f"the form holds {at_d.digits:.1f} digits at the δ depth {d}, below the "
                                 f"{float(record['identify_digits']):.1f} stored by the identification")
     patch.update(verified=bool(reproduced and at_deep.digits >= expected), verify_digits=float(at_deep.digits),
+                 verify_digits_at_delta_depth=float(at_d.digits),
                  verify_expected_digits=float(expected),
                  verify_delta=None if at_deep.delta is None else float(at_deep.delta))
     return patch
