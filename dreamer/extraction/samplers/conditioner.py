@@ -1,3 +1,8 @@
+"""
+Conditioning of a shard's recession cone for lattice sampling: split the cone rows into equalities and
+inequalities, take the integer lattice of the equalities' solutions, reduce it (LLL, then BKZ) and express the
+inequalities in the reduced basis.
+"""
 import numpy as np
 import scipy.optimize as opt
 import sympy as sp
@@ -20,8 +25,18 @@ class HyperSpaceConditioner:
     """
     Conditions a high-dimensional constrained space by finding the integer
     nullspace and applying LLL and BKZ lattice reduction to minimize basis skewness.
+
+    The cone is ``{v : A v <= 0}``; rows that vanish on the whole cone are its equalities ``E``. Every integer
+    ``v`` with ``E v = 0`` is ``Z z`` for an integer ``z`` (``Z`` the reduced basis), and ``v`` is in the cone iff
+    ``B_reduced z <= 0``.
     """
     def __init__(self, A, max_beta=10, defect_tolerance=5.0, tol=1e-9):
+        """
+        :param A: ``(rows, d_orig)`` cone matrix (rows ``r`` mean ``r·v <= 0``).
+        :param max_beta: Largest BKZ block size tried.
+        :param defect_tolerance: Orthogonality defect at which the BKZ escalation stops.
+        :param tol: Stored numerical tolerance (currently unused by the methods).
+        """
         self.A = np.array(A, dtype=np.float64)
         self.d_orig = self.A.shape[1]
         self.max_beta = max_beta
@@ -31,7 +46,9 @@ class HyperSpaceConditioner:
     def process(self):
         """
         Main orchestrator: returns the conditioned basis and transformed bounds.
-        :return: Reduced search space basis matrix, reduced bounds matrix, unimodular transformation matrix
+        :raises ValueError: If the equalities leave a 0-dimensional lattice.
+        :return: ``(Z_reduced, B_reduced, U)``: the ``(d_orig, d_flat)`` reduced integer basis, the ``(k, d_flat)``
+            inequality matrix in that basis (``B_reduced z <= 0``), and the unimodular transformation matrix.
         """
         Logger("[Conditioning] Extracting hyperplanes...", Logger.Levels.debug).log()
         E, B_orig = self._extract_constraints()
@@ -52,9 +69,12 @@ class HyperSpaceConditioner:
 
     def _extract_constraints(self) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Separates A_prime into Equality (E) and Inequality (B) matrices.
+        Separates ``A`` into equality (``E``) and inequality (``B``) rows: row ``i`` is an equality when
+        ``A_i v`` cannot leave 0 on the cone (box-bounded LP, tolerance ``1e-7``).
         :return: The equality (space reduction matrix), inequality matrix (bounds matrix).
         """
+        # The LP runs on the mirrored cone {A v >= 0} and maximises A_i v there; by the symmetry v -> -v this is
+        # -min over the true cone {A v <= 0}, so it is 0 exactly when A_i v == 0 on the whole cone.
         eq_rows, ineq_rows = [], []
         m = self.A.shape[0]
 
@@ -157,10 +177,10 @@ class HyperSpaceConditioner:
     def _transform_bounds(self, B_orig: np.ndarray, Z: np.ndarray, U_transform: np.ndarray):
         """
         Applies the transformation matrix U to the inequality bounds.
-        :param B_orig: Original bounds matrix
-        :param Z: The integer basis matrix of the search space
-        :param U_transform: Unimodular transformation matrix
-        :return: the transformed flatland constraints
+        :param B_orig: Original inequality matrix (``(k, d_orig)``).
+        :param Z: The unreduced integer basis matrix of the search space.
+        :param U_transform: Unimodular transformation matrix from the reduction.
+        :return: The ``(k, d_flat)`` inequality matrix in the reduced basis, ``B_orig @ Z @ U^T``.
         """
         if len(B_orig) == 0:
             return np.empty((0, Z.shape[1]))

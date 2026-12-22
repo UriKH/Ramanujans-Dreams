@@ -19,8 +19,8 @@ Key architecture (see ``context/sampling_trajectories/SAMPLING_MATH.md``):
 * **Mixture proposal** — axis / diagonal / discrete scale-jump / box, all symmetric;
   the scale-jump stride adapts online to the local acceptance rate.
 
-It is intentionally a *copy* of the raycaster pipeline surface (its own file, its own
-class) so the existing production sampler is untouched and cannot regress.
+Selected by ``SAMPLING_METHOD="discrete"``; its kernel helpers and error types are shared with
+:mod:`parallel_tempering_raycaster` (the default ``"pt"`` engine) and :mod:`raw_space_raycaster`.
 """
 
 import numpy as np
@@ -399,7 +399,7 @@ class DiscreteMCMCSampler(Sampler):
     """Discrete repulsive/PID-annealed MCMC sampler over a shard's conditioned lattice.
 
     Drop-in alternative to :class:`RaycastPipelineSampler`: constructed from the raw
-    constraint matrix ``A_prime`` (equalities stacked as ``E, -E`` plus inequalities),
+    cone matrix ``A_prime`` (rows ``r·v <= 0``; equalities appear as ``E, -E`` row pairs),
     conditions it once, then harvests primitive integer directions via a discrete walk
     that funnels down from a (possibly distant) Chebyshev seed into the useful norm band.
     """
@@ -437,7 +437,8 @@ class DiscreteMCMCSampler(Sampler):
         :param seed_bounds: expanding box half-widths for the Chebyshev seed search.
         :param seed_eps: minimum inscribed radius required of the seed.
         :param max_steps_per_quota: chain-length budget = this times the quota.
-        :param tol: feasibility tolerance for the strict in-cone test (tightened to 1e-6).
+        :param tol: closed-cone feasibility tolerance (a move is rejected if ``B z' > tol``) and the strictness
+            margin of the seed (``B z0 < -tol``).
         :param rng_seed: seed for numba's RNG (and NumPy) for reproducibility; ``<0`` disables.
         """
         self.A_prime = np.asarray(A_prime, dtype=np.float64)
