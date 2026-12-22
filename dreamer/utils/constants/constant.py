@@ -8,7 +8,8 @@ class Constant:
     """
     A named mathematical constant with its sympy value and a lazily computed mpmath value. Every constant created
     is registered by name in the class-level ``registry`` (a later constant with the same name replaces the
-    earlier one). Hashing is by name; arithmetic with another constant or an int builds a new registered constant.
+    earlier one). Hashing and equality are by name; arithmetic with another constant or an int builds a new
+    registered constant.
     """
     registry: Dict[str, "Constant"] = dict()
 
@@ -39,8 +40,8 @@ class Constant:
     def value_mpmath(self):
         """
         The mpmath value of the constant: the explicit ``value_mpmath`` if one was given, otherwise the sympy value
-        evaluated with mpmath at the current precision (computed once and cached). If the conversion fails, a
-        warning is printed and ``mpf(0)`` is returned.
+        evaluated with mpmath at the current precision (computed once and cached).
+        :raises ValueError: When the sympy value cannot be evaluated with mpmath.
         :return: The mpmath value of the constant.
         """
         if hasattr(self, '_explicit_mpmath'):
@@ -48,8 +49,7 @@ class Constant:
         try:
             return sp.lambdify([], self.value_sympy, modules=['mpmath'])()
         except Exception as e:
-            print(f"Warning: Could not auto-convert {self.name} to mpmath. Error: {e}")
-            return mp.mpf(0)
+            raise ValueError(f"Could not convert constant {self.name} to mpmath: {e}") from e
 
     def __mul__(self, other):
         """
@@ -152,6 +152,17 @@ class Constant:
         :return: The hash of the name.
         """
         return hash(self.name)
+
+    def __eq__(self, other):
+        """
+        Constants are equal when their names are equal (consistent with :meth:`__hash__` and the registry, which
+        keeps one constant per name), so a copy (e.g. unpickled in a worker) is the same dict key.
+        :param other: The object to compare with.
+        :return: True for a constant with the same name; ``NotImplemented`` for a non-constant.
+        """
+        if not isinstance(other, Constant):
+            return NotImplemented
+        return self.name == other.name
 
     def __repr__(self):
         """

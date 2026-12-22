@@ -19,7 +19,7 @@ _ginzburg_num = hyper(
     sp.Rational(1,4)
 )
 _calegary = (sp.Rational(4, 3) / sp.sqrt(3)) * _ginzburg_num
-calegary = Constant('calagari', _calegary)
+calegary = Constant('calegary', _calegary)
 
 
 def zeta(n: int):
@@ -35,26 +35,32 @@ def zeta(n: int):
 
 def sqrt(v: Constant | int | float):
     """
-    The constant √v, named ``sqrt(<v>)`` (a new constant is created and registered on every call).
+    The constant √v, named ``sqrt(<v>)``; returns the registered instance if it exists.
     :param v: A constant or a number.
     :raises TypeError: When ``v`` is neither a constant nor a number.
     :return: The constant.
     """
     if isinstance(v, Constant):
-        return Constant(f'sqrt({v.name})', sp.sqrt(v.value_sympy))
-    if isinstance(v, float | int):
-        return Constant(f'sqrt({v})', sp.sqrt(v))
-    raise TypeError(f"Unsupported operand for sqrt: '{type(v)}'")
+        name, value = f'sqrt({v.name})', v.value_sympy
+    elif isinstance(v, float | int):
+        name, value = f'sqrt({v})', v
+    else:
+        raise TypeError(f"Unsupported operand for sqrt: '{type(v)}'")
+    if name not in Constant.registry:
+        return Constant(name, sp.sqrt(value))
+    return Constant.registry[name]
 
 
 def power(v: Constant, n: int):
     """
-    The constant vⁿ, named ``<v>^<n>`` (a new constant is created and registered on every call).
+    The constant vⁿ, named ``<v>^<n>``; returns the registered instance if it exists.
     :param v: The base constant.
     :param n: The exponent.
     :return: The constant.
     """
-    return Constant(f'{v.name}^{n}', v.value_sympy ** n)
+    if f'{v.name}^{n}' not in Constant.registry:
+        return Constant(f'{v.name}^{n}', v.value_sympy ** n)
+    return Constant.registry[f'{v.name}^{n}']
 
 
 def log(n: int):

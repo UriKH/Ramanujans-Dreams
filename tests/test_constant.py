@@ -56,3 +56,39 @@ def test_arithmetic():
     assert (a - b).value_sympy == 7
     with pytest.raises(TypeError):
         a * 3.14
+
+
+def test_calegary_registered_under_its_name():
+    """The ready-made 3F2 form of L(2, χ−3) is registered as 'calegary', its documented name (R72 I8)."""
+    from dreamer import calegary
+    assert calegary.name == "calegary"
+    assert Constant.get_constant("calegary") is calegary
+
+
+def test_sqrt_and_power_register_once():
+    """sqrt() and power() return the registered instance on a repeated call instead of re-registering (R72 I8)."""
+    from dreamer import pi, power, sqrt
+    assert sqrt(2) is sqrt(2) is Constant.get_constant("sqrt(2)")
+    assert sqrt(pi) is sqrt(pi) is Constant.get_constant("sqrt(pi)")
+    assert power(pi, 3) is power(pi, 3) is Constant.get_constant("pi^3")
+    assert power(pi, 3).value_sympy == sp.pi ** 3
+
+
+def test_value_mpmath_failed_conversion_raises():
+    """A sympy value mpmath cannot evaluate raises a ValueError naming the constant instead of returning 0
+    (R72 I9)."""
+    c = Constant("_test_unconvertible", sp.Function("f")(1))   # undefined function: lambdify fails
+    with pytest.raises(ValueError, match="_test_unconvertible"):
+        c.value_mpmath
+
+
+def test_same_name_constants_are_equal_keys():
+    """Two instances with the same name (e.g. one unpickled in a worker) are equal and the same dict key,
+    consistent with hashing by name; other names and non-constants are not equal (R72 I10)."""
+    import pickle
+    a = Constant("_test_eq", sp.pi)
+    b = pickle.loads(pickle.dumps(a))
+    assert b is not a and a == b and hash(a) == hash(b)
+    assert {a: 1}[b] == 1 and len({a, b}) == 1
+    assert a != Constant("_test_eq_other", sp.pi)
+    assert a != "_test_eq"

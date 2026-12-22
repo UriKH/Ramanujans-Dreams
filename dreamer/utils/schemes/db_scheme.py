@@ -37,7 +37,7 @@ class DBModScheme(Module):
             if not issubclass(db.__class__, cls):
                 raise ValueError(f"Invalid DBModConnector instance: {db}")
             for const, l in db.execute(constants).items():
-                results[const] = set(results.get(const, []) + l)
+                results[const].update(l)
             if close_after_exec:
                 del db
         return results

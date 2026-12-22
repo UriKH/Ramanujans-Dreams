@@ -90,7 +90,9 @@ def poincare_polynomial_from_matrix(matrix, walk_type: int,
     :param matrix: Square sympy / RT matrix whose entries are rational functions of one symbol n.
     :param walk_type: 1 (roots 1/λ of M) or 2 (roots λ).
     :param max_newton_dim: Largest dimension for which the Newton-polygon fallback is run.
-    :raises ValueError: When ``walk_type`` is not 1 or 2.
+    :raises ValueError: When ``walk_type`` is not 1 or 2, or (walk type 2) M(n) is nilpotent, reached on the
+        Newton path (:func:`newton_poincare_poly`).
+    :raises ZeroDivisionError: Walk type 1 with det M(n) ≡ 0, reached on the Newton path.
     :return: P ∈ Q[x] with P(0) ≠ 0, or None (entries not rational in n, or Newton needed above ``max_newton_dim``).
     """
     _check_walk_type(walk_type)
@@ -319,6 +321,7 @@ def newton_poincare_poly(R: List[List[RatFunc]], walk_type: int) -> fmpq_poly:
     :param R: Step matrix as rational functions.
     :param walk_type: 1 (roots 1/λ) or 2 (roots λ).
     :raises ZeroDivisionError: Walk type 1 with det M(n) ≡ 0.
+    :raises ValueError: Walk type 2 with M(n) nilpotent (charpoly x^d, every eigenvalue ≡ 0).
     :return: Monic P ∈ Q[x], P(0) ≠ 0.
     """
     D = fmpq_poly([1])
@@ -370,10 +373,14 @@ def _newton_top_edge(dl: List[Tuple[Optional[int], fmpq]]) -> fmpq_poly:
     Edge polynomial of the dominant slope s* = max_{i≥1} deg c_i / i (eigenvalues ~ μ n^{s*}), zero roots
     removed.
     :param dl: [(deg, lc)] of c_0..c_d (``(None, 0)`` for a zero coefficient).
+    :raises ValueError: When c_1 … c_d are all ≡ 0 (charpoly x^d: M(n) is nilpotent, every eigenvalue ≡ 0, so
+        there is no dominant slope and no Poincaré polynomial).
     :return: The edge polynomial in μ.
     """
     d = len(dl) - 1
     pts = [(i, dg) for i, (dg, _) in enumerate(dl) if dg is not None and i >= 1]
+    if not pts:
+        raise ValueError("charpoly of M(n) is x^d (M(n) is nilpotent): every eigenvalue is 0, no Poincaré polynomial")
     s = max(Fraction(dg, i) for i, dg in pts)
     coeffs = [fmpq(0)] * (d + 1)                        # coeffs[k] = coefficient of μ^k
     coeffs[d] = dl[0][1]
