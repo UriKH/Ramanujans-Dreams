@@ -58,7 +58,7 @@ class GeneticSearchModV2(SearcherModScheme):
             version="2.0.0",
         )
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def execute(self) -> None:
         """Run the search over all unique shards, one after another."""
         if not self.searchables:

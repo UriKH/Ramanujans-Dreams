@@ -194,7 +194,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
     # Public entry point
     # ------------------------------------------------------------------
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=False)
+    @CatchErrorInModule(fatal=False)
     def execute(self) -> None:
         """
         Runs the enabled sub-stages in order: Tier-3 attributes, form verification (R36), graphs. An error is

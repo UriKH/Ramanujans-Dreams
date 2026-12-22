@@ -34,7 +34,7 @@ class BasicDBMod(DBModScheme):
         self.db = DB(path)
         self.json_path = json_path
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def execute(self, constants: Optional[List[Constant] | Constant] = None) -> Dict[Constant, List[CMFData]] | None:
         """
         Runs the configured database usage (``db_config.USAGE``).

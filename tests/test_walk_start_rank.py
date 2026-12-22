@@ -95,3 +95,20 @@ def test_prefix_whose_leading_terms_cancel_is_undecided():
         walk_prefix(m, 2)
     with pytest.raises(PrefixUndecided):
         start_rank(m, 2)                     # the start check then reports nothing / "could not finish"
+
+
+def test_singular_type_1_walk_is_detected_by_exception_type(monkeypatch):
+    """det M(n) ≡ 0 raises the specific ``SingularWalk`` (a ValueError) and start_rank maps that type — not the
+    message text — to rank 0; another ValueError whose text happens to contain "≡ 0" is not mistaken for it."""
+    from dreamer.utils import walk_start
+    n = sp.Symbol("n")
+    m = sp.Matrix([[n, 2 * n], [1, 2]])
+    with pytest.raises(walk_start.SingularWalk):
+        walk_start.walk_prefix(m, 1)
+    assert start_rank(m, 1) == 0
+
+    def _other(*_a, **_k):
+        raise ValueError("entry x ≡ 0 is not a polynomial")
+    monkeypatch.setattr(walk_start, "walk_prefix", _other)
+    with pytest.raises(ValueError, match="not a polynomial"):
+        start_rank(m, 1)

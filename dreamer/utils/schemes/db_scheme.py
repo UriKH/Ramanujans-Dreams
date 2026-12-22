@@ -18,7 +18,7 @@ class DBModScheme(Module):
     A template for a database module: reads the CMFs (inspiration functions) stored for each constant.
     """
     @classmethod
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def aggregate(cls, dbs: List["DBModScheme"],
                   constants: Optional[List[Constant] | Constant] = None,
                   close_after_exec: bool = False) -> DefaultDict[Constant, Set[CMFData]]:
