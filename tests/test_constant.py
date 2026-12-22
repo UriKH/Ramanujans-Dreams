@@ -80,3 +80,15 @@ def test_value_mpmath_failed_conversion_raises():
     c = Constant("_test_unconvertible", sp.Function("f")(1))   # undefined function: lambdify fails
     with pytest.raises(ValueError, match="_test_unconvertible"):
         c.value_mpmath
+
+
+def test_same_name_constants_are_equal_keys():
+    """Two instances with the same name (e.g. one unpickled in a worker) are equal and the same dict key,
+    consistent with hashing by name; other names and non-constants are not equal (R72 I10)."""
+    import pickle
+    a = Constant("_test_eq", sp.pi)
+    b = pickle.loads(pickle.dumps(a))
+    assert b is not a and a == b and hash(a) == hash(b)
+    assert {a: 1}[b] == 1 and len({a, b}) == 1
+    assert a != Constant("_test_eq_other", sp.pi)
+    assert a != "_test_eq"

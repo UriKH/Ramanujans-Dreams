@@ -8,7 +8,8 @@ class Constant:
     """
     A named mathematical constant with its sympy value and a lazily computed mpmath value. Every constant created
     is registered by name in the class-level ``registry`` (a later constant with the same name replaces the
-    earlier one). Hashing is by name; arithmetic with another constant or an int builds a new registered constant.
+    earlier one). Hashing and equality are by name; arithmetic with another constant or an int builds a new
+    registered constant.
     """
     registry: Dict[str, "Constant"] = dict()
 
@@ -151,6 +152,17 @@ class Constant:
         :return: The hash of the name.
         """
         return hash(self.name)
+
+    def __eq__(self, other):
+        """
+        Constants are equal when their names are equal (consistent with :meth:`__hash__` and the registry, which
+        keeps one constant per name), so a copy (e.g. unpickled in a worker) is the same dict key.
+        :param other: The object to compare with.
+        :return: True for a constant with the same name; ``NotImplemented`` for a non-constant.
+        """
+        if not isinstance(other, Constant):
+            return NotImplemented
+        return self.name == other.name
 
     def __repr__(self):
         """
