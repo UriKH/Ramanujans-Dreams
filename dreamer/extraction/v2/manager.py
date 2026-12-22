@@ -31,7 +31,7 @@ from typing import List, Literal, Optional
 
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.utils.logger import Logger
-from .base import BaseExtractor, ShardMapping
+from .base import ShardMapping
 from .cells import ExtractionTimeout
 from .lrs_extractor import LrslibExtractor
 from .ray_extractor import RayShootingExtractor

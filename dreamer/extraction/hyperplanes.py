@@ -150,14 +150,3 @@ class Hyperplane:
         """
         return hash((self.equation_like, frozenset(self.symbols)))
 
-
-if __name__ == '__main__':
-    x, y, z, a = sp.symbols('x y z a')
-    x0, x1, y0 = sp.symbols('x0 x1 y0')
-    expr = 2*x+4*z-2*y+5
-    hp = Hyperplane(expr, [a, x, y, z])
-    hp1 = Hyperplane(-x0 + y0, [x0, x1, y0])
-    hp2 = Hyperplane(x0 - y0, [x0, x1, y0])
-    print(hp1 == hp2)
-    # print(hp.equation_like)
-    # print(hp.vectors)

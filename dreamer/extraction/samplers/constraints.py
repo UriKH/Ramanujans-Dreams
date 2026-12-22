@@ -233,12 +233,11 @@ def constrained_cone_feasible(
 
     if not pos:
         return _nonzero_direction_exists(A_ub_parts, d, tol)
-    if pos:
-        for i, s in pos:
-            row = np.zeros(d + 1)
-            row[i] = -float(s)
-            row[-1] = 1.0  # −sign·v_i + t ≤ 0  ⇔  sign·v_i ≥ t
-            A_ub_parts.append(row[None, :])
+    for i, s in pos:
+        row = np.zeros(d + 1)
+        row[i] = -float(s)
+        row[-1] = 1.0  # −sign·v_i + t ≤ 0  ⇔  sign·v_i ≥ t
+        A_ub_parts.append(row[None, :])
 
     A_ub = np.vstack(A_ub_parts)
     b_ub = np.zeros(A_ub.shape[0])

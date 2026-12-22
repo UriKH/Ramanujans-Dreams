@@ -2,10 +2,7 @@
 Shard extraction: computes a CMF's hyperplanes, finds its shards (by the v2 extractors, the legacy lattice scan,
 the shard cache or the user's selected start points), checks user seeds, and builds the :class:`Shard` objects.
 """
-from dreamer.configs import (
-    sys_config,
-    extraction_config
-)
+from dreamer.configs import sys_config
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.utils.schemes.extraction_scheme import ExtractionScheme, ExtractionModScheme
@@ -22,11 +19,10 @@ from dreamer.configs import config
 from dreamer.utils.rand import derive_seed
 from dreamer.utils.types import CMFData
 from .utils import initial_points as init_points
-from .v2 import ExtractionManager, LrslibExtractor, RayShootingExtractor
+from .v2 import ExtractionManager
 from .v2 import symmetry_for_cmf
 from .meijer_g_determinant import meijer_g_determinant
 
-import os.path
 import sympy as sp
 import numpy as np
 import math
@@ -36,49 +32,6 @@ from ramanujantools.cmf import pFq as rt_pFq
 from ramanujantools.cmf import MeijerG as rt_MeijerG
 from ramanujantools import Position
 from typing import Dict, List, Optional, Set, Tuple, Union
-
-
-# TODO: remove this copy
-# def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
-#     """Compute and return the canonically-ordered hyperplanes of *cmf_data*.
-
-#     Exposed at module level so callers (e.g. shard reconstruction from a
-#     cached ``ShardDTO``) don't need a full ``ShardExtractor`` instance.
-
-#     The ordering is deterministic (sorted by ``str(hp.expr)``) and matches
-#     what ``ShardExtractor._extract_cmf_hps`` produces, so
-#     ``shard_encoding[i]`` unambiguously labels ``hyperplanes[i]``.
-#     """
-#     cmf = cmf_data.cmf
-#     shift = cmf_data.shift
-#     symbols = list(cmf.matrices.keys())
-#     hps: Set[Hyperplane] = set()
-
-#     for s in symbols:
-#         if isinstance(cmf, rt_pFq):
-#             det = rt_pFq.determinant(cmf.p, cmf.q, cmf.z, s)
-#         else:
-#             det = cmf.matrices[s].det()
-#         zeros = sp.solve(det)
-#         zeros = [Hyperplane(lhs - rhs, symbols) for sol in zeros for lhs, rhs in sol.items()]
-#         hps.update(zeros)
-
-#         poles: Set[Hyperplane] = set()
-#         for v in cmf.matrices[s].iter_values():
-#             if (den := v.as_numer_denom()[1]) == 1:
-#                 continue
-#             solutions = {
-#                 (sym, sol)
-#                 for sym in den.free_symbols
-#                 for sol in sp.solve(sp.simplify(den), sym)
-#             }
-#             for lhs, rhs in solutions:
-#                 poles.add(Hyperplane(lhs - rhs, symbols))
-#         hps.update(poles)
-
-#     filtered = [hp for hp in hps if hp.apply_shift(shift).is_in_integer_shift()]
-#     filtered.sort(key=lambda hp: str(hp.expr))
-#     return filtered
 
 
 def has_no_real_zeros(f: sp.Expr, symbols: List[sp.Symbol]) -> bool:
@@ -810,8 +763,6 @@ class ShardExtractor(ExtractionScheme):
         out: Dict[Tuple[int, ...], Position] = {}
         for i, sig in enumerate(unique_sigs):
             sign_vector = decoded_vectors[i]
-            if 0 in sign_vector:
-                continue
             actual_point = final_results[sig]
             out[tuple(sign_vector)] = Position(
                 {sym: int(v) + self.cmf_data.shift[sym] for sym, v in zip(symbols, actual_point)}

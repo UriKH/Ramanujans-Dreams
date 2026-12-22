@@ -5,7 +5,6 @@ outward and rounded onto the integer lattice to collect primitive directions.
 """
 import scipy.optimize as opt
 from numba import njit, prange
-import time
 from dreamer.utils.rand import np
 from dreamer.utils.logger import Logger
 
@@ -418,7 +417,6 @@ class RayCastingSamplingMethod:
             Logger("XXX Closed Cone.", Logger.Levels.debug).log()
             return np.array([])
 
-        start_t = time.time()
         raw_buffer, counts = _raycast(
             self.d_orig, self.d_flat, self.Z, self.B, guide_rays, R_max, max_per_ray=max_per_ray
         )

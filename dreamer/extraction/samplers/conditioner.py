@@ -30,18 +30,16 @@ class HyperSpaceConditioner:
     ``v`` with ``E v = 0`` is ``Z z`` for an integer ``z`` (``Z`` the reduced basis), and ``v`` is in the cone iff
     ``B_reduced z <= 0``.
     """
-    def __init__(self, A, max_beta=10, defect_tolerance=5.0, tol=1e-9):
+    def __init__(self, A, max_beta=10, defect_tolerance=5.0):
         """
         :param A: ``(rows, d_orig)`` cone matrix (rows ``r`` mean ``r·v <= 0``).
         :param max_beta: Largest BKZ block size tried.
         :param defect_tolerance: Orthogonality defect at which the BKZ escalation stops.
-        :param tol: Stored numerical tolerance (currently unused by the methods).
         """
         self.A = np.array(A, dtype=np.float64)
         self.d_orig = self.A.shape[1]
         self.max_beta = max_beta
         self.defect_tolerance = defect_tolerance
-        self.tol = tol
 
     def process(self):
         """
