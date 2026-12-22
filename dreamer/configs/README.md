@@ -112,7 +112,7 @@ with its direction.
 
 | Field | Meaning |
 |-------|---------|
-| `STRATEGY` | `'auto'` / `'exact'` / `'heuristic'` / `'legacy'` — how shards are found (see [extraction README](../extraction/README.md)). |
+| `STRATEGY` | `'heuristic'` (default) / `'auto'` / `'exact'` / `'legacy'` — how shards are found (see [extraction README](../extraction/README.md)). |
 | `EXACT_TIMEOUT_SECONDS` / `HEURISTIC_TIMEOUT_SECONDS` | Per-strategy wall-clock budgets, default 1 h each. `'auto'` falls back to the heuristic at the exact deadline; `'exact'` stops with an error there. |
 | `CHECK_USER_START` | `True` (default, R59/R62). Every given start + trajectory gets the exact first-step check; decided by the exact rank only (R64, no walking): frozen → `user_start_frozen` warning; for a seed whose start **and** trajectory lie inside a hyperplane, the side its shard ray picks is checked too (`shard_side_frozen`). **A given start is never moved.** Costs one trajectory-matrix build per check (capped at 120 s). Seeds on hyperplanes: `selected_shard_rays`, see [start points](../extraction/README.md#start-points-which-ones-a-walk-can-use-behaviour-note-r59). |
 | `LOAD_SHARD_CACHE` | Reuse a previously-extracted `…__shards.jsonl` instead of re-extracting. |

@@ -39,12 +39,13 @@ class ExtractionConfig(Configurable):
         metadata={"description": "Keep one shard per symmetry class: shards equivalent under the CMF family's symmetry (dreamer.extraction.v2.symmetry; the legacy scan uses pFq cone symmetries only) are dropped."},
     )
     STRATEGY: str = field(
-        default="auto",
+        default="heuristic",
         metadata={
             "description": (
-                "Shard-extraction strategy.  'auto' / 'exact' / 'heuristic' route "
-                "through the v2 ExtractionManager (lrs + MILP, with ray-shooting "
-                "fallback); 'legacy' falls back to the brute-force lattice scan "
+                "Shard-extraction strategy (default 'heuristic': ray shooting, seconds even on big CMFs).  "
+                "'auto' / 'exact' / 'heuristic' route through the v2 ExtractionManager ('exact' = lrs + MILP, "
+                "exhaustive but can take its whole EXACT_TIMEOUT_SECONDS budget on a big CMF; 'auto' = exact, then "
+                "the heuristic at the deadline); 'legacy' falls back to the brute-force lattice scan "
                 "in dreamer.extraction.utils.initial_points."
             )
         },

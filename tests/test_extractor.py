@@ -362,3 +362,13 @@ def test_stale_cache_falls_back_to_extraction(monkeypatch, tmp_path):
     shards = extractor.extract(call_number=1)
     # Came from discovery, not the stale 2-bit cache.
     assert {tuple(s.encoding) for s in shards} == {(1,)}
+
+
+def test_heuristic_is_the_default_extraction_strategy():
+    """R82: the exact path can sit for its whole budget (1 h) on a big CMF before falling back, while the heuristic
+    finds the full 6F5 in seconds — so 'heuristic' is the default, in the config and in the ExtractionManager."""
+    import inspect
+    from dreamer.configs.extraction import ExtractionConfig
+    from dreamer.extraction.v2.manager import ExtractionManager
+    assert ExtractionConfig().STRATEGY == "heuristic"
+    assert inspect.signature(ExtractionManager.__init__).parameters["strategy"].default == "heuristic"
