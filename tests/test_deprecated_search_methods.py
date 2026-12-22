@@ -15,3 +15,13 @@ from dreamer.search.searchers.small_angle_mod import SmallAngleSearchMod
 def test_deprecated_search_modules_warn(mod):
     with pytest.warns(DeprecationWarning, match="deprecated"):
         mod({})
+
+
+@pytest.mark.parametrize("mod", [SmallAngleSearchMod, GradientAscentMod])
+def test_deprecation_names_sa_as_the_main_optimiser_not_the_default(mod):
+    """There is no default searcher in code (System needs one; the examples use the hedgehog): the warning must not
+    call SA "the default"."""
+    with pytest.warns(DeprecationWarning) as caught:
+        mod({})
+    msg = str(caught[0].message)
+    assert "the default" not in msg and "main optimiser" in msg

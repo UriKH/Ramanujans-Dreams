@@ -106,3 +106,19 @@ def test_stage_patches_the_shard_file_and_reports_a_failure(tmp_path, monkeypatc
     assert events == ["form_verification_failed"]
     stage._verify_forms_stage()                       # a second run checks nothing again
     assert events == ["form_verification_failed"]
+
+
+def test_line_runs_to_the_depth_actually_walked(row):
+    """The check walks ⌈k·d⌉; the expected digits must use that depth's ratio ⌈k·d⌉/d, not the nominal k (else a
+    fractional k·d gives a false shortfall of part of a step's digits, as in the held-out rule before PR #45)."""
+    import math
+    k = 1.5001                                        # 1.5001·1250 = 1875.125 → walked 1876
+    patch = verify_row(_handler(), row, sp.log(2), factor=k, margin=10.0)
+    d, deep = row["delta_depth"], patch["verify_depth"]
+    assert deep == math.ceil(k * d) and deep / d != k
+    ratio = deep / d
+    height = max(abs(int(x)) for x in list(row["p_vector"]) + list(row["q_vector"]))
+    tol = 10.0 + (ratio - 1) * math.log10(height)
+    assert patch["verify_expected_digits"] == pytest.approx(ratio * patch["verify_digits_at_delta_depth"] - tol,
+                                                            abs=1e-9)
+    assert patch["verified"] is True
