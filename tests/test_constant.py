@@ -56,3 +56,19 @@ def test_arithmetic():
     assert (a - b).value_sympy == 7
     with pytest.raises(TypeError):
         a * 3.14
+
+
+def test_calegary_registered_under_its_name():
+    """The ready-made 3F2 form of L(2, χ−3) is registered as 'calegary', its documented name (R72 I8)."""
+    from dreamer import calegary
+    assert calegary.name == "calegary"
+    assert Constant.get_constant("calegary") is calegary
+
+
+def test_sqrt_and_power_register_once():
+    """sqrt() and power() return the registered instance on a repeated call instead of re-registering (R72 I8)."""
+    from dreamer import pi, power, sqrt
+    assert sqrt(2) is sqrt(2) is Constant.get_constant("sqrt(2)")
+    assert sqrt(pi) is sqrt(pi) is Constant.get_constant("sqrt(pi)")
+    assert power(pi, 3) is power(pi, 3) is Constant.get_constant("pi^3")
+    assert power(pi, 3).value_sympy == sp.pi ** 3
