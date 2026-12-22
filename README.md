@@ -37,7 +37,7 @@ The system is a pipeline composed of 5 stages:
 1. Loading - storing and retrieving mapping from a constant to the inspiration functions.
 2. Extraction - extraction of the searchables from the CMF of the inspiration functions.
 3. Analysis - analysis of each of the CMFs i.e., filtering and prioritization of shards, borders, etc. 
-4. Search - deep and full search within the searchable spaces. This stage (will) contain further logic and particularly ascend logic.
+4. Search - deep search for the best trajectories within the prioritized shards.
 5. Post-process (optional) - computes expensive per-trajectory attributes for the already-found trajectories, and (optionally) renders graphs/tables. See [Post-processing configuration](#post-processing-configuration).
 
 ### Project Structure
@@ -81,7 +81,7 @@ Interaction with the system is via the System class (`from dreamer import System
 [//]: # (**Note:** each module could be executed independently of the others. In its current version, the system only wraps the modules together and connects them. )
 
 ### Configuration
-Configuration management is done using distinct configuration **catego ries**, all accessed via a single global configuration manager. Each category is a flat group of named settings; changing a setting never requires importing the category object directly.
+Configuration management is done using distinct configuration **categories**, all accessed via a single global configuration manager. Each category is a flat group of named settings; changing a setting never requires importing the category object directly.
 
 ```python
 from dreamer import config
@@ -147,11 +147,6 @@ parameters are documented in the
 [post-process](dreamer/post_process/README.md) / [graphing](dreamer/graphing/README.md)
 stage READMEs.
 
-[//]: # (Each `<X>_config` contains the configurations for this section. You can access those directly in order to view the current values.  )
-[//]: # (In order to change them you can use: `<X>_config.<property> = <new-value>`  )
-[//]: # (Or, by using the global configuration manager: `config.configure&#40;<X> = {<property> : <new-value> }&#41;`  )
-[//]: # (The latter allows the **addition of new configurations**.)
-
 ### Run
 A classic run would look something like this:
 
@@ -208,26 +203,6 @@ Turn the monitor off with `config.configure(monitor={'ENABLED': False})`.
 > and best-δ reporting read back — see the
 > [search](dreamer/search/README.md) and [analysis](dreamer/analysis/README.md)
 > stage READMEs.
-
-
-[//]: # (#### Notes: )
-[//]: # (- When loading inspiration functions, you can re-use formerly exported CMFs, manually list the inspiration functions, or use a DB &#40;instructions below&#41;.)
-[//]: # (- Changing configurations could be done in two ways:)
-[//]: # (  1. Using `config.configure&#40;<config_section> = {<configuration-name> : <new value>}&#41;` - that way new configurations could be added to newly developed modules.)
-[//]: # (  2. Using each section's private configuration e.g. `db_config.USAGE = DBUsage.RETRIEVE_DATA`.)
-[//]: # (  3. If you are a PyCharm user, your terminal might be a bit off due to `tqdm` defualt configurations.  )
-[//]: # (   To make sure the terminal looks right set: `Run > Edit Configurations > Emulate terminal in output console`)
-[//]: # (### Loading using a DB)
-[//]: # (1. You can add to the DB manually &#40;i.e. by using its interface&#41; or by loading via a json file)
-[//]: # (2. To create a loadable json file run the following &#40;with your inspiration functions listed&#41;:)
-[//]: # (    ```)
-[//]: # (    dreamer.loading.DBModScheme.export_future_append_to_json&#40;)
-[//]: # (        [ <your inspiration functions> ],)
-[//]: # (        path='my_append_instruction')
-[//]: # (    &#41;)
-[//]: # (    ```)
-[//]: # (3. On system creation, insert the inspiration functions sources as `if_srcs=[BasicDBMod&#40;json_path='my_append_instruction.json'&#41;]`  )
-[//]: # (   When reading this file, the system will execute the `append` command and will try to add the inspiration function ${}_2F_1&#40;0.5&#41;$ to set of inpiration funcitons for $\pi$ with the shift in start point as $x=0,~y=0,~z=\text{sp.Rational&#40;1,2&#41;}$.)
 
 ## License
 This project is licensed under the terms of the [MIT License](LICENSE).
