@@ -1,9 +1,21 @@
+"""
+:class:`Configurable`: the base class of every configuration dataclass (listing, export and display of fields).
+"""
 from typing import List, Dict, Any
 from dataclasses import fields, is_dataclass, asdict
 
 
 class Configurable:
+    """
+    Mixin for the configuration dataclasses: lists, exports and displays their fields together with the
+    ``metadata={"description": ...}`` text of each field. On a non-dataclass every method returns an empty result
+    (``display`` returns ``str(self)``).
+    """
     def get_configurations(self) -> List[str]:
+        """
+        List the field names.
+        :return: The dataclass field names, in declaration order.
+        """
         if is_dataclass(self):
             return [f.name for f in fields(self)]
         return []
@@ -21,6 +33,10 @@ class Configurable:
         return descriptions
 
     def export_configurations(self) -> Dict[str, Any]:
+        """
+        Export the field values (``dataclasses.asdict``, so nested dataclasses become dicts).
+        :return: Mapping from field name to its value.
+        """
         if is_dataclass(self):
             return asdict(self)
         return dict()
@@ -42,7 +58,9 @@ class Configurable:
 
     def _format_value(self, value) -> str:
         """
-        Helper to format complex values for display.
+        Format a value for :meth:`display`, truncated to 60 characters.
+        :param value: Any field value.
+        :return: ``str(value)``, cut to 57 characters plus ``...`` when longer than 60.
         """
         s_val = str(value)
         if len(s_val) > 60:
@@ -50,6 +68,11 @@ class Configurable:
         return s_val
 
     def _simple_table(self, data: list) -> str:
+        """
+        Render ``(name, value)`` rows as a two-column ASCII table with ``Property`` / ``Value`` headers.
+        :param data: Rows of two strings each.
+        :return: The table, or ``""`` when there are no rows.
+        """
         if not data:
             return ""
 
@@ -73,7 +96,8 @@ class Configurable:
 
     def display(self) -> str:
         """
-        Returns a formatted table string of the object's fields and values.
+        Render the fields and their (truncated) values as an ASCII table.
+        :return: The table, or ``str(self)`` for a non-dataclass.
         """
         if not is_dataclass(self):
             return str(self)

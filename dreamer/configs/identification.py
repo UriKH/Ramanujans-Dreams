@@ -10,6 +10,10 @@ from .configurable import Configurable
 
 @dataclass
 class IdentificationConfig(Configurable):
+    """
+    Identification configuration (the module-level instance is ``identification_config``, also
+    ``config.identification``).
+    """
     ENGINE: str = field(
         default="lll",
         metadata={"description": "Identification engine for p/q forms. 'lll' (default): LLL-only pipeline "

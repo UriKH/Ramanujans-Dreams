@@ -1,3 +1,8 @@
+"""
+Configuration of the search stage (``config.search``): the search methods (simulated annealing, SPSA, genetic,
+gradient ascent, small angle, hedgehog), trajectory sampling, walk depth and walk type, Tier-2 attributes, the
+numerical tolerances of δ / identification, and the shared seed.
+"""
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 from .configurable import Configurable
@@ -6,20 +11,21 @@ import math
 
 
 def traj_from_dim(dim: int) -> int:
-    """Default number of trajectories to sample for a CMF of dimension ``dim``.
-
-    :param dim: CMF dimensionality.
-    :return: Trajectory count (``10 ** dim``).
+    """
+    Default number of trajectories the hedgehog search samples per shard.
+    :param dim: Dimension of the shard (searchable).
+    :return: ``10 ** dim``.
     """
     return 10 ** dim
 
 
 def depth_from_len(traj_len, dim) -> int:
-    """Default walk depth as a function of trajectory length and dimension.
-
-    :param traj_len: Trajectory length in real shard space.
-    :param dim: CMF dimensionality.
-    :return: Walk depth, capped at 1500.
+    """
+    Default walk depth of a trajectory: ``1500 / max(traj_len / sqrt(dim), 1)``, rounded and clamped to
+    [1000, 1500] (longer trajectories take more digits per step, so fewer steps).
+    :param traj_len: Euclidean norm of the trajectory (original coordinates).
+    :param dim: CMF dimension.
+    :return: Walk depth, between 1000 and 1500.
     """
     return max(min(round(1500 / max(traj_len / math.sqrt(dim), 1)), 1500), 1000)
 
@@ -30,16 +36,16 @@ def depth_from_len(traj_len, dim) -> int:
 #     return 20 + 2 * dim ** 2
 
 def ga_generations(dim: int) -> int:
-    """Default genetic-algorithm generation count for dimension ``dim``.
-
+    """
+    Default genetic-algorithm generation count for dimension ``dim``.
     :param dim: Flatland dimensionality.
     :return: Number of generations (``15 + 3 * dim``).
     """
     return 15 + 3 * dim
 
 def ga_population(dim: int) -> int:
-    """Default genetic-algorithm population size for dimension ``dim``.
-
+    """
+    Default genetic-algorithm population size for dimension ``dim``.
     :param dim: Flatland dimensionality.
     :return: Population size (``20 + 2 * dim``).
     """
@@ -48,8 +54,11 @@ def ga_population(dim: int) -> int:
 
 @dataclass
 class SearchConfig(Configurable):
-    """Configuration knobs for all search methods (GA, SA, Gradient Ascent,
-    Small Angle) and the shared δ-evaluation / trajectory-sampling pipeline."""
+    """
+    Search-stage configuration (instance ``search_config``, also ``config.search``): knobs of every search method
+    (simulated annealing, hybrid SPSA, genetic, gradient ascent, small angle, hedgehog) and of the shared
+    δ-evaluation / trajectory-sampling pipeline.
+    """
 
     GLOBAL_SEED: Optional[int] = field(
         default=42,
@@ -63,18 +72,18 @@ class SearchConfig(Configurable):
         )},
     )
 
-    PARALLEL_SEARCH: bool = field(default=True, metadata={"description": "Enable parallel trajectory evaluation where available."})
+    PARALLEL_SEARCH: bool = field(default=True, metadata={"description": "Evaluate trajectories in a process pool in the hedgehog search (SerialSearcher) and the deprecated GeneticSearchMethod; the other search methods size their pools with their *_NUM_EVAL_WORKERS fields."})
     NUM_TRAJECTORIES_FROM_DIM: Callable = field(
         default=traj_from_dim,
-        metadata={"description": "Callable mapping CMF dimension to target number of trajectories."},
+        metadata={"description": "Callable mapping the shard dimension to the number of trajectories the hedgehog search samples per shard. Default 10 ** dim."},
     )
     DEPTH_FROM_TRAJECTORY_LEN: Callable = field(
         default=depth_from_len,
-        metadata={"description": "Callable mapping trajectory length/dimension to maximum walk depth."},
+        metadata={"description": "Callable (trajectory norm, CMF dimension) -> walk depth of a trajectory (δ, limit). Default depth_from_len: between 1000 and 1500."},
     )
     DEPTH_CONVERGENCE_THRESHOLD: Tuple[float, ...] = field(
         default=(0.9, 0.95, 1.0),
-        metadata={"description": "Convergence quality checkpoints used while selecting candidate depths."},
+        metadata={"description": "Fractions c of the walk depth D for the convergence check: the limit estimates at round(c*D) (and one step before) must agree within LIMIT_DIFF_ERROR_BOUND and not all be identical (a frozen walk)."},
     )
     DEFAULT_USES_INV_T: bool = field(
         default=True,
@@ -84,31 +93,31 @@ class SearchConfig(Configurable):
     # ============================== Delta calculation and validation settings ==============================
     LIMIT_DIFF_ERROR_BOUND: float = field(
         default=1e-10,
-        metadata={"description": "Maximum absolute limit mismatch accepted when validating convergents."},
+        metadata={"description": "Largest difference between successive limit estimates (DEPTH_CONVERGENCE_THRESHOLD depths) for a walk to count as converging."},
     )
     MIN_ESTIMATE_DENOMINATOR: int = field(
         default=1e6,
-        metadata={"description": "Minimum denominator magnitude required for a reliable rational estimate."},
+        metadata={"description": "In the delta_sequence attribute (and the deprecated Searchable.calc_delta) a δ is -inf when the reduced denominator of the walk's estimate is at most this (too coarse an approximation)."},
     )
     CACHE_ACCEPTANCE_THRESHOLD: float = field(
         default=1e-12,
-        metadata={"description": "Tolerance for accepting cached p/q vectors as equivalent."},
+        metadata={"description": "Tolerance for accepting a cached (shard-level) p/q form for a new trajectory in the deprecated Searchable trajectory computation; part of the attribute fingerprints."},
     )
     IDENTIFY_CHECK_THRESHOLD: float = field(
         default=1e-10,
-        metadata={"description": "Tolerance used when deciding whether a searched trajectory identifies the constant."},
+        metadata={"description": "Largest error for a LIReC form to count as identifying the constant in the deprecated Searchable trajectory computation; part of the attribute fingerprints."},
     )
     COMPUTE_EIGEN_VALUES: bool = field( # deprecated
         default=False,
-        metadata={"description": "Compute eigenvalue diagnostics for trajectory matrices in search results."},
+        metadata={"description": "Deprecated: read only by the deprecated GeneticSearchMod (eigenvalue diagnostics per trajectory)."},
     )
     COMPUTE_GCD_SLOPE: bool = field( # deprecated
         default=False,
-        metadata={"description": "Compute gcd-slope diagnostics for search trajectories."},
+        metadata={"description": "Deprecated: read only by the deprecated GeneticSearchMod (gcd-slope per trajectory)."},
     )
     COMPUTE_LIMIT: bool = field( # deprecated
         default=False,
-        metadata={"description": "Compute explicit limit approximations during search evaluation."},
+        metadata={"description": "Deprecated: read only by the deprecated GeneticSearchMod (explicit limit per trajectory)."},
     )
 
     # ============================== Attribute selection (new DTO pipeline) ==============================
@@ -138,7 +147,7 @@ class SearchConfig(Configurable):
     USE_DELTA_PREDICTION: bool = field(
         default=False,
         metadata={"description": (
-            "When True, use delta_prediction (eigenvalue-based) as the primary ranking "
+            "Not read by any code at present (no effect). Intended: when True, use delta_prediction (eigenvalue-based) as the primary ranking "
             "metric stored in the `delta` column for analysis and search, instead of the "
             "regular walk-based delta.  The regular delta is always computed first because "
             "it is needed to select the best eigenvalue pair for delta_prediction; both "
@@ -473,12 +482,12 @@ class SearchConfig(Configurable):
     # ============================== Raycaster settings ==============================
     MAX_TRAJECTORY_LENGTH: int = field(
         default=60,
-        metadata={"description": "Upper bound for absolute trajectory coordinate values during search."},
+        metadata={"description": "Largest Euclidean norm (original coordinates) of the trajectories the trajectory samplers return (every SAMPLING_METHOD engine; analysis and hedgehog search)."},
     )
 
     MAX_SEARCH_RADIUS: int = field(
         default=10_000,
-        metadata={"description": "Upper bound for search radius used to sample trajectories."},
+        metadata={"description": "SAMPLING_METHOD='raycast' only: the raycaster gives up a shard when its search radius would exceed this."},
     )
 
     SAMPLING_METHOD: str = field(

@@ -1,9 +1,15 @@
+"""
+Configuration of the live run monitor (``config.monitor``; ``dreamer.utils.monitoring`` and the ``runmon`` package).
+"""
 from dataclasses import dataclass, field
 from .configurable import Configurable
 
 
 @dataclass
 class MonitorConfig(Configurable):
+    """
+    Run-monitor configuration (the module-level instance is ``monitor_config``, also ``config.monitor``).
+    """
     ENABLED: bool = field(
         default=True,
         metadata={"description": (

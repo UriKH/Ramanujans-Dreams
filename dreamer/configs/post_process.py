@@ -1,3 +1,7 @@
+"""
+Configuration of the post-process stage (``config.post_process``): Tier-3 attributes and the self-check of
+identified forms.
+"""
 from dataclasses import dataclass, field
 from typing import Tuple
 
@@ -6,15 +10,16 @@ from .configurable import Configurable
 
 @dataclass
 class PostProcessConfig(Configurable):
-    """Configuration for the Tier-3 post-process stage.
+    """Configuration for the post-process stage (instance ``post_process_config``, also ``config.post_process``).
 
     Runs once after the Search stage finishes.  Reads existing per-shard
     JSONL files, reconstructs ``TrajectoryAttributesHandler`` for every
     trajectory missing the configured attributes, and appends patch records
     that the merge-on-read reader folds in transparently.
 
-    Empty ``TIER3_ATTRIBUTES`` (the default) short-circuits the whole
-    stage — no JSONL files are read, no subprocesses spawned.
+    Empty ``TIER3_ATTRIBUTES`` (the default) skips the Tier-3 attribute part
+    (no JSONL files read for it, no subprocesses spawned); the form self-check
+    (``VERIFY_FORMS``) and the graphs (``config.graph``) are controlled separately.
     """
 
     TIER3_ATTRIBUTES: Tuple[str, ...] = field(
@@ -26,7 +31,7 @@ class PostProcessConfig(Configurable):
             "description": (
                 "Expensive symbolic attributes (e.g. 'asymptotics', 'kamidelta') "
                 "computed in the post-process stage after Search has finished. "
-                "Empty = skip the stage entirely.\n\n"
+                "Empty = skip the Tier-3 attribute part.\n\n"
                 "Each entry is a bare attribute name (always compute) or a "
                 "(name, predicate) tuple. The predicate gates the computation and "
                 "may be:\n"
