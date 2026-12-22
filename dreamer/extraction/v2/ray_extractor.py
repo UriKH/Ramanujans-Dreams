@@ -679,12 +679,12 @@ class RayShootingExtractor(BaseExtractor):
         old witness untouched, so refinement can only improve the map.
 
         When ``refine_workers > 1`` and there are enough cells to amortise
-        the pool, the (independent) MILPs are dispatched across processes
-        (that path does not check ``deadline``).
+        the pool, the (independent) MILPs are dispatched across processes.
+        Both paths stop at ``deadline`` and keep the witnesses refined so far.
         :param A: Hyperplane matrix.
         :param c: Hyperplane constants.
         :param out: The shard mapping (mutated).
-        :param deadline: Optional wall-clock deadline for the serial path.
+        :param deadline: Optional wall-clock (``time.time()``) deadline.
         """
         to_refine = [
             key for key, pt in out.items()
@@ -695,7 +695,7 @@ class RayShootingExtractor(BaseExtractor):
 
         refine_workers = _resolve_workers(self.refine_workers)
         if refine_workers > 1 and len(to_refine) >= self._PARALLEL_MIN:
-            self._refine_parallel(A, c, out, to_refine)
+            self._refine_parallel(A, c, out, to_refine, deadline=deadline)
             return
 
         for key in to_refine:
@@ -711,29 +711,49 @@ class RayShootingExtractor(BaseExtractor):
         c: np.ndarray,
         out: ShardMapping,
         keys: List[SignTuple],
+        *,
+        deadline: Optional[float] = None,
     ) -> None:
         """
         Refine ``keys`` across a process pool (each MILP is independent).
+
+        Once ``deadline`` passes no new MILP is submitted and the pool is
+        terminated; the witnesses refined so far are kept (as in the serial path).
         :param A: Hyperplane matrix.
         :param c: Hyperplane constants.
         :param out: The shard mapping (mutated).
         :param keys: The cells to refine.
+        :param deadline: Optional wall-clock (``time.time()``) deadline.
         """
-        tasks = [(A, c, key) for key in keys]
+        def passed() -> bool:
+            return deadline is not None and time.time() > deadline
+
+        if passed():
+            return
+
+        def tasks():
+            for key in keys:
+                if passed():
+                    return
+                yield (A, c, key)
+
         refine_workers = _resolve_workers(self.refine_workers)
-        chunksize = max(1, len(tasks) // (refine_workers * 4))
+        chunksize = max(1, len(keys) // (refine_workers * 4))
         from dreamer.utils.resilient_pool import ResilientPool
         # A refinement MILP whose worker dies keeps the ray witness (key, None).
         with ResilientPool(
-            min(refine_workers, len(tasks)),
+            min(refine_workers, len(keys)),
             on_death=lambda fn, args: (args[0][2], None),
             name="witness refinement",
         ) as pool:
             for key, pt in pool.imap_unordered(
-                _refine_worker, tasks, chunksize=chunksize
+                _refine_worker, tasks(), chunksize=chunksize
             ):
                 if pt is not None:
                     out[key] = pt
+                if passed():
+                    pool.terminate()
+                    break
 
     # ------------------------------------------------------------------
     # Internals -- all pure NumPy, no Python loops over rays

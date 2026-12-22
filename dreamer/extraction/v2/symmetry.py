@@ -59,6 +59,7 @@ shard that is not truly symmetric to one already kept.
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence, Tuple
 from ramanujantools.cmf import CMF, MeijerG, pFq as rt_pFq
@@ -172,14 +173,15 @@ class Grouping(ABC):
 
     def reduce_shift(self, shift: Sequence[float]) -> np.ndarray:
         """
-        Reduce the per-coordinate shift to its fractional part ``v - int(v)`` (truncated toward zero, so a
-        negative shift keeps a negative fractional part).
+        Reduce the per-coordinate shift to its fractional part ``v - floor(v)`` in ``[0, 1)``, so shifts that
+        differ by an integer (e.g. ``-1/2`` and ``1/2``) share it.  Exact inputs (int, Fraction, sympy Rational)
+        are reduced exactly before the float conversion.
 
         :param shift: Per-coordinate shift in the same column order the
             extraction matrices use (numerator block first, then denominator).
         :return: Array of fractional shifts.
         """
-        return np.array([v - int(v) for v in shift], dtype=np.float64)
+        return np.array([v - math.floor(v) for v in shift], dtype=np.float64)
 
     def group(self) -> List[np.ndarray]:
         """

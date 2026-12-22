@@ -524,7 +524,8 @@ class ParallelTemperingSampler(Sampler):
         """Harvest useful primitive integer directions via parallel-tempering MCMC.
 
         :param compute_n_samples: quota as an int, or a callable ``d_flat -> int``.  An int
-            ``n`` gives the quota ``int(n * 1.05)`` (5% over the request).  For a callable the
+            ``n`` is an upper bound on the returned count: the walk targets ``int(n * 1.05)``
+            and the ``n`` lowest-norm directions are kept.  For a callable the
             requested count is scaled by the cone-volume fraction (``requested * fraction *
             1.05``, floor 5) — the same volume-dependent quota the raycaster uses — unless
             ``exact`` is set.
@@ -532,7 +533,7 @@ class ParallelTemperingSampler(Sampler):
             (no volume scaling); the walk targets the quota exactly and stops on reaching it.
             Ignored for an int.
         :return: ``(n, d_orig)`` array of unique primitive integer vectors sorted by
-            ascending norm, with ``n <= quota``.  The walk is bounded by the step budget,
+            ascending norm, with ``n <= quota`` (``<= n`` for an int quota).  The walk is bounded by the step budget,
             so a genuinely sparse cone returns a **partial harvest** (``n < quota``, logged
             at debug level) rather than hanging; an empty array signals a handled failure
             (no usable points within budget, or no seed — also logged at debug level).
@@ -541,7 +542,10 @@ class ParallelTemperingSampler(Sampler):
             requested = int(compute_n_samples(self.d_flat))
             # volume-scaled quota, floored at 5 so a near-zero-volume cone still asks for >=5
             quota = requested if exact else max(int(requested * self.fraction * 1.05), 5)
+            return_cap = quota
         else:
+            # oversample 5% in the walk, return at most the requested count
+            return_cap = int(compute_n_samples)
             quota = int(compute_n_samples * 1.05)
         if quota <= 0 or self.d_flat == 0:
             Logger(
@@ -617,6 +621,6 @@ class ParallelTemperingSampler(Sampler):
         norms = np.linalg.norm(valid_harvest, axis=1)
         sorted_harvest = valid_harvest[np.argsort(norms)]
 
-        # 5. Return exactly the quota, or however many we found if fewer.
-        final_return_count = min(n_unique, quota)
+        # 5. Return the lowest-norm ``return_cap`` directions, or however many we found if fewer.
+        final_return_count = min(n_unique, return_cap)
         return sorted_harvest[:final_return_count]

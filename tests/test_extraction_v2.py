@@ -329,6 +329,20 @@ class TestRayShootingExtractor:
         assert {k: v.tolist() for k, v in serial.items()} == {k: v.tolist() for k, v in par.items()}
         assert all(par[k].tolist() == list(k) for k in par)
 
+    def test_parallel_refine_honours_a_passed_deadline(self):
+        """With the deadline already passed, the parallel refinement (like the serial one) changes no witness."""
+        A, c = BaseExtractor.hyperplanes_to_matrix(_hps_axes_2d())
+        big = {s: 90 * np.array(s, dtype=np.int64) for s in [(1, 1), (1, -1), (-1, 1), (-1, -1)]}
+        ext = RayShootingExtractor(refine_witnesses=True, refine_l1_threshold=0, refine_workers=2)
+        ext._PARALLEL_MIN = 1
+        out = {k: v.copy() for k, v in big.items()}
+        t0 = time.time()
+        ext._refine_witnesses(A, c, out, deadline=t0 - 1.0)
+        assert {k: v.tolist() for k, v in out.items()} == {k: v.tolist() for k, v in big.items()}
+        par = {k: v.copy() for k, v in big.items()}
+        ext._refine_parallel(A, c, par, list(par.keys()), deadline=t0 - 1.0)
+        assert {k: v.tolist() for k, v in par.items()} == {k: v.tolist() for k, v in big.items()}
+
     def test_plateau_stop_fires_before_a_huge_ray_cap(self):
         """The Good-Turing plateau stop ends a saturated run (finite huge cap or num_rays=None) with all 4 cells."""
         hps = _hps_axes_2d()
@@ -834,6 +848,9 @@ class TestFamilyGroupings:
         (2, 2, [0, 0, 0, 0], [[0, 1], [2, 3]]),
         (3, 2, [0, _HALF, 1, 0, 3 * _HALF], [[0, 2]]),
         (2, 3, [0, 0, _HALF, 0, 3 * _HALF], [[0, 1], [2, 4]]),
+        # negative shifts: the fractional part is v - floor(v), so -1/2 ~ 1/2 and -2/3 ~ 1/3 (not 2/3)
+        (2, 1, [-_HALF, _HALF, 0], [[0, 1]]),
+        (3, 1, [sp.Rational(1, 3), sp.Rational(2, 3), sp.Rational(-2, 3), 0], [[0, 2]]),
     ])
     def test_pfq_groups_are_absolute_column_indices(self, p, q, shift, expected):
         """pFq groups are absolute columns and split by fractional shift (mixed shifts are the regression cases)."""
@@ -886,6 +903,7 @@ class TestNoLostShards:
         (lambda: _rt_pfq(3, 1), [0, 0, 0, 0], "pFq(3,1)", 50),
         (lambda: _rt_pfq(2, 2), [0, 0, 0, 0], "pFq(2,2)", 100),
         (lambda: _rt_pfq(2, 2), [0, _HALF, 0, 0], "pFq(2,2) mixed shift", None),
+        (lambda: _rt_pfq(2, 2), [-_HALF, _HALF, 0, 0], "pFq(2,2) negative shift", None),
         (lambda: _rt_mg(2, 1, 2, 2), [0, 0, 0, 0], "MeijerG(2,1,2,2)", None),
     ])
     def test_every_true_orbit_is_represented_exactly_once(self, cmf_factory, shift, label, reference_orbits):
