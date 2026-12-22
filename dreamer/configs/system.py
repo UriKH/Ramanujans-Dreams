@@ -21,7 +21,7 @@ class SystemConfig(Configurable):
     # ============================== Printing and errors ==============================
     MODULE_ERROR_SHOW_TRACE: bool = field(
         default=True,
-        metadata={"description": "Whether errors caught by the stage modules (CatchErrorInModule) are logged with their stack trace. Read when the module classes are defined (at import), so set it before importing the modules."},
+        metadata={"description": "Whether errors caught by the stage modules (CatchErrorInModule) are logged with their stack trace. Read when the error is caught."},
     )
     TQDM_CONFIG: Dict[str, Any] = field(
         default_factory=lambda: {

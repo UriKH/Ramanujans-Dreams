@@ -13,10 +13,11 @@ class CatchErrorInModule:
     exception is raised instead of exiting).
     """
 
-    def __init__(self, with_trace: bool = True, fatal: bool = False):
+    def __init__(self, with_trace: Optional[bool] = None, fatal: bool = False):
         """
         Stores the error-handling options.
-        :param with_trace: Print also the error trace
+        :param with_trace: Print also the error trace; None (default) reads ``sys_config.MODULE_ERROR_SHOW_TRACE`` when
+            the error is caught.
         :param fatal: If True, exit (``exit(1)``) after logging; otherwise continue and return None.
         """
         self.with_trace = with_trace
@@ -52,7 +53,11 @@ class CatchErrorInModule:
                     f'In module {name} [version: {version}] caught {e.__class__.__name__}: {e}',
                     Logger.Levels.exception
                 ).log()
-                if self.with_trace:
+                with_trace = self.with_trace
+                if with_trace is None:
+                    from dreamer.configs import sys_config
+                    with_trace = sys_config.MODULE_ERROR_SHOW_TRACE
+                if with_trace:
                     traceback.print_exc()
                 if self.fatal:
                     try:

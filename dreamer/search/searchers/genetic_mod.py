@@ -42,7 +42,7 @@ class GeneticSearchMod(SearcherModScheme):
             version="1.0.0",
         )
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def execute(self) -> None:
         """
         Run GA search for each searchable and export its DataManager as one chunk per shard to

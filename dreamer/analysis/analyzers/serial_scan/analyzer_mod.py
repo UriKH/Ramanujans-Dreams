@@ -105,7 +105,7 @@ class AnalyzerModV1(AnalyzerModScheme):
             version='4',
         )
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def execute(self) -> Dict[Constant, List[Searchable]]:
         """Filter and rank shards for every constant.
 
