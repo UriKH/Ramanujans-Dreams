@@ -1441,6 +1441,19 @@ class TestSummaryWriter:
         text = (search_root / "summary.md").read_text()
         assert "Start point" in text and "| — |" in text
 
+    def test_start_point_column_reads_the_atlas_writer_layout(self, tmp_path, simple_shard):
+        """The interior point is found in the shard file where the extraction stage's ``write_shard_records``
+        actually writes it (flat ``<EXPORT_CMFS>/<cmf>__shards.jsonl``)."""
+        from dreamer.utils.storage.atlas_writer import write_shard_records
+        from dreamer.utils.storage.summary import write_summary
+        search_root, cmfs_root = tmp_path / "search results", tmp_path / "CMFs"
+        write_shard_records(str(cmfs_root), simple_shard.cmf_name, [simple_shard], found_constants=[])
+        _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
+        _write_rows(str(search_root / f"{shard_id}.jsonl"), [
+            _srow(shard_id, "cafef00dcafef00d", e.name, 0.42, start_point=[5, 5], direction=[1, 0])])
+        write_summary(search_results_root=str(search_root), export_cmfs_root=str(cmfs_root))
+        assert "`[1, 1]`" in (search_root / "summary.md").read_text()
+
 
 # ---------------------------------------------------------------------------
 # 17. kamidelta / gcd_slope consistency with the measured δ
