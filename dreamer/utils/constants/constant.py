@@ -6,7 +6,9 @@ from dreamer.utils.caching import cached_property
 
 class Constant:
     """
-    Registry DP for Constant management and converting between mpmath and sympy numbers.
+    A named mathematical constant with its sympy value and a lazily computed mpmath value. Every constant created
+    is registered by name in the class-level ``registry`` (a later constant with the same name replaces the
+    earlier one). Hashing is by name; arithmetic with another constant or an int builds a new registered constant.
     """
     registry: Dict[str, "Constant"] = dict()
 
@@ -17,6 +19,7 @@ class Constant:
             value_mpmath: Optional[Union[mp.mpf, mp.mpc]] = None
     ):
         """
+        Creates the constant and registers it under ``name``.
         :param name: name of the constant
         :param value_sympy: sympy expression representing the constant
         :param value_mpmath: optional - mpmath expression representing the constant
@@ -35,7 +38,10 @@ class Constant:
     @cached_property
     def value_mpmath(self):
         """
-        :return: The mpmath value of the constant (computed once and cached).
+        The mpmath value of the constant: the explicit ``value_mpmath`` if one was given, otherwise the sympy value
+        evaluated with mpmath at the current precision (computed once and cached). If the conversion fails, a
+        warning is printed and ``mpf(0)`` is returned.
+        :return: The mpmath value of the constant.
         """
         if hasattr(self, '_explicit_mpmath'):
             return self._explicit_mpmath
@@ -46,6 +52,12 @@ class Constant:
             return mp.mpf(0)
 
     def __mul__(self, other):
+        """
+        Builds the product constant ``self*other``.
+        :param other: A constant or an int.
+        :raises TypeError: When ``other`` is neither a constant nor an int.
+        :return: The new (registered) constant.
+        """
         if isinstance(other, Constant):
             return Constant(f'{self.name}*{other.name}', self.value_sympy * other.value_sympy)
         if isinstance(other, int):
@@ -53,9 +65,20 @@ class Constant:
         raise TypeError(f"Unsupported operand for __mul__: '{type(other)}'")
 
     def __rmul__(self, other):
+        """
+        Builds the product constant ``self*other`` (multiplication is commutative).
+        :param other: A constant or an int.
+        :return: The new (registered) constant.
+        """
         return self * other
 
     def __add__(self, other):
+        """
+        Builds the sum constant ``self+other``.
+        :param other: A constant or an int.
+        :raises TypeError: When ``other`` is neither a constant nor an int.
+        :return: The new (registered) constant.
+        """
         if isinstance(other, Constant):
             return Constant(f'{self.name}+{other.name}', self.value_sympy + other.value_sympy)
         if isinstance(other, int):
@@ -63,9 +86,20 @@ class Constant:
         raise TypeError(f"Unsupported operand for __add__: '{type(other)}'")
 
     def __radd__(self, other):
+        """
+        Builds the sum constant ``self+other`` (addition is commutative).
+        :param other: A constant or an int.
+        :return: The new (registered) constant.
+        """
         return self + other
 
     def __sub__(self, other):
+        """
+        Builds the difference constant ``self-other``.
+        :param other: A constant or an int.
+        :raises TypeError: When ``other`` is neither a constant nor an int.
+        :return: The new (registered) constant.
+        """
         if isinstance(other, Constant):
             return Constant(f'{self.name}-{other.name}', self.value_sympy - other.value_sympy)
         if isinstance(other, int):
@@ -73,6 +107,12 @@ class Constant:
         raise TypeError(f"Unsupported operand for __sub__: '{type(other)}'")
 
     def __rsub__(self, other):
+        """
+        Builds the difference constant ``other-self``.
+        :param other: A constant or an int.
+        :raises TypeError: When ``other`` is neither a constant nor an int.
+        :return: The new (registered) constant.
+        """
         if isinstance(other, Constant):
             return Constant(f'{other.name}-{self.name}', other.value_sympy - self.value_sympy)
         if isinstance(other, int):
@@ -91,7 +131,8 @@ class Constant:
     @staticmethod
     def available_constants():
         """
-        :return: A list of all defined constants in the registry
+        Lists the registered constants.
+        :return: A list of the names of all constants in the registry
         """
         return list(Constant.registry.keys())
 
@@ -100,14 +141,23 @@ class Constant:
         """
         Retrieve a constant from the registry.
         :param name: Name of constant to retrieve
+        :raises KeyError: When no constant with this name is registered.
         :return: The constant
         """
         return Constant.registry[name]
 
     def __hash__(self):
+        """
+        Hashes the constant by its name.
+        :return: The hash of the name.
+        """
         return hash(self.name)
 
     def __repr__(self):
+        """
+        The constant's name, as a stable, content-based representation.
+        :return: The name.
+        """
         # Stable, content-based identity.  The default ``object.__repr__`` embeds
         # the memory address (``<Constant object at 0x...>``), which differs every
         # process — anything deriving state from ``str(constant)`` (e.g. a
@@ -115,15 +165,19 @@ class Constant:
         return self.name
 
     def __str__(self):
+        """
+        The constant's name.
+        :return: The name.
+        """
         return self.name
 
 
 class JointConstant(Constant):
-    """A *set* of constants targeted jointly (one common denominator).
-
+    """
+    A *set* of constants targeted jointly (one common denominator).
     Used for simultaneous rational approximation: a trajectory row for a joint
     target is scored by the joint (common-denominator) δ of its members rather
-    than by scalar δ.  It is keyed like any constant, by a stable composite
+    than by scalar δ. It is keyed like any constant, by a stable composite
     name ``joint[<m1>,<m2>,...]`` (members in the given order), so result rows
     stay flat with the composite key ``(trajectory_id, constant)``.
 
@@ -133,8 +187,10 @@ class JointConstant(Constant):
 
     def __init__(self, members):
         """
-        :param members: Two or more distinct :class:`Constant` objects.
-        :raises ValueError: for fewer than two members, duplicates, or nested joints.
+        Validates the members and registers the joint target under ``joint[<m1>,<m2>,...]``.
+        :param members: Two or more distinct :class:`Constant` objects (an iterable).
+        :raises ValueError: For fewer than two members, duplicates, or members that are not plain constants
+            (including nested joints).
         """
         members = list(members)
         if len(members) < 2:
@@ -149,24 +205,43 @@ class JointConstant(Constant):
 
     @property
     def member_names(self):
-        """Member constant names, in order."""
+        """
+        Member constant names, in order.
+        :return: The list of member names.
+        """
         return [m.name for m in self.members]
 
     def member_values(self) -> dict:
-        """``{member name: sympy value}`` in member order."""
+        """
+        The member values by name.
+        :return: ``{member name: sympy value}`` in member order.
+        """
         return {m.name: m.value_sympy for m in self.members}
 
     def __add__(self, other):
+        """
+        Arithmetic is not defined on a joint target (also bound to the other arithmetic operators).
+        :param other: Ignored.
+        :raises TypeError: Always.
+        """
         raise TypeError("arithmetic is not defined on a joint target")
 
     __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __add__
 
 
 def joint_name(names) -> str:
-    """Stable composite name of a joint target, e.g. ``joint[zeta-3,zeta-4]``."""
+    """
+    Stable composite name of a joint target, e.g. ``joint[zeta-3,zeta-4]``.
+    :param names: The member names, in order.
+    :return: The composite name.
+    """
     return "joint[" + ",".join(names) + "]"
 
 
 def is_joint_value(value) -> bool:
-    """Whether a handler-level constant value denotes a joint target."""
+    """
+    Whether a handler-level constant value denotes a joint target (a ``sympy.Tuple`` of member values).
+    :param value: A constant's ``value_sympy``.
+    :return: True for a joint target's value.
+    """
     return isinstance(value, sp.Tuple)

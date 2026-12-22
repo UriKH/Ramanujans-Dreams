@@ -1,3 +1,10 @@
+"""
+RD's logger: :class:`Logger` wraps the standard ``logging`` logger ``"RD-CMF"`` (``sys_logger``). Messages at INFO and
+above go to the console (through ``Logger.print_func``, so tqdm bars are not broken); with
+``logging.GENERATE_LOGS`` every level, DEBUG included, also goes to the file ``logging.LOG_FILENAME``. The run
+monitor (``dreamer.utils.monitoring``) adds its own handler to copy log lines and structured events into the run's
+event log.
+"""
 import functools
 import time
 import inspect
@@ -11,6 +18,7 @@ from typing import Callable, Dict, Tuple, Optional
 from dreamer.configs.logging import logging_config
 
 
+# Custom level between INFO (20) and WARNING (30) for plain messages (printed without a "[LEVEL]" prefix).
 MESSAGE_LEVEL = 25
 INFORM_LEVEL = 26
 logging.addLevelName(MESSAGE_LEVEL, "MESSAGE")
@@ -18,7 +26,7 @@ logging.addLevelName(MESSAGE_LEVEL, "MESSAGE")
 
 class ColorConsoleFormatter(logging.Formatter):
     """
-    Custom formatter to inject ANSI colors into terminal output.
+    Console formatter: colours each line by level (ANSI) and prefixes it with ``[LEVEL]`` (none for MESSAGE).
     """
     WHITE = '\033[0m'
     RED = '\033[91m'
@@ -35,6 +43,11 @@ class ColorConsoleFormatter(logging.Formatter):
     }
 
     def format(self, record):
+        """
+        Format a record as ``<colour>[LEVEL] message<reset>``.
+        :param record: The log record.
+        :return: The coloured line.
+        """
         color = self.LEVEL_COLORS.get(record.levelno, self.WHITE)
 
         # Format the prefix exactly like your original interface
@@ -51,7 +64,14 @@ class ColorConsoleFormatter(logging.Formatter):
 
 class Logger:
     """
-    Logging wrapper maintaining the original interface, powered by standard logging.
+    RD's logging interface on top of the standard ``logging`` logger ``sys_logger``.
+
+    Usage: ``Logger(msg, Logger.Levels.info).log()``. Class-level helpers manage the run's log file
+    (:meth:`start_run`), structured events for the run monitor (:meth:`event`), hang warnings (:meth:`watchdog`)
+    and profiling timers (:meth:`simple_timer`, :meth:`timer_summary`).
+
+    Note: ``__new__`` makes ``Logger`` a singleton, so every ``Logger(...)`` call returns the same object and
+    overwrites its message; build and ``.log()`` a message in one expression.
     """
     timer_mapping: Dict[str, Tuple[int, float]] = dict()
     print_func: Callable = print
@@ -62,6 +82,10 @@ class Logger:
     _last_generate_logs_value: bool = bool(logging_config.GENERATE_LOGS)
 
     class Levels(Enum):
+        """
+        Message levels. ``debug`` lines are written only to the log file (when ``GENERATE_LOGS``); ``message`` is
+        printed without a prefix; ``fatal`` logs and exits the process with status 1.
+        """
         debug = auto()
         message = auto()
         info = auto()
@@ -70,11 +94,23 @@ class Logger:
         fatal = auto()
 
     def __new__(cls, *args, **kwargs):
+        """
+        Return the single shared instance (created on first use).
+        :param args: Ignored (passed on to ``__init__``).
+        :param kwargs: Ignored (passed on to ``__init__``).
+        :return: The shared ``Logger`` instance.
+        """
         if cls._instance is None:
             cls._instance = super().__new__(cls)
         return cls._instance
 
     def __init__(self, msg, level: Levels = Levels.message, condition=True):
+        """
+        Prepare a message for :meth:`log` (and make sure the console / file handlers match the config).
+        :param msg: The message (anything with ``str``).
+        :param level: A ``Logger.Levels`` member; any other value is treated as ``info``.
+        :param condition: When falsy, :meth:`log` does nothing.
+        """
         self.__class__._ensure_backend_configured()
         calling_frame = inspect.stack()[1]
         self.calling_function_name = calling_frame.function
@@ -84,6 +120,10 @@ class Logger:
 
     @classmethod
     def _track_generate_logs_toggle(cls):
+        """
+        Notice a change of ``GENERATE_LOGS`` since the last call; when logging was just switched on, the next file
+        open appends instead of truncating.
+        """
         current_value = bool(logging_config.GENERATE_LOGS)
         if current_value != cls._last_generate_logs_value:
             if current_value:
@@ -93,6 +133,10 @@ class Logger:
 
     @classmethod
     def _get_or_create_console_handler(cls):
+        """
+        Return RD's console handler on ``sys_logger``, adding it (level INFO, coloured) if missing.
+        :return: The console handler.
+        """
         for handler in sys_logger.handlers:
             if getattr(handler, '_rd_console_handler', False):
                 return handler
@@ -106,6 +150,10 @@ class Logger:
 
     @classmethod
     def _build_file_handler_mode(cls) -> str:
+        """
+        File mode for the next log-file open: ``'w'`` once (then the flag is cleared), else ``'a'``.
+        :return: ``'w'`` or ``'a'``.
+        """
         if cls._force_overwrite_next_file_open:
             cls._force_overwrite_next_file_open = False
             return 'w'
@@ -113,10 +161,21 @@ class Logger:
 
     @staticmethod
     def _rotated_log_filename(base_filename: str, run_idx: int) -> str:
+        """
+        Archive name of an earlier run's log.
+        :param base_filename: Path of the base log file.
+        :param run_idx: Archive index (1, 2, ...).
+        :return: ``<base_filename>.<run_idx>``.
+        """
         return f"{base_filename}.{run_idx}"
 
     @classmethod
     def _next_run_index(cls, base_filename: str) -> int:
+        """
+        Lowest archive index whose file does not exist yet.
+        :param base_filename: Path of the base log file.
+        :return: The first free index, starting at 1.
+        """
         run_idx = 1
         while os.path.exists(cls._rotated_log_filename(base_filename, run_idx)):
             run_idx += 1
@@ -159,10 +218,10 @@ class Logger:
     @classmethod
     def start_run(cls):
         """
-        Mark the start of a new System.run lifecycle.
-
-        If file logging is enabled, archive the previous base log file as
-        LOG_FILENAME.<n> and start a fresh base file for this run.
+        Mark the start of a new ``System.run``: set up the console handler and, inside a batch job, log the
+        resources the run sizes itself to. With ``GENERATE_LOGS``, archive an existing ``LOG_FILENAME`` as
+        ``LOG_FILENAME.<n>``, open a fresh log file and write a system-status block (host, allocation, every
+        config value with its description); without it, close any open log file.
         """
         cls._track_generate_logs_toggle()
         cls._get_or_create_console_handler()
@@ -203,8 +262,8 @@ class Logger:
     @classmethod
     def _log_system_status(cls):
         """
-        Emit a run-start diagnostics block to the debug log with host and configuration details.
-        :return: None.
+        Write a run-start diagnostics block (cores, allocation, OS, every configuration value with its description)
+        at DEBUG level, i.e. to the log file only. Does nothing without ``GENERATE_LOGS``.
         """
         if not logging_config.GENERATE_LOGS:
             return
@@ -238,6 +297,11 @@ class Logger:
 
     @classmethod
     def _ensure_file_handler(cls):
+        """
+        Make sure a DEBUG-level file handler writes to ``LOG_FILENAME`` (creating its directory). Keeps the current
+        handler when it already writes to that existing file; replaces it when the name changed; recreates a
+        deleted file in append mode.
+        """
         desired_filename = os.path.abspath(logging_config.LOG_FILENAME)
         log_dir = os.path.dirname(desired_filename)
         if log_dir:
@@ -270,6 +334,9 @@ class Logger:
 
     @classmethod
     def _remove_file_handler(cls):
+        """
+        Detach and close the log-file handler, if any.
+        """
         if cls._file_handler is None:
             return
         sys_logger.removeHandler(cls._file_handler)
@@ -278,6 +345,10 @@ class Logger:
 
     @classmethod
     def _ensure_backend_configured(cls):
+        """
+        Bring the handlers in line with the current config: console handler always; file handler on or off
+        following ``GENERATE_LOGS`` (checked on every message, so the flag may change at run time).
+        """
         cls._track_generate_logs_toggle()
         cls._get_or_create_console_handler()
 
@@ -288,7 +359,11 @@ class Logger:
 
     def log(self, msg_prefix='', in_function: bool = False, add_stack_trace: bool = False):
         """
-        Log a message. Routes to the appropriate standard logger level.
+        Log the message at its level (nothing when ``condition`` is falsy). ``debug`` is written only with
+        ``GENERATE_LOGS``; ``fatal`` logs at CRITICAL with the stack and exits the process (``exit(1)``).
+        :param msg_prefix: Text put before the message (e.g. ``'\n'``).
+        :param in_function: Append `` in <name of the function that created the Logger>``.
+        :param add_stack_trace: Attach the current exception's traceback (``debug`` and ``exception`` levels).
         """
         self.__class__._ensure_backend_configured()
         if not self.condition:
@@ -316,11 +391,18 @@ class Logger:
 
     @staticmethod
     def log_exec(func):
+        """
+        Decorator: log entry to and exit from ``func`` (with its run time) at debug level.
+        :param func: The function to wrap.
+        :raises Exception: When ``func`` is not callable.
+        :return: The wrapped function.
+        """
         if not callable(func):
             raise Exception('Function is not callable, bad decorator')
 
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
+            """Call ``func`` between an entry and an exit debug line."""
             Logger(f'-> Entered: {func.__name__}', Logger.Levels.debug).log()
             start = time.time()
             res = func(*args, **kwargs)
@@ -332,6 +414,13 @@ class Logger:
 
     @staticmethod
     def buffer_print(total: int, text: str, char: str):
+        """
+        Centre ``text`` in a banner of ``char`` of width ``total``, e.g. ``==== Title ====``.
+        :param total: Banner width (e.g. ``system.LOGGING_BUFFER_SIZE``).
+        :param text: The title.
+        :param char: Fill character.
+        :return: The banner line.
+        """
         txt_len = len(text) + 2
         t = int((total - txt_len) / 2)
         if txt_len + 2 * t != total:
@@ -341,6 +430,11 @@ class Logger:
     @classmethod
     @contextmanager
     def simple_timer(cls, label):
+        """
+        Context manager timing its block. With ``logging.PROFILE`` it writes one debug line per block (log file
+        only); with ``logging.PROFILE_SUMMARY`` it adds the time to ``timer_mapping`` for :meth:`timer_summary`.
+        :param label: Name of the timed block.
+        """
         start = time.perf_counter()
         try:
             yield
@@ -361,7 +455,9 @@ class Logger:
         Unlike :meth:`simple_timer` (which logs only after the block returns),
         this spawns a monitoring-only daemon thread that emits a WARNING the
         moment the wrapped block has been running for ``threshold_seconds`` —
-        so a true hang is reported even though the call never returns.  This is
+        so a true hang is reported even though the call never returns.  When the run
+        monitor is active in this process it watches the block (one deadline heap, no
+        thread); otherwise a thread is started per call.  This is
         the intended way to locate a stall (e.g. a stuck trajectory walk /
         LIReC identify): the warning carries ``detail`` so the user knows which
         trajectory / shard to inspect.
@@ -402,6 +498,7 @@ class Logger:
         start = time.perf_counter()
 
         def monitor():
+            """Warn every ``threshold_seconds`` (once when not ``repeat``) until the block ends."""
             while not done.wait(threshold_seconds):
                 elapsed = time.perf_counter() - start
                 try:
@@ -448,6 +545,10 @@ class Logger:
 
     @classmethod
     def timer_summary(cls):
+        """
+        With ``logging.PROFILE_SUMMARY``, write the count and mean time of every :meth:`simple_timer` label at debug
+        level (log file only). ``System`` calls it after the analysis stage.
+        """
         cls._ensure_backend_configured()
         if not logging_config.PROFILE_SUMMARY:
             return
@@ -462,6 +563,10 @@ class DynamicPrintHandler(logging.Handler):
     is currently assigned to Logger.print_func (e.g., standard print or tqdm.write).
     """
     def emit(self, record):
+        """
+        Format the record and print it with ``Logger.print_func``.
+        :param record: The log record.
+        """
         try:
             msg = self.format(record)
             Logger.print_func(msg)

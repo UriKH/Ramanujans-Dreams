@@ -23,13 +23,24 @@ JointForm = Tuple[Tuple[int, ...], List[Tuple[int, ...]]]       # (q, [p_1, …,
 
 
 def _truncate(x: int, shift: int) -> int:
-    """Drop ``shift`` low bits of |x|, keeping the sign."""
+    """
+    Drop ``shift`` low bits of |x|, keeping the sign (truncation towards zero).
+    :param x: An integer.
+    :param shift: The number of bits to drop.
+    :return: The truncated integer.
+    """
     return x >> shift if x >= 0 else -((-x) >> shift)
 
 
 def _lattice_entries(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int):
     """
-    The residual entries round(10^w·x_i) and round(10^w·L_j·x_i) from truncated integers.
+    The residual entries round(10^w·x_i) and round(10^w·L_j·x_i) from truncated integers (see the module docstring
+    for the bit count; entries are accurate to about one unit).
+    :param column: The column as integers.
+    :param lints: round(L_j·10^P) per constant (may be empty).
+    :param precision: P.
+    :param weight: w.
+    :raises ValueError: When P ≤ w.
     :return: (X, LX) with X[i] ≈ 10^w·x_i and LX[j][i] ≈ 10^w·L_j·x_i.
     """
     if precision < weight + 1:
@@ -53,7 +64,12 @@ def _lattice_entries(column: IntegerColumn, lints: Sequence[int], precision: int
 def _reduce(column: IntegerColumn, lints: Sequence[int], precision: int, weight: int) -> List[List[int]]:
     """
     LLL-reduced coefficient vectors u = (q, p_1, …, p_m) of the relation lattice (zero rows dropped).
-    :return: Integer vectors, shortest first.
+    :param column: The column as integers.
+    :param lints: round(L_j·10^P) per constant.
+    :param precision: P.
+    :param weight: w.
+    :raises ValueError: When P ≤ w (from :func:`_lattice_entries`).
+    :return: Integer vectors (the identity part of each reduced row), in LLL order (roughly shortest first).
     """
     from fpylll import IntegerMatrix, LLL
     k, m = column.k, len(lints)
@@ -79,7 +95,12 @@ def _reduce(column: IntegerColumn, lints: Sequence[int], precision: int, weight:
 
 
 def _parallel(p: Sequence[int], q: Sequence[int]) -> bool:
-    """:return: Whether p is a multiple of q (all 2×2 minors vanish)."""
+    """
+    Whether p and q are parallel (all 2×2 minors vanish; true also when either is zero).
+    :param p: An integer vector.
+    :param q: An integer vector of the same length.
+    :return: True if p ∥ q.
+    """
     k = len(p)
     return all(p[i] * q[j] - p[j] * q[i] == 0 for i in range(k) for j in range(i + 1, k))
 
@@ -142,7 +163,7 @@ def column_relations(column: IntegerColumn, weight: int) -> List[Tuple[int, ...]
     with depth (:func:`dreamer.utils.identification.significance.dependence_excess`).
     :param column: The column as integers.
     :param weight: w.
-    :return: Primitive integer vectors (sign: first non-zero entry positive).
+    :return: Primitive integer vectors (sign: first non-zero entry positive), in LLL order.
     """
     return next(iter(column_relations_ladder(column, [weight])))[1]
 
@@ -213,7 +234,10 @@ def relations_modular(column: IntegerColumn, lints: Sequence[int], precision: in
     :param weight: w.
     :param modulus: M ≥ 1.
     :param congruence_weight: C.
-    :return: List of (p, q) satisfying both congruences.
+    :raises ValueError: When more than one constant is given, or P ≤ w.
+    :return: List of (p, q) satisfying both congruences, with p, q non-zero and not parallel; unlike
+        :func:`joint_relations` they are not made primitive, not oriented (q·v may be negative) and not
+        de-duplicated.
     """
     from fpylll import IntegerMatrix, LLL
     if len(lints) != 1:

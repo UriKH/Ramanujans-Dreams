@@ -34,16 +34,18 @@ from typing import List, Optional
 import numpy as np
 from numpy.random import Generator, SeedSequence, default_rng
 
-# Legacy module-level default.  The *live* master seed is
-# ``search_config.GLOBAL_SEED``; this constant is the fallback used only if the
-# config cannot be imported (and is kept for backward-compatible imports).
+# Module-level default.  The *live* master seed is ``search_config.GLOBAL_SEED``;
+# this constant is the fallback when the config cannot be imported, and the
+# default ``rng_seed`` of the discrete / parallel-tempering / raw-space raycaster
+# samplers when their caller passes no seed.
 GLOBAL_SEED = 42
 
 _UINT64_MASK = (1 << 64) - 1
 
 
 def _master_seed() -> Optional[int]:
-    """Return the live master seed (``search_config.GLOBAL_SEED``).
+    """
+    Return the live master seed (``search_config.GLOBAL_SEED``).
 
     Imported lazily so this low-level module stays free of an import cycle
     (``dreamer.configs`` does not depend on ``dreamer.utils.rand``).  ``None``
@@ -59,7 +61,8 @@ def _master_seed() -> Optional[int]:
 
 
 def _context_entropy(context) -> List[int]:
-    """Convert a context tuple into a list of stable 64-bit entropy integers.
+    """
+    Convert a context tuple into a list of stable 64-bit entropy integers.
 
     Integers pass through (masked to 64 bits); everything else is hashed with
     SHA-256 of its ``repr`` so the mapping is identical across processes and runs
@@ -79,7 +82,8 @@ def _context_entropy(context) -> List[int]:
 
 
 def _seed_sequence(context) -> Optional[SeedSequence]:
-    """Build the :class:`SeedSequence` for *context*, or ``None`` if nondeterministic.
+    """
+    Build the :class:`SeedSequence` for *context*, or ``None`` if nondeterministic.
 
     :param context: Context parts identifying the unit of work.
     :return: A :class:`SeedSequence`, or ``None`` when the master seed is ``None``.
@@ -91,7 +95,8 @@ def _seed_sequence(context) -> Optional[SeedSequence]:
 
 
 def derive_rng(*context) -> Generator:
-    """Return an independent, reproducible NumPy :class:`Generator` for *context*.
+    """
+    Return an independent, reproducible NumPy :class:`Generator` for *context*.
 
     With a non-``None`` master seed the stream is fully determined by
     ``(GLOBAL_SEED, *context)``; with ``GLOBAL_SEED = None`` it is seeded from OS
@@ -105,7 +110,8 @@ def derive_rng(*context) -> Generator:
 
 
 def derive_seed(*context) -> int:
-    """Return a reproducible 32-bit integer seed for *context*.
+    """
+    Return a reproducible 32-bit integer seed for *context*.
 
     Suitable for seeding numba's RNG (``np.random.seed``), which the JIT walk
     kernels call.  Nondeterministic when the master seed is ``None``.
@@ -120,7 +126,8 @@ def derive_seed(*context) -> int:
 
 
 def derive_py_random(*context) -> _py_random.Random:
-    """Return a reproducible :class:`random.Random` instance for *context*.
+    """
+    Return a reproducible :class:`random.Random` instance for *context*.
 
     Use for code that needs the stdlib ``random`` interface (e.g. genetic-search
     crossover / selection) without touching the shared global ``random`` state.

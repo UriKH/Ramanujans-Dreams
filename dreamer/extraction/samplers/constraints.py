@@ -36,6 +36,8 @@ def get_trajectory_constraints() -> Optional[Dict[str, int]]:
     Read lazily from the global config so a run that sets
     ``config.extraction.TRAJECTORY_CONSTRAINTS`` is honoured by every stage that
     conditions a cone.  An empty dict is treated as "no constraints" (``None``).
+
+    :return: The ``{variable_name: value}`` constraints, or ``None`` when none are configured.
     """
     from dreamer.configs import config
 
@@ -50,8 +52,8 @@ def resolve_constraint_indices(
 
     :param symbols: Ordered shard symbols (``shard.symbols`` == the column order of ``A``).
     :param constraints: ``{name: value}`` over a subset of the symbol names.
-    :return: ``{index: int(value)}``.
     :raises ValueError: if a constraint names a variable not in ``symbols``.
+    :return: ``{index: int(value)}``.
     """
     name_to_idx = {str(s): i for i, s in enumerate(symbols)}
     resolved: Dict[int, int] = {}
@@ -167,6 +169,7 @@ def _nonzero_direction_exists(A_ub_parts: List[np.ndarray], d: int, tol: float =
 
     :param A_ub_parts: Row blocks over ``(v, t)`` (the ``t`` column is ignored).
     :param d: Dimension of ``v``.
+    :param tol: Minimum value of some ``±v_j`` that counts as non-zero.
     :return: ``True`` iff a non-zero direction exists.
     """
     A_ub = np.vstack(A_ub_parts)[:, :d]
@@ -201,6 +204,11 @@ def constrained_cone_feasible(
       start inside the open shard, so a lower-dimensional cone, or one that meets the
       subspace only on a face, still admits trajectories.
 
+    :param A: ``(rows, d)`` recession-cone matrix (``A·v ≤ 0``), or ``None`` for a whole-space shard.
+    :param symbols: Ordered shard symbols (column order of ``A``).
+    :param constraints: ``{name: value}`` direction constraints.
+    :param tol: Minimum optimum (margin ``t`` or ``±v_j``) that counts as a genuine direction.
+    :raises ValueError: if a constraint names a variable not in ``symbols``.
     :return: ``True`` iff the LP is feasible with optimum ``> tol``.
     """
     rows, fixed = constraint_rows(symbols, constraints)

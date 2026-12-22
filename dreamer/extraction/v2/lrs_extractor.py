@@ -45,10 +45,11 @@ def _subtree_extract_worker(args) -> Tuple[ShardMapping, bool]:
     Enumerate + classify + locate one subtree in a child process.
 
     Each worker builds its own LP solvers (CBC models are not picklable).
-    Returns ``(shards, timed_out)`` where ``shards`` maps the subtree's
-    unbounded-cell encodings to integer points; ``timed_out`` is True if
-    the wall-clock ``deadline`` was passed mid-subtree (``shards`` then
-    holds whatever was completed first — salvage).
+    :param args: ``(A, c, base, root, milp_bound, max_cells, deadline)``.
+    :return: ``(shards, timed_out)`` where ``shards`` maps the subtree's
+        unbounded-cell encodings to integer points; ``timed_out`` is True if
+        the wall-clock ``deadline`` was passed mid-subtree (``shards`` then
+        holds whatever was completed first — salvage).
     """
     A, c, base, root, milp_bound, max_cells, deadline = args
     A = np.asarray(A, dtype=np.int64)
@@ -77,27 +78,6 @@ class LrslibExtractor(BaseExtractor):
     """
     Exact strategy: enumerate cells, classify by unboundedness, witness
     each unbounded cell with an MILP integer point.
-
-    :param unbounded_check: ``"lp"`` (default, in-process recession-cone
-        LP) or ``"lrs"`` (the lrslib binary, authoritative cross-check).
-    :param binary: Name or path of the ``lrs`` executable (only used when
-        ``unbounded_check="lrs"``).
-    :param per_call_timeout: Timeout (seconds) for each ``lrs`` call.
-    :param max_cells: Optional safety ceiling on the cell enumeration
-        (``None`` = unbounded; the deadline is the intended stop).
-    :param milp_bound: Symmetric box ``|x_d| <= milp_bound`` passed to
-        the MILP solver -- larger lets it reach integer points in cells
-        whose interior is far from the origin.
-    :param seed: RNG seed used when picking the starting cell.
-    :param num_workers: Process count for parallel reverse-search cell
-        enumeration.  ``1`` (default) runs serially.  Ignored when a
-        ``symmetry`` is active (the canonical BFS runs serially).
-    :param symmetry: Optional :class:`SymmetryStrategy`.  When set, the
-        extractor enumerates one representative per symmetry orbit via the
-        canonical-teleportation BFS instead of full reverse search.
-    :raises FileNotFoundError: If ``unbounded_check="lrs"`` and the
-        ``lrs`` binary is not on ``PATH``.
-    :raises ValueError: For an unknown ``unbounded_check``.
     """
 
     name = "exact"
@@ -114,6 +94,28 @@ class LrslibExtractor(BaseExtractor):
         num_workers: int = 1,
         symmetry: Optional[SymmetryStrategy] = None,
     ):
+        """
+        :param unbounded_check: ``"lp"`` (default, in-process recession-cone
+            LP) or ``"lrs"`` (the lrslib binary, authoritative cross-check).
+        :param binary: Name or path of the ``lrs`` executable (only used when
+            ``unbounded_check="lrs"``).
+        :param per_call_timeout: Timeout (seconds) for each ``lrs`` call.
+        :param max_cells: Optional safety ceiling on the cell enumeration
+            (``None`` = unbounded; the deadline is the intended stop).
+        :param milp_bound: Symmetric box ``|x_d| <= milp_bound`` passed to
+            the MILP solver -- larger lets it reach integer points in cells
+            whose interior is far from the origin.
+        :param seed: RNG seed used when picking the starting cell.
+        :param num_workers: Process count for parallel reverse-search cell
+            enumeration.  ``1`` (default) runs serially.  Ignored when a
+            ``symmetry`` is active (the canonical BFS runs serially).
+        :param symmetry: Optional :class:`SymmetryStrategy`.  When set, the
+            extractor enumerates one representative per symmetry orbit via the
+            canonical-teleportation BFS instead of full reverse search.
+        :raises FileNotFoundError: If ``unbounded_check="lrs"`` and the
+            ``lrs`` binary is not on ``PATH``.
+        :raises ValueError: For an unknown ``unbounded_check``.
+        """
         if unbounded_check not in ("lp", "lrs"):
             raise ValueError(
                 f"unbounded_check must be 'lp' or 'lrs', got {unbounded_check!r}"
@@ -141,6 +143,17 @@ class LrslibExtractor(BaseExtractor):
         *,
         deadline: Optional[float] = None,
     ) -> ShardMapping:
+        """
+        Compute one MILP integer witness per unbounded cell (one per symmetry orbit when ``symmetry`` is set).
+
+        Runs in parallel over the base cell's subtrees when ``num_workers > 1``, no symmetry is set and the LP
+        backend is used; otherwise serially.
+        :param hyperplanes: Canonical hyperplanes; their order is the bit order of every encoding.
+        :param deadline: Optional wall-clock (``time.time()``) instant after which extraction stops.
+        :raises ExtractionTimeout: When the deadline passes; ``partial`` holds the shards found so far.
+        :raises RuntimeError: When ``max_cells`` is exceeded or an ``lrs`` call fails.
+        :return: A :data:`ShardMapping` of the unbounded cells that have an integer point in the MILP box.
+        """
         if not hyperplanes:
             return {}
 
@@ -170,6 +183,11 @@ class LrslibExtractor(BaseExtractor):
 
         With a ``symmetry`` active, cells are streamed by the canonical
         BFS (one representative per orbit); otherwise by reverse search.
+        :param A: Integer hyperplane matrix ``(N, D)``.
+        :param c: Integer hyperplane constants ``(N,)``.
+        :param deadline: Optional wall-clock deadline.
+        :raises ExtractionTimeout: On the deadline, with ``partial`` set.
+        :return: The unbounded cells' integer witnesses.
         """
         is_unbounded = self._build_unbounded_checker(A, c)
         if self.symmetry is not None:
@@ -211,7 +229,14 @@ class LrslibExtractor(BaseExtractor):
         return partial results on a deadline hit, so the merged map is
         always valid; if any worker timed out we re-raise an
         ``ExtractionTimeout`` carrying the merge for the manager to union
-        with the heuristic.
+        with the heuristic.  Falls back to :meth:`_extract_serial` when the
+        base cell has fewer than two children.
+        :param A: Integer hyperplane matrix ``(N, D)``.
+        :param c: Integer hyperplane constants ``(N,)``.
+        :param deadline: Optional wall-clock deadline.
+        :raises ExtractionTimeout: When any worker passed the deadline, with ``partial`` set.
+        :raises RuntimeError: When more than ``max_cells`` shards are collected.
+        :return: The unbounded cells' integer witnesses.
         """
         base, children = reverse_search_seeds(A, c, seed=self.seed)
         is_unbounded = make_unbounded_checker(A)
@@ -257,7 +282,12 @@ class LrslibExtractor(BaseExtractor):
         return out
 
     def _build_unbounded_checker(self, A: np.ndarray, c: np.ndarray):
-        """Return the per-cell ``unbounded(sign_vector) -> bool`` predicate."""
+        """
+        Return the per-cell ``unbounded(sign_vector) -> bool`` predicate of the configured backend.
+        :param A: Integer hyperplane matrix.
+        :param c: Integer hyperplane constants (used only by the ``lrs`` backend).
+        :return: The predicate.
+        """
         if self.unbounded_check == "lrs":
             return lambda sig: self._is_unbounded_lrs(A, c, sig)
         return make_unbounded_checker(A)
@@ -268,7 +298,11 @@ class LrslibExtractor(BaseExtractor):
         """
         Ask ``lrs`` whether the cell is unbounded (opt-in backend).
 
+        :param A: Integer hyperplane matrix.
+        :param c: Integer hyperplane constants.
+        :param sign_vector: The cell's sign vector.
         :raises RuntimeError: If ``lrs`` times out or exits non-zero.
+        :return: ``True`` when the cell's V-representation has a ray.
         """
         hrep = format_hrep(A, c, sign_vector, name="cell")
         try:

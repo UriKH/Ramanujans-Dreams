@@ -1,3 +1,8 @@
+"""
+Global configuration of RD. Each stage has one dataclass instance (``sys_config``, ``search_config``, ...); ``config``
+(a :class:`ConfigManager`) groups them by section name so a run can override several at once with
+``config.configure(search={...}, system={...})``.
+"""
 from .system import sys_config
 from .database import db_config, DBUsages
 from .analysis import analysis_config

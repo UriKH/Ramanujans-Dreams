@@ -1,5 +1,5 @@
 """
-Flatland geometry helper shared by search methods (Small Angle, Genetic, SA).
+Flatland geometry helper shared by the search methods (Small Angle, Genetic, SA, gradient ascent, SPSA).
 
 Isolates all of the "flatland" linear algebra so search methods stay focused on
 their algorithm logic.  Flatland is the lower-dimensional integer lattice
@@ -30,6 +30,8 @@ class FlatlandGeometry:
 
     def __init__(self, shard: Shard):
         """
+        Build the flatland basis of the shard's cone (augmented by the extraction-stage trajectory constraints) and
+        the flatland cone-membership matrix.
         :param shard: The shard whose constraint geometry defines flatland space.
         """
         self.shard = shard
@@ -205,10 +207,12 @@ class FlatlandGeometry:
 
     def is_inside(self, z: np.ndarray) -> bool:
         """
+        Cone-membership test for one flatland direction.
         :param z: Integer flatland direction.
         :return: True iff the real direction is a non-zero recession direction of the
-            shard cone (``z != 0`` and ``M @ z <= 0``).  The zero vector is rejected: it
-            is not a trajectory, and under the non-strict cone ``M @ 0 <= 0`` would
+            shard cone (``z != 0`` and ``M @ z <= 0``) and every strictly fixed coordinate
+            (trajectory constraint with a sign) has that sign.  The zero vector is rejected:
+            it is not a trajectory, and under the non-strict cone ``M @ 0 <= 0`` would
             otherwise pass.
         """
         z = np.asarray(z, dtype=np.float64)
@@ -231,8 +235,9 @@ class FlatlandGeometry:
 
         :param Z: Integer array of shape ``(k, d_flat)`` — one direction per row.
         :return: Boolean array of length ``k``; ``True`` where the row is a non-zero
-            recession direction of the shard cone (``z != 0`` and ``M @ z <= 0``).  Zero
-            rows are rejected (not trajectories; ``M @ 0 <= 0`` would otherwise pass).
+            recession direction of the shard cone (``z != 0`` and ``M @ z <= 0``, fixed-sign
+            coordinates as in :meth:`is_inside`).  Zero rows are rejected (not trajectories;
+            ``M @ 0 <= 0`` would otherwise pass).
         """
         Z = np.asarray(Z, dtype=np.float64)
         nonzero = np.any(Z != 0, axis=1)
@@ -255,6 +260,7 @@ class FlatlandGeometry:
             vectors are skipped.  If ``False`` (GA/SA behaviour, faithful to
             the reference algorithms), candidates are returned as-is (raw ±1
             step) — only the all-zero vector is skipped.
+        :return: Iterator over the candidate vectors (not filtered by the cone).
         """
         z = np.asarray(z, dtype=np.int64)
         for i in range(self.d_flat):

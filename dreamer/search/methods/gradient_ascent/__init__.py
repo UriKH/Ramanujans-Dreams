@@ -1,3 +1,6 @@
+"""
+Gradient-based searches: finite-difference gradient ascent and hybrid SPSA + Adam ascent.
+"""
 from dreamer.search.methods.gradient_ascent.grad_ascent_scan import (
     GradientAscentSearch,
     NoInitialIdentification,

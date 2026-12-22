@@ -7,14 +7,17 @@ from pathlib import Path
 
 class Importer:
     """
-    A utility class for importing data from pickle or JSON files.
+    A utility class for importing data from pickle, JSON or JSON-Lines files.
     """
 
     @classmethod
     def imprt(cls, path: str):
         """
-        Imports data from the provided path.
-        :param path: Path to the file where the data is stored.
+        Imports data from the provided path. The format is chosen by the file extension. JSON payloads tagged as
+        ``DataManager`` or ``Shard`` are rebuilt into those objects; a JSONL file is read as a list of dicts.
+        :param path: Path to the file, or to a directory (imported recursively).
+        :raises ValueError: When the path does not exist or the file extension is not supported.
+        :return: The imported data; for a directory, a dict from each entry name to its imported data.
         """
         if not os.path.exists(path):
             raise ValueError(f"Path {path} does not exist")
@@ -40,16 +43,16 @@ class Importer:
 
     @classmethod
     def _read_jsonl(cls, path: str, merge: bool = False) -> list:
-        """Read a JSON-Lines file into a list of dicts, skipping blank/malformed lines.
-
-        When *merge* is ``True``, records are merged by the composite
-        ``(trajectory_id, constant)`` key (later lines win for conflicting
-        columns).  Records are **flat**, so this is a plain last-write-wins
-        ``dict.update`` — no special-cased nested merge.  Records without a
-        ``trajectory_id`` key are appended unchanged after the merged rows.
-
-        DTO reconstruction is left to the caller (e.g. via ``TrajectoryDTO.from_dict``)
-        because a JSONL file may mix records from different DTO classes.
+        """
+        Reads a JSON-Lines file into a list of dicts, skipping blank and malformed lines.
+        When ``merge`` is true, records are merged by the composite ``(trajectory_id, constant)`` key (later lines
+        win for conflicting columns). Records are flat, so this is a plain last-write-wins ``dict.update``. Records
+        without a ``trajectory_id`` key are appended unchanged after the merged rows.
+        DTO reconstruction is left to the caller (e.g. via ``TrajectoryDTO.from_dict``) because a JSONL file may mix
+        records from different DTO classes.
+        :param path: Path of the JSONL file.
+        :param merge: Whether to merge records by ``(trajectory_id, constant)``.
+        :return: The list of records.
         """
         records = []
         with open(path, "r") as f:
@@ -80,7 +83,12 @@ class Importer:
 
     @classmethod
     def _json_restore(cls, data):
-        """Recursively rebuild supported objects from JSON payloads."""
+        """
+        Recursively rebuilds supported objects (``DataManager``, ``Shard``, tagged by ``__class__``) from JSON
+        payloads; other values are returned unchanged.
+        :param data: Parsed JSON payload.
+        :return: The payload with supported objects rebuilt.
+        """
         if isinstance(data, list):
             return [cls._json_restore(v) for v in data]
         if isinstance(data, dict):
@@ -97,8 +105,11 @@ class Importer:
     @classmethod
     def import_stream(cls, path):
         """
-        A generator for data (imports data from directory in chunks)
-        :param path: Path of directory to import from as stream
+        A generator for data: imports every file under a directory (recursively), one file at a time.
+        :param path: Path of the directory to import from as a stream.
+        :raises ValueError: When the path does not exist.
+        :raises NotADirectoryError: When the path is not a directory.
+        :return: Generator of each file's imported data.
         """
         if not os.path.exists(path):
             raise ValueError(f"Path {path} does not exist")

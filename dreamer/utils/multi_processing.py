@@ -1,21 +1,22 @@
 """
-Multiprocessing utilities for the Ramanujan Agent pipeline.
+Process pools, the per-shard result writer and the JSONL readers of the pipeline.
 
-This module provides two layers:
+1. **Core budget and pools**: ``search_worker_budget`` (cores for every pool) and
+   ``create_pool`` (a ``ResilientPool`` whose workers replay the parent's config).
 
-1. **Result writer** (``worker_pool``): a context manager yielding a
+2. **Result writer** (``worker_pool``): a context manager yielding a
    ``push(item)`` callable that transforms each item (``worker_fn``) and
    appends it to the shard's JSONL (``writer_fn``) in the calling process.
-
-2. **Stage-specific item functions**: ready-to-use per-item functions
-   plugged into ``worker_pool`` by the Search stage:
+   Per-item functions plugged into it by the Search stage:
      - ``sink_item_dto``         — unwraps a search sink tuple to its record.
      - ``write_jsonl_line``     — appends one DTO/patch as a JSON line.
 
-3. **Cross-run dedup helpers**: ``load_seen_trajectories`` and
-   ``load_seen_trajectory_ids`` read existing JSONL files so the analyzer
-   and search stage can skip already-computed work at the trajectory level.
-   ``load_seen_shards`` is a generic helper kept for ad-hoc tools.
+3. **Cross-run reuse helpers**: ``load_seen_trajectories`` (and its search-stage
+   wrappers ``load_seen_trajectories_for_search`` / ``load_seed_trajectories``)
+   read existing JSONL files so the stages can skip already-computed work at the
+   trajectory level; ``repair_trailing_fragment`` cuts a half-written last line.
+   ``load_seen_shards`` and ``load_seen_trajectory_ids`` are generic helpers not
+   used by the pipeline.
 """
 
 import json
@@ -39,9 +40,8 @@ def search_worker_budget() -> int:
     Single source of truth for sizing every search/eval pool:
     ``sys_config.TOTAL_CORES``, else the cores this run was *allocated* (batch
     scheduler request / affinity mask / machine — see
-    :func:`dreamer.utils.allocation.available_cores`).  Nothing is
-    reserved any more — Tier-2 attributes are computed inside the same pool
-    tasks as Tier-1 (there is no separate background queue).
+    :func:`dreamer.utils.allocation.available_cores`).  No core is reserved:
+    Tier-2 attributes are computed inside the same pool tasks as Tier-1.
 
     :return: Worker budget, floored at 1.
     """
@@ -59,6 +59,8 @@ def _init_worker(config_overrides: dict) -> None:
     ``mp.Process`` and ``ProcessPoolExecutor`` workers start with a clean
     namespace; calling this at the top of each worker re-applies the same
     config overrides that were active in the parent.
+
+    :param config_overrides: ``config.export_configurations()`` of the parent.
     """
     config.configure(**config_overrides)
 
@@ -68,6 +70,9 @@ def create_process_pool_executor() -> ProcessPoolExecutor:
 
     Sized by :func:`search_worker_budget` — never the executor's default
     ``os.cpu_count()``, which on an unconfined batch node is the whole machine.
+    Not used by the pipeline at present.
+
+    :return: The executor.
     """
     from dreamer.utils.mp_context import pool_context
     return ProcessPoolExecutor(
@@ -105,6 +110,11 @@ def create_pool(name: str = "pool"):
 # ---------------------------------------------------------------------------
 
 def _identity(item: Any) -> Any:
+    """
+    Default ``worker_fn`` of :func:`worker_pool`.
+    :param item: Any item.
+    :return: The item unchanged.
+    """
     return item
 
 
@@ -123,9 +133,8 @@ def worker_pool(
     eval pools, and this writer — in the main process — is the only writer of
     the per-shard JSONL.
 
-    (Until 2026-10-11 it also had a multi-process mode — worker and writer
-    subprocesses behind queues, for the removed Tier-2 queue.  Every caller used
-    the direct mode, so that mode was removed.)
+    Every written record is also reported to the run monitor
+    (:func:`dreamer.utils.monitoring.report_result`, best δ per CMF / shard).
 
     :param worker_fn: Per-item transform (``None`` = identity), e.g.
         :func:`sink_item_dto`.
@@ -140,6 +149,10 @@ def worker_pool(
         pending = 0
 
         def push(item: Any) -> None:
+            """
+            Transform, write and report one item; flush every ``batch_size`` items.
+            :param item: The pushed item (e.g. a search sink tuple).
+            """
             nonlocal pending
             record = effective_worker_fn(item)
             writer_fn(record, fout)
@@ -182,9 +195,13 @@ def write_jsonl_line(item, fout) -> None:
     ``to_json_line()`` method.  The caller's open file handle does the actual
     ``write``.
 
-    A patch carrying only its structural keys (``trajectory_id`` / ``constant``)
-    has no new metric — silently drop it.  Full ``TrajectoryDTO`` objects always
-    go through: that's the base row for a ``(trajectory, constant)`` pair.
+    A patch carrying only structural keys (``trajectory_id`` / ``constant`` /
+    ``direction`` / ``start_point``) has no new metric — silently drop it.  Full
+    ``TrajectoryDTO`` objects always go through: that's the base row for a
+    ``(trajectory, constant)`` pair.
+
+    :param item: A ``TrajectoryDTO`` (or any object with ``to_json_line()``) or a patch dict.
+    :param fout: Open text file to append the line to.
     """
     if isinstance(item, dict):
         if not (set(item.keys()) - _PATCH_STRUCTURAL_KEYS):
@@ -214,12 +231,23 @@ class Omitted:
     __slots__ = ("size",)
 
     def __init__(self, size: int):
+        """
+        :param size: Length of the omitted value's JSON text (characters).
+        """
         self.size = size
 
     def __repr__(self) -> str:
+        """
+        :return: ``<omitted value: N chars>``.
+        """
         return f"<omitted value: {self.size} chars>"
 
     def __eq__(self, other) -> bool:
+        """
+        Two placeholders are equal when they stand for values of the same size.
+        :param other: Object to compare.
+        :return: True for an ``Omitted`` of the same size.
+        """
         return isinstance(other, Omitted) and other.size == self.size
 
     __hash__ = None
@@ -233,8 +261,13 @@ SLIM_VALUE_CHARS = 4096
 
 
 def _slim(record: dict, limit: int) -> dict:
-    """Replace values longer than *limit* JSON characters by :class:`Omitted`
-    (in place), except Tier-1 core fields and fingerprints."""
+    """
+    Replace values longer than *limit* JSON characters by :class:`Omitted`
+    (in place), except Tier-1 core fields, fingerprints and scalars.
+    :param record: A flat JSONL record.
+    :param limit: Largest JSON length (characters) kept.
+    :return: The same record.
+    """
     from dreamer.utils.storage.dtos import TrajectoryDTO
 
     keep = TrajectoryDTO.CORE_FIELDS
@@ -391,7 +424,10 @@ def repair_trailing_fragment(path: str) -> None:
     """Cut off a half-written last line (a process killed mid-write leaves one).
 
     Rows end with a newline, so text after the last newline is not a row; the next
-    append would otherwise glue a new row onto it.  Complete rows are never touched.
+    append would otherwise glue a new row onto it.  Complete rows are never touched;
+    a cut is logged as a warning.  A missing file is ignored.
+
+    :param path: The JSONL file.
     """
     try:
         with open(path, "rb+") as f:
@@ -425,12 +461,12 @@ def repair_trailing_fragment(path: str) -> None:
 def load_seen_shards(jsonl_path: str) -> Dict[str, dict]:
     """Read JSONL records keyed by ``shard_id`` (last record wins on collisions).
 
-    Generic helper, not used by the active pipeline.  The analyzer now dedups
-    per-trajectory (see :func:`load_seen_trajectories`), not per-shard.  This
-    function remains available for ad-hoc tools that need shard-level views of
-    JSONL outputs.
+    Generic helper, not used by the pipeline (the stages reuse work per
+    trajectory, see :func:`load_seen_trajectories`); kept for ad-hoc tools that
+    need shard-level views of JSONL outputs.
 
-    Returns an empty dict if the file does not exist.
+    :param jsonl_path: A JSONL file.
+    :return: ``{shard_id: last record}``; an empty dict if the file does not exist.
     """
     merged: Dict[str, dict] = {}
     try:
@@ -455,7 +491,10 @@ def load_seen_trajectory_ids(jsonl_path: str) -> set:
     """Return the set of ``trajectory_id`` values in an existing JSONL file.
 
     Reads ids directly (independent of the ``constant`` column, unlike
-    :func:`load_seen_trajectories`) since callers here only need the id set.
+    :func:`load_seen_trajectories`).  Not used by the pipeline at present.
+
+    :param jsonl_path: A JSONL file.
+    :return: The ids; an empty set if the file does not exist.
     """
     ids: set = set()
     try:

@@ -35,8 +35,9 @@ def find_integer_point(
     bound: int = 10**6,
 ) -> Optional[np.ndarray]:
     """
-    Return one integer point strictly inside the cell defined by
-    ``sign_vector``, or :data:`None` if no such point exists.
+    Return the L1-smallest integer point strictly inside the cell defined
+    by ``sign_vector`` (within the box), or :data:`None` if no such point
+    exists.
 
     For every hyperplane ``i`` the constraint is
 
@@ -53,11 +54,11 @@ def find_integer_point(
         satisfies the strict cell constraints; for genuinely unbounded
         cells a tiny ``bound`` (e.g. ``10``) is enough -- larger only
         helps when the cell's interior is shifted far from the origin.
+    :raises ValueError: If shapes are inconsistent or
+        ``sign_vector`` contains a non ``+/-1`` entry.
     :return: Integer point of shape ``(D,)`` or :data:`None`.  Out of time (:data:`MILP_TIME_LIMIT_SECONDS`) with a
         feasible point found, that point (valid, maybe not L1-minimal); with none, :data:`None` and a
         ``milp_time_limit`` warning event (the cell could not be witnessed, which is not the same as empty).
-    :raises ValueError: If shapes are inconsistent or
-        ``sign_vector`` contains a non ``+/-1`` entry.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -79,7 +80,7 @@ def find_integer_point(
     lower_shard = (1 - s * c).astype(np.float64)
     upper_shard = np.full(N, np.inf)
 
-    # 2. The L1 Norm "Dummy" Constraints
+    # 2. The L1-norm auxiliary constraints
     # We introduce D new variables 't' such that t_i >= |x_i|.
     # This means: x_i - t_i <= 0   AND   x_i + t_i >= 0
     # Our full variable vector is now [x_1 ... x_D, t_1 ... t_D] (length 2D)

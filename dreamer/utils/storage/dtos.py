@@ -27,19 +27,32 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
 @dataclass(frozen=True)
 class CmfFamilyDTO:
-    """Top-level CMF family record (e.g. the whole pFq family)."""
+    """
+    Top-level CMF family record (e.g. the whole pFq family).
+    :ivar family_id: Family id, e.g. ``"4F3"``.
+    :ivar global_family_id: Global family id, e.g. ``"pFq"``.
+    :ivar matrix_definitions: Symbol name -> symbolic matrix string.
+    :ivar dimensions: Number of CMF variables.
+    """
     family_id: str                          # e.g. "4F3"
     global_family_id: str                   # e.g. "pFq"
     matrix_definitions: Dict[str, str]      # symbol name → symbolic matrix str
     dimensions: int
 
     def to_json_line(self) -> str:
-        """Serialize this record to a single JSON line for JSONL storage."""
+        """
+        Serializes this record to a single JSON line for JSONL storage.
+        :return: The JSON line (without newline).
+        """
         return json.dumps(dataclasses.asdict(self))
 
     @classmethod
     def from_dict(cls, d: dict) -> "CmfFamilyDTO":
-        """Reconstruct a ``CmfFamilyDTO`` from a JSON-parsed dict."""
+        """
+        Reconstructs a ``CmfFamilyDTO`` from a JSON-parsed dict.
+        :param d: JSON-parsed record.
+        :return: The DTO.
+        """
         return cls(
             family_id=d["family_id"],
             global_family_id=d["global_family_id"],
@@ -54,7 +67,14 @@ class CmfFamilyDTO:
 
 @dataclass(frozen=True)
 class CmfDTO:
-    """A single CMF instance within a family."""
+    """
+    A single CMF instance within a family.
+    :ivar cmf_id: Id of the CMF.
+    :ivar family_id: Id of its family.
+    :ivar cmf_hyperplanes: The CMF's hyperplanes (poles and zeros) as strings.
+    :ivar coordinate_shift: Shift of the CMF's coordinates (ints, or strings for rationals).
+    :ivar found_constants: Constants found in this CMF so far.
+    """
     cmf_id: str
     family_id: str
     cmf_hyperplanes: List[str]
@@ -62,12 +82,19 @@ class CmfDTO:
     found_constants: List[str]
 
     def to_json_line(self) -> str:
-        """Serialize this record to a single JSON line for JSONL storage."""
+        """
+        Serializes this record to a single JSON line for JSONL storage.
+        :return: The JSON line (without newline).
+        """
         return json.dumps(dataclasses.asdict(self))
 
     @classmethod
     def from_dict(cls, d: dict) -> "CmfDTO":
-        """Reconstruct a ``CmfDTO`` from a JSON-parsed dict."""
+        """
+        Reconstructs a ``CmfDTO`` from a JSON-parsed dict.
+        :param d: JSON-parsed record.
+        :return: The DTO.
+        """
         return cls(
             cmf_id=d["cmf_id"],
             family_id=d["family_id"],
@@ -83,24 +110,43 @@ class CmfDTO:
 
 @dataclass(frozen=True)
 class ShardDTO:
-    """A bounded convex region of a CMF's integer lattice (Ax < b)."""
+    """
+    A convex region of a CMF's integer lattice (Ax < b) cut out by the CMF's hyperplanes.
+    :ivar shard_id: Id of the shard.
+    :ivar cmf_id: Id of its CMF.
+    :ivar shard_encoding: Sign-vector encoding of the shard (one sign per hyperplane).
+    :ivar dimensionality: Number of CMF variables (ambient dimension).
+    :ivar dimension: Rank of the shard's constraint matrix (number of independent hyperplane normals).
+    :ivar found_constants: Constants found in this shard so far.
+    :ivar interior_point: A point inside the shard (ints, or strings such as ``"7/2"`` for rationals); optional.
+    :ivar orthogonality_defect: Orthogonality defect of the hyperplane normals (LLL-reduced when fpylll is
+        installed, else unreduced); None when it could not be computed.
+    """
     shard_id: str
     cmf_id: str
     shard_encoding: Tuple[int, ...]         # sign-vector encoding of the shard
     dimensionality: int                     # number of CMF variables (ambient dim)
-    dimension: int                          # number of free (non-redundant) variables
+    dimension: int                          # rank of the constraint matrix A
     found_constants: List[str]
     # --- optional fields (computed lazily or not yet available) ---
     interior_point: Optional[Tuple[int | str, ...]] = None  # str for rational coords (e.g. "7/2")
-    orthogonality_defect: Optional[float] = None  # LLL-based; None when fpylll unavailable
+    orthogonality_defect: Optional[float] = None  # LLL-based (unreduced without fpylll); None on failure
 
     def to_json_line(self) -> str:
-        """Serialize this record to a single JSON line for JSONL storage."""
+        """
+        Serializes this record to a single JSON line for JSONL storage.
+        :return: The JSON line (without newline).
+        """
         return json.dumps(dataclasses.asdict(self))
 
     @classmethod
     def from_dict(cls, d: dict) -> "ShardDTO":
-        """Reconstruct a ``ShardDTO`` from a JSON-parsed dict."""
+        """
+        Reconstructs a ``ShardDTO`` from a JSON-parsed dict. A missing ``dimension`` (older records) defaults to
+        ``dimensionality``.
+        :param d: JSON-parsed record.
+        :return: The DTO.
+        """
         return cls(
             shard_id=d["shard_id"],
             cmf_id=d["cmf_id"],
@@ -119,10 +165,11 @@ class ShardDTO:
 
 @dataclass(frozen=True)
 class TrajectoryDTO:
-    """A single **(trajectory, constant)** result — one flat JSONL line.
+    """
+    A single **(trajectory, constant)** result — one flat JSONL line.
 
     The unit of a stored result is a (trajectory, constant) pair, because almost
-    every attribute is constant-dependent: identification (LIReC → p/q) is coupled
+    every attribute is constant-dependent: identification (-> p/q) is coupled
     to the target constant, and it is identification that selects which eigenvalue
     pair the spectral metrics use.  So each constant a trajectory was evaluated
     against gets its **own** row.  The underlying walk (the trajectory matrix /
@@ -153,8 +200,8 @@ class TrajectoryDTO:
 
     # Per-constant Tier-1 scalars.
     # ``delta``: irrationality measure δ (``-inf`` = non-converged sentinel).
-    # ``identified``: LIReC found a convergent p/q for this constant.
-    # ``p_vector`` / ``q_vector``: LIReC projection vectors (``None`` = unidentified).
+    # ``identified``: identification found a convergent p/q for this constant.
+    # ``p_vector`` / ``q_vector``: identified projection vectors (``None`` = unidentified).
     identified: bool = False
     delta: float = float("-inf")
     p_vector: Optional[Tuple[int | str, ...]] = None
@@ -177,7 +224,7 @@ class TrajectoryDTO:
     recurrence_relation: Optional[str] = None
     recurrence_order: Optional[int] = None
 
-    # Identification provenance (LLL engine, added 2026-11-20).  ``identify_reason``: why the row is (not)
+    # Identification provenance.  ``identify_reason``: why the row is (not)
     # identified (e.g. "identified", "no form", "low precision identification", "not converging",
     # "sub-exponential convergence (top eigenvalue tie)");
     # ``delta_depth``: the depth δ was computed at; ``identify_digits``: the form's correct digits at the fit depth;
@@ -188,7 +235,7 @@ class TrajectoryDTO:
     identify_digits: Optional[float] = None
     identify_excess: Optional[float] = None
     # ``identify_line_deficit``: digits the form misses at the delta depth against the line through the origin and its
-    # digits at the fit depth (held-out line rule, 2026-11-26; ≈ 0 genuine, large for a form tuned to the fit depth).
+    # digits at the fit depth (held-out line rule; ≈ 0 genuine, large for a form tuned to the fit depth).
     identify_line_deficit: Optional[float] = None
     # ``measured_digits_per_step`` (R71): the identified form's digit slope between the fit and the δ depth,
     # (D(δ depth) − D(N)) / (δ depth − N) — measured, offset-free; compare with ``approximated_digits_per_step``.
@@ -219,19 +266,30 @@ class TrajectoryDTO:
     )
 
     def to_json_line(self) -> str:
-        """Serialize this record to a single **flat** JSON line for JSONL storage."""
+        """
+        Serializes this record to a single **flat** JSON line for JSONL storage: the core fields followed by the
+        ``extra`` metrics at top level (an ``extra`` key equal to a core field name overrides it).
+        :return: The JSON line (without newline).
+        """
         flat = {k: getattr(self, k) for k in self.CORE_FIELDS}
         flat.update(self.extra)          # metrics at top level, not nested
         return json.dumps(flat)
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrajectoryDTO":
-        """Reconstruct from a flat JSON-parsed dict.
-
-        Known ``CORE_FIELDS`` are pulled into the dataclass; every other key is
-        treated as an extension metric and collected into ``extra``.
+        """
+        Reconstructs a ``TrajectoryDTO`` from a flat JSON-parsed dict.
+        Known ``CORE_FIELDS`` are pulled into the dataclass (missing ones get their defaults; a missing or null
+        ``delta`` becomes ``-inf``); every other key is treated as an extension metric and collected into ``extra``.
+        :param d: Flat JSON-parsed record; must contain ``trajectory_id``.
+        :return: The DTO.
         """
         def _restore_vec(raw) -> Optional[tuple]:
+            """
+            Restores a stored vector.
+            :param raw: Stored value.
+            :return: ``raw`` as a tuple when it is a list or tuple, else None.
+            """
             return tuple(raw) if isinstance(raw, (list, tuple)) else None
 
         extra = {k: v for k, v in d.items() if k not in cls.CORE_FIELDS}

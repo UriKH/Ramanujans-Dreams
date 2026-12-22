@@ -33,12 +33,13 @@ EVIDENCE_LABEL = "numerical evidence, not proof"
 
 
 def primitive_vector(values: Sequence) -> List[int]:
-    """Clear all denominators, then divide by the gcd of the **whole** vector.
-
+    """
+    Clear all denominators, then divide by the gcd of the **whole** vector.
     :param values: Rationals (``fmpq``, ``Fraction``, sympy ``Rational`` or int).
+    :raises ValueError: for the zero vector.
+    :raises TypeError: for an entry that is not an exact rational (from :func:`_as_pq`).
     :return: Primitive integer vector, sign-normalised so the first non-zero
         entry is positive.
-    :raises ValueError: for the zero vector.
     """
     pairs = [_as_pq(x) for x in values]
     lcm = 1
@@ -57,7 +58,12 @@ def primitive_vector(values: Sequence) -> List[int]:
 
 
 def _as_pq(x) -> tuple:
-    """``(numerator, denominator)`` of an exact rational, denominator > 0."""
+    """
+    ``(numerator, denominator)`` of an exact rational, denominator > 0.
+    :param x: An int, ``fmpq``, sympy ``Rational`` or ``fractions.Fraction``.
+    :raises TypeError: For any other type.
+    :return: The pair of Python ints.
+    """
     if isinstance(x, int):
         return x, 1
     if hasattr(x, "p") and hasattr(x, "q"):          # fmpq, sympy Rational
@@ -68,9 +74,12 @@ def _as_pq(x) -> tuple:
 
 
 def apply_forms(column: Sequence, forms: Sequence[Sequence[int]]) -> List:
-    """x = F · u for an exact column u (one entry per form row).
-
+    """
+    x = F · u for an exact column u (one entry per form row).
+    :param column: The exact column u (rationals or ints), one entry per state coordinate.
+    :param forms: The integer form matrix F, one row per form.
     :raises ValueError: if a form's length differs from the state dimension.
+    :return: The list x, one exact value per form row.
     """
     d = len(column)
     out = []
@@ -87,7 +96,15 @@ def apply_forms(column: Sequence, forms: Sequence[Sequence[int]]) -> List:
 
 @dataclass
 class JointRow:
-    """One scored depth."""
+    """
+    One scored depth of a joint series.
+    :ivar N: The depth (walk steps).
+    :ivar H: log q_N of the primitive joint vector.
+    :ivar E: -log of the max coordinate error.
+    :ivar E_coords: -log error of each coordinate.
+    :ivar delta: E/H - 1 (``nan`` when H = 0).
+    :ivar q_digits: Decimal digits of q_N.
+    """
     N: int
     H: float                 # log q_N of the primitive joint vector
     E: float                 # -log of the max coordinate error
@@ -98,13 +115,20 @@ class JointRow:
 
 @dataclass
 class JointSeries:
-    """Joint δ at several depths, with interval scores and the LS slope."""
+    """
+    Joint δ at several depths, with interval scores and the LS slope.
+    :ivar labels: The member constant names, in target order.
+    :ivar rows: The scored depths, in depth order.
+    """
     labels: List[str]
     rows: List[JointRow] = field(default_factory=list)
 
     @property
     def intervals(self) -> List[float]:
-        """Successive interval scores (E_b - E_a) / (H_b - H_a) - 1."""
+        """
+        Successive interval scores (E_b - E_a) / (H_b - H_a) - 1 (``nan`` when H does not grow).
+        :return: One score per pair of consecutive rows.
+        """
         return [
             (b.E - a.E) / (b.H - a.H) - 1 if b.H > a.H else float("nan")
             for a, b in zip(self.rows, self.rows[1:])
@@ -112,7 +136,10 @@ class JointSeries:
 
     @property
     def ls_slope(self) -> float:
-        """Least-squares slope of E against H, minus 1 (``nan`` for < 2 rows)."""
+        """
+        Least-squares slope of E against H, minus 1 (``nan`` for < 2 rows or constant H).
+        :return: The slope minus 1.
+        """
         if len(self.rows) < 2:
             return float("nan")
         xs = [r.H for r in self.rows]
@@ -124,7 +151,10 @@ class JointSeries:
         return sum((x - xm) * (y - ym) for x, y in zip(xs, ys)) / den - 1
 
     def as_dict(self) -> dict:
-        """JSON-safe summary for storage."""
+        """
+        JSON-safe summary for storage (with the evidence label).
+        :return: A dict of labels, depths, δ, per-step coordinate errors, q digits, intervals and LS slope.
+        """
         return {
             "labels": list(self.labels),
             "depths": [r.N for r in self.rows],
@@ -138,10 +168,12 @@ class JointSeries:
 
 
 def decimal_digits(x: int) -> int:
-    """Number of decimal digits of ``|x|`` (0 for 0) without ``str()``.
-
+    """
+    Number of decimal digits of ``|x|`` (0 for 0) without ``str()``.
     ``str()`` of an int above 4300 digits raises under Python's default
     ``int_max_str_digits`` limit, and joint denominators reach ~10^5 digits.
+    :param x: An integer.
+    :return: The number of decimal digits.
     """
     x = abs(int(x))
     if x == 0:
@@ -151,17 +183,29 @@ def decimal_digits(x: int) -> int:
 
 
 def _log(x) -> float:
-    """Natural log of a positive Arb ball, refusing balls that contain zero."""
+    """
+    Natural log of a positive Arb ball, refusing balls that contain zero.
+    :param x: An arb ball.
+    :raises ArithmeticError: When the ball contains zero.
+    :return: The midpoint of log(x) as a float.
+    """
     if x.contains(0):
         raise ArithmeticError("error ball contains zero: increase precision")
     return float(x.log().mid())
 
 
 def score_vector(N: int, v: Sequence[int], targets: Sequence[sp.Expr]) -> JointRow:
-    """Score one primitive vector (q, p_1..p_k) against sympy targets.
-
+    """
+    Score one primitive vector (q, p_1..p_k) against sympy targets.
     Targets are evaluated with Arb at ≥ 3·digits(q) + 60 digits, which resolves
-    any error down to q^-3 (rule 4); the error ball must exclude zero.
+    any error down to q^-3; the error ball must exclude zero.
+    :param N: The depth of the vector.
+    :param v: The primitive vector (q, p_1, ..., p_k).
+    :param targets: The k target values (sympy), in the order of the p's.
+    :raises ValueError: When ``len(v) != len(targets) + 1``.
+    :raises ZeroDivisionError: When q is zero.
+    :raises ArithmeticError: When an error ball contains zero (from :func:`_log`).
+    :return: The scored :class:`JointRow`.
     """
     from flint import arb, ctx, fmpq
     from dreamer.utils.constants.high_precision import _to_arb
@@ -187,7 +231,13 @@ def score_vector(N: int, v: Sequence[int], targets: Sequence[sp.Expr]) -> JointR
 
 def score_vectors(vectors: Mapping[int, Sequence[int]], targets: Sequence[sp.Expr],
                   labels: Sequence[str]) -> JointSeries:
-    """Score primitive vectors ``{N: (q, p_1..p_k)}`` in depth order."""
+    """
+    Score primitive vectors ``{N: (q, p_1..p_k)}`` in depth order.
+    :param vectors: The primitive vectors by depth.
+    :param targets: The k target values (sympy).
+    :param labels: The k member names.
+    :return: The :class:`JointSeries`.
+    """
     series = JointSeries(list(labels))
     for N in sorted(vectors):
         series.rows.append(score_vector(N, vectors[N], targets))
@@ -195,7 +245,12 @@ def score_vectors(vectors: Mapping[int, Sequence[int]], targets: Sequence[sp.Exp
 
 
 def casoratian(vectors: Sequence[Sequence[int]]) -> int:
-    """Exact determinant of k+1 consecutive primitive vectors (each of length k+1)."""
+    """
+    Exact determinant of k+1 consecutive primitive vectors (each of length k+1).
+    :param vectors: The k+1 vectors.
+    :raises ValueError: When the vectors do not form a non-empty square matrix.
+    :return: The determinant.
+    """
     from flint import fmpz_mat
 
     m = len(vectors)

@@ -69,14 +69,15 @@ MPMATH_CACHE_MB_PER_KDIGITS_SQUARED = 0.42
 
 
 def fallback_release_digits(budget_mb=None) -> int:
-    """Precision (digits) from which the evalf fallback frees mpmath's caches.
+    """
+    Precision (digits) from which the evalf fallback frees mpmath's caches.
 
     ``digits = 1000·√(budget_mb / 0.42)`` — the precision at which mpmath's
     ζ(n) cache reaches *budget_mb* (50 MB → ~10 900 digits, 20 MB → ~6 900).
-
     :param budget_mb: Memory budget per constant in MB; ``None`` reads
         ``search.MAX_CONSTANT_CACHE_MB``.  0 means: release after every fallback.
     :raises ValueError: if the budget is not a non-negative number.
+    :return: The precision in decimal digits.
     """
     import math
 
@@ -102,8 +103,8 @@ _MPMATH_CACHES = {
 
 
 def release_mpmath_caches() -> int:
-    """Clear mpmath's high-precision memo caches (see ``_MPMATH_CACHES``).
-
+    """
+    Clear mpmath's high-precision memo caches (see ``_MPMATH_CACHES``).
     :return: Number of cache entries removed.
     """
     import importlib
@@ -120,25 +121,38 @@ def release_mpmath_caches() -> int:
 
 
 def _check_digits(digits) -> None:
-    """Guardrail: *digits* must be a positive integer."""
+    """
+    Guardrail: *digits* must be a positive integer.
+    :param digits: The precision to check.
+    :raises ValueError: If *digits* is not a positive integer (``bool`` is rejected).
+    """
     if isinstance(digits, bool) or not isinstance(digits, (int, sp.Integer)) or int(digits) < 1:
         raise ValueError(f"digits must be a positive integer, got {digits!r}")
 
 
 class Unsupported(Exception):
-    """The expression contains a node the arb converter does not handle."""
+    """
+    The expression contains a node the arb converter does not handle.
+    """
 
 
 def _is_fast_third(a) -> bool:
-    """*a* is a rational p/3 that :func:`trigamma_third` evaluates (shift within ``MAX_SHIFT``).
+    """
+    *a* is a rational p/3 that :func:`trigamma_third` evaluates (shift within ``MAX_SHIFT``).
 
-    ψ₁(p/3) and ζ(2, p/3) then use the fast hypergeometric route of :mod:`.rational_polygamma` (R33)."""
+    ψ₁(p/3) and ζ(2, p/3) then use the fast hypergeometric route of :mod:`.rational_polygamma` (R33).
+    """
     from dreamer.utils.constants.rational_polygamma import MAX_SHIFT
     return bool(a.is_Rational and a.q == 3 and abs(a.p // 3) <= MAX_SHIFT)
 
 
 def _to_arb(expr: sp.Expr):
-    """Evaluate a numeric sympy expression with arb at the current ``ctx.prec``."""
+    """
+    Evaluate a numeric sympy expression with arb at the current ``ctx.prec``, recursively over its tree.
+    :param expr: Numeric sympy expression.
+    :raises Unsupported: When a node is not supported (or is outside the real domain the converter checks).
+    :return: The value as an arb ball (its accuracy is checked by the caller, :func:`arb_value`).
+    """
     from flint import arb, fmpq, fmpz
 
     if expr.is_Integer:
@@ -274,7 +288,8 @@ _ARB_BESSEL = {sp.besselj: "bessel_j", sp.bessely: "bessel_y", sp.besseli: "bess
 
 
 def _arb_polylog(s_expr: sp.Expr, z_expr: sp.Expr):
-    """Li_s(z) with arb, by the fastest route that is accurate (R32).
+    """
+    Li_s(z) with arb, by the fastest route that is accurate (R32).
 
     For an integer order s ≥ 1 and real |z| < 1, Li_s(z) = z·ₛ₊₁Fₛ(1,…,1; 2,…,2; z)
     by arb's hypergeometric series: Li₃(½) at 10 000 / 30 000 digits in 0.05 /
@@ -283,6 +298,9 @@ def _arb_polylog(s_expr: sp.Expr, z_expr: sp.Expr):
     bits), so when it is less accurate than the working precision arb's
     ``polylog`` is used instead.  Either result is a rigorous ball; the caller
     (:func:`arb_value`) still checks its accuracy.
+    :param s_expr: The order s (sympy).
+    :param z_expr: The argument z (sympy).
+    :return: Li_s(z) as an arb ball.
     """
     from flint import ctx
 
@@ -296,7 +314,12 @@ def _arb_polylog(s_expr: sp.Expr, z_expr: sp.Expr):
 
 
 def _ball_to_float(ball, prec: int) -> sp.Float:
-    """The ball's midpoint, rounded to *prec* bits, as a sympy ``Float``."""
+    """
+    The ball's midpoint, rounded to *prec* bits, as a sympy ``Float``.
+    :param ball: An arb ball.
+    :param prec: Binary precision of the result.
+    :return: The rounded midpoint.
+    """
     man, exp = ball.mid().man_exp()
     man, exp = int(man), int(exp)
     if man == 0:
@@ -306,14 +329,15 @@ def _ball_to_float(ball, prec: int) -> sp.Float:
 
 
 def arb_value(expr: sp.Expr, digits: int) -> sp.Float:
-    """Evaluate *expr* to *digits* decimal digits with arb (no fallback).
-
+    """
+    Evaluate *expr* to *digits* decimal digits with arb (no fallback).
     :param expr: Numeric sympy expression.
     :param digits: Decimal digits (positive integer).
     :raises ValueError: if *digits* is not a positive integer.
-
     :raises Unsupported: the expression cannot be evaluated with arb, or the
-        ball did not reach the requested accuracy (e.g. the value is 0).
+        ball did not reach the requested accuracy after doubling the guard bits ``_MAX_ATTEMPTS`` times
+        (e.g. the value is 0).
+    :return: A ``Float`` with binary precision ``dps_to_prec(digits)`` (the ball's midpoint).
     """
     from flint import ctx
 
@@ -336,17 +360,16 @@ def arb_value(expr: sp.Expr, digits: int) -> sp.Float:
 
 @lru_cache(maxsize=16)
 def high_precision(expr: sp.Expr, digits: int) -> sp.Float:
-    """``expr.evalf(digits)``, computed with arb whenever possible.
-
-    :param expr: Numeric sympy expression (no free symbols).
-    :param digits: Decimal digits (positive integer).
-    :raises ValueError: if *digits* is not a positive integer.
-    :return: A ``Float`` with binary precision ``dps_to_prec(digits)``.
-
+    """
+    ``expr.evalf(digits)``, computed with arb whenever possible (otherwise by :func:`_evalf_fallback`).
     Same result type and binary precision as ``expr.evalf(digits)``; values
     agree to the requested precision (verified against sympy at 80 000 digits
     for every ready-made constant).  Cached per process (16 entries, a few
     tens of KB each at 10⁵ digits).
+    :param expr: Numeric sympy expression (no free symbols).
+    :param digits: Decimal digits (positive integer).
+    :raises ValueError: if *digits* is not a positive integer.
+    :return: A ``Float`` with binary precision ``dps_to_prec(digits)``.
     """
     _check_digits(digits)
     try:
@@ -356,12 +379,12 @@ def high_precision(expr: sp.Expr, digits: int) -> sp.Float:
 
 
 def _evalf_fallback(expr: sp.Expr, digits: int) -> sp.Float:
-    """``expr.evalf(digits)`` for what arb cannot evaluate, without keeping mpmath's caches.
+    """
+    ``expr.evalf(digits)`` for what arb cannot evaluate; at high precision it frees mpmath's caches afterwards.
 
     At ``digits >= fallback_release_digits()`` (from ``search.MAX_CONSTANT_CACHE_MB``) it logs a warning (once per
     expression) and frees mpmath's memo caches afterwards; the peak memory of
     the evalf call itself remains (≈ 0.42 MB·(digits/1000)² for ζ(n)).
-
     :param expr: Numeric sympy expression.
     :param digits: Decimal digits (positive integer).
     :return: ``sp.sympify(expr).evalf(digits)``.
@@ -387,7 +410,8 @@ ERROR_MARGIN_BITS = 40
 
 
 def error_is_resolved(err: sp.Expr, reference: sp.Float, margin_bits: int = ERROR_MARGIN_BITS) -> bool:
-    """Whether ``err = |estimate − reference|`` is a real error, not rounding noise.
+    """
+    Whether ``err = |estimate − reference|`` is a real error, not rounding noise.
 
     *reference* is the constant rounded to ``reference._prec`` bits, so it is
     within about 1 ulp of the true value (sympy's ``evalf`` rounds twice and can
@@ -396,7 +420,6 @@ def error_is_resolved(err: sp.Expr, reference: sp.Float, margin_bits: int = ERRO
     estimate agrees with the constant *at least* to the reference's precision.
     Requiring ``err >= 2**margin_bits`` ulps makes the relative uncertainty of
     ``err`` at most ~``2**(1 - margin_bits)``.
-
     :param err: The computed ``|estimate − reference|``.
     :param reference: The constant as a sympy ``Float`` (its precision defines the ulp).
     :param margin_bits: Required distance, in bits, above one ulp.
@@ -414,9 +437,9 @@ def error_is_resolved(err: sp.Expr, reference: sp.Float, margin_bits: int = ERRO
 
 
 def resolved_error(estimate: sp.Expr, constant: sp.Expr, digits: int, max_digits: int):
-    """``|estimate − constant|`` at the first precision (doubling from *digits*,
+    """
+    ``|estimate − constant|`` at the first precision (doubling from *digits*,
     capped at *max_digits*) where it is a real error (:func:`error_is_resolved`).
-
     :param estimate: The rational estimate (exact).
     :param constant: The constant's sympy expression.
     :param digits: Starting precision in decimal digits (positive).
@@ -444,12 +467,15 @@ LOG_DPS = 30
 
 
 def log_of_integer(value) -> sp.Float:
-    """Natural logarithm of an exact integer (any size), as a ``LOG_DPS``-digit ``Float``.
+    """
+    Natural logarithm of an exact integer (any size), as a ``LOG_DPS``-digit ``Float``.
 
     Computed with mpmath directly: ``sp.log(Integer)`` asks sympy facts about the
     integer (``is_negative`` …), and depending on the process's hash seed the
     assumption system runs a pure-Python primality test on it — minutes for the
     10⁴-digit denominators of long trajectories.
+    :param value: An integer (anything ``int()`` accepts), positive.
+    :return: ln(value) as a ``LOG_DPS``-digit ``Float``.
     """
     import mpmath as mp
     with mp.workdps(LOG_DPS):
@@ -457,10 +483,14 @@ def log_of_integer(value) -> sp.Float:
 
 
 def delta_from_error(err: sp.Expr, denominator) -> sp.Float:
-    """δ = −1 − log|err| / log(q) for an error ``err`` (> 0) and an exact denominator ``q``.
+    """
+    δ = −1 − log|err| / log(q) for an error ``err`` (> 0) and an exact denominator ``q``.
 
     Numeric equivalent of ``-1 - sp.log(err) / sp.log(q)`` without sympy's
     assumption system on the huge integer ``q`` (see :func:`log_of_integer`).
+    :param err: The error |estimate − constant| (> 0).
+    :param denominator: The exact denominator q of the estimate (q > 1).
+    :return: δ as a ``LOG_DPS``-digit ``Float``.
     """
     import mpmath as mp
     with mp.workdps(LOG_DPS):

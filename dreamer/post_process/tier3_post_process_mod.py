@@ -1,12 +1,19 @@
 """
 Tier3PostProcessModV1 — post-process stage.
 
-Runs once, after the Search stage finishes.  For every constant in the
-search priorities, scans its per-shard JSONL files and computes the
-configured Tier-3 attributes (e.g. ``asymptotics``, ``kamidelta``) for
-any trajectory that lacks them.  Results are appended as patch records;
-the merge-on-read reader transparently folds them into the base records
-on the next load.
+Runs once, after the Search stage finishes, in three independent sub-stages:
+
+1. **Tier-3 attributes** (when ``post_process.TIER3_ATTRIBUTES`` is not empty): for every
+   constant in the search priorities, scans its per-shard JSONL files and computes the
+   configured Tier-3 attributes (e.g. ``asymptotics``, ``kamidelta``) for any trajectory
+   that lacks them (or has them stale).  Results are appended as patch records; the
+   merge-on-read reader transparently folds them into the base records on the next load.
+2. **Form verification** (R36, when ``post_process.VERIFY_FORMS``): walks the best-δ row of
+   every distinct identified form deeper and records ``verified`` (see
+   :mod:`dreamer.post_process.verify_forms`).
+3. **Graphs** (when any ``config.graph`` output is enabled): :class:`dreamer.graphing.Grapher`.
+
+The Tier-3 attribute sub-stage works as follows.
 
 Process model:
 
@@ -14,8 +21,9 @@ Process model:
     For every prioritised shard JSONL:
       1. Merge existing records once (so we know which Tier-3 attrs are present).
       2. For each (trajectory, constant) row missing some Tier-3 attrs (and not
-         pre-skipped by a top-N gate), queue a small ``Tier3Task``: the stored
-         start / direction, the constant, the patch skeleton and the gate context.
+         pre-skipped by a top-N gate), queue a small ``Tier3Task``: the row's stored
+         seed fields (start / direction, depth, Tier-1 values), the constant, the
+         attribute specs to compute and the gate context.
 
   Compute (one stage-wide ``StagePool``)
     The CMF lookup is handed to every worker once.  ``_tier3_task`` rebuilds
@@ -28,8 +36,8 @@ Process model:
     Each returned patch is appended through a ``BufferedJsonlWriter`` with
     ``write_jsonl_line`` (structural-only patches are dropped).
 
-The whole stage short-circuits when ``post_process.TIER3_ATTRIBUTES`` is
-empty — no JSONL is read, no subprocesses created.
+The Tier-3 sub-stage short-circuits when ``post_process.TIER3_ATTRIBUTES`` is
+empty — no JSONL is read for it, no subprocesses created.
 """
 
 import os
@@ -109,6 +117,10 @@ _VERIFY_FIELDS = (
 def _verify_task(task: "VerifyTask"):
     """Stage-pool task: walk one identified row deeper and check its form (R36, :func:`verify_row`).
 
+    The walk depth is ``delta_depth * VERIFY_DEPTH_FACTOR + 1``, in the row's own walk type; the CMF comes from
+    the stage's ``cmf_lookup``.
+
+    :param task: The row to verify.
     :return: The patch, or :class:`TaskError`.
     """
     from dreamer.post_process.verify_forms import verify_row
@@ -133,6 +145,7 @@ def _tier3_task(task: "Tier3Task"):
     Tier-3 attributes see the same δ / p,q / depth as Tier-1 — no LIReC, and no
     walk beyond what the attributes themselves need.
 
+    :param task: The row and the attribute specs to compute.
     :return: The patch dict (values + fingerprints), or :class:`TaskError`.
     """
     try:
@@ -154,7 +167,7 @@ def _tier3_task(task: "Tier3Task"):
 
 class Tier3PostProcessModV1(PostProcessModScheme):
     """Default post-process implementation — patches existing JSONL files
-    with Tier-3 attributes.
+    with Tier-3 attributes and form-verification results, then draws the graphs.
 
     See module docstring for the full data flow.
     """
@@ -183,9 +196,14 @@ class Tier3PostProcessModV1(PostProcessModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=False)
     def execute(self) -> None:
-        # Two independent sub-stages: Tier-3 attribute computation and graphing.
-        # Either can be enabled alone (e.g. graphs over already-computed JSONL
-        # with no new attributes).  Compute first so graphs see fresh metrics.
+        """
+        Runs the enabled sub-stages in order: Tier-3 attributes, form verification (R36), graphs. An error is
+        logged and does not stop the run (non-fatal module).
+        """
+        # Three independent sub-stages: Tier-3 attribute computation, form
+        # verification and graphing.  Each can be enabled alone (e.g. graphs over
+        # already-computed JSONL with no new attributes).  Compute first so graphs
+        # see fresh metrics.
         if post_process_config.TIER3_ATTRIBUTES:
             self._compute_attributes_stage()
         if post_process_config.VERIFY_FORMS:
@@ -193,6 +211,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         self._graphing_stage()
 
     def _compute_attributes_stage(self) -> None:
+        """Tier-3 sub-stage: rank (top-N gates), plan one task per row missing an attribute, compute on one pool,
+        append the patches (main process is the single writer)."""
         Logger(
             Logger.buffer_print(
                 sys_config.LOGGING_BUFFER_SIZE,
@@ -414,10 +434,14 @@ class Tier3PostProcessModV1(PostProcessModScheme):
     def _constant_sympy(self, record: dict):
         """Resolve the sympy constant of a stored row.
 
-        Prefers the typed constant from the shard lookup; falls back to parsing
+        Prefers the typed constant from the shard lookup (the constant the row's
+        shard was first listed under in the priorities); falls back to parsing
         the row's ``constant`` string (populated by the searcher) so post-process
         can run standalone — without it, attributes that need the limit
         (``delta_sequence``) silently error out.
+
+        :param record: The stored row.
+        :return: The constant's sympy value, or ``None`` when it cannot be resolved.
         """
         shard_entry = self._shard_lookup.get(record.get("shard_id"))
         constant = shard_entry[1] if shard_entry is not None else None
@@ -443,6 +467,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         a :class:`TopNSelector` for a shard/CMF gate, or another callable for a
         handler-only predicate.  Resolution failures are treated as ``None`` so
         the worker (not the producer) surfaces a misconfigured predicate.
+
+        :return: ``[(attribute name, predicate or None), ...]`` in config order.
         """
         out: List[Tuple[str, object]] = []
         for spec in post_process_config.TIER3_ATTRIBUTES:
@@ -464,7 +490,14 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         resolved_specs: List[Tuple[str, object]],
     ) -> bool:
         """Return True if at least one *missing* attribute can still be computed
-        for ``tid`` after applying the context-only top-N gates."""
+        for ``tid`` after applying the context-only top-N gates.
+
+        :param missing: Names of the row's missing / stale attributes.
+        :param tid: The trajectory id.
+        :param top_n_sets: Phase-1 ``{selector.key: {trajectory_id}}`` membership.
+        :param resolved_specs: :meth:`_resolved_specs`.
+        :return: ``False`` only when every missing attribute is gated off by a top-N selector.
+        """
         for name, predicate in resolved_specs:
             if name not in missing:
                 continue
@@ -488,6 +521,11 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         top-N selector, a singleton ``{tid}`` when the trajectory qualifies
         else an empty set — so the (possibly large) full id-set is never
         shipped to subprocesses.
+
+        :param tid: The trajectory id.
+        :param top_n_sets: Phase-1 ``{selector.key: {trajectory_id}}`` membership.
+        :param resolved_specs: :meth:`_resolved_specs`.
+        :return: ``{"trajectory_id": tid, "top_n_sets": {selector.key: {tid} or set()}}``.
         """
         per_selector: Dict[str, Set[str]] = {}
         for _name, predicate in resolved_specs:
@@ -510,6 +548,9 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         CMF.  Qualifying ids are unioned across constants, so a trajectory that
         is top-N under any searched constant passes the gate.  Peak memory is
         bounded to one CMF's records (loaded, ranked, then discarded).
+
+        :param selectors: The configured top-N selectors.
+        :return: ``{selector.key: {trajectory_id}}``.
         """
         sets: Dict[str, Set[str]] = {sel.key: set() for sel in selectors}
         shard_scope = [s for s in selectors if s.scope == "shard"]
@@ -555,6 +596,12 @@ class Tier3PostProcessModV1(PostProcessModScheme):
 
         *records* is the nested ``{trajectory_id: {constant: row}}`` map; ranking is
         per *const_name*, so each trajectory contributes its row for that constant.
+        Rows without the metric are left out; an unknown metric adds nothing.
+
+        :param target: The set the qualifying trajectory ids are added to.
+        :param records: ``{trajectory_id: {constant: row}}``.
+        :param selector: The top-N selector (metric, ``n``, highest or lowest first).
+        :param const_name: The constant to rank under.
         """
         extractor = METRIC_EXTRACTORS.get(selector.metric)
         if extractor is None:
@@ -586,6 +633,9 @@ class Tier3PostProcessModV1(PostProcessModScheme):
 
         Thin wrapper over the shared
         :func:`dreamer.utils.storage.handler_reconstruction.build_cmf_lookup_from_priorities`.
+
+        :param priorities: The search-stage priorities.
+        :return: ``{cmf_name: CMF}``.
         """
         return build_cmf_lookup_from_priorities(priorities)
 
@@ -598,6 +648,10 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         Empty when post-process runs standalone (no priorities); callers must
         tolerate a missing entry and fall back to ``constant=None,
         searchable=None`` (acceptable since Tier-3 attrs don't require them).
+        A shard listed under several constants keeps the first one.
+
+        :param priorities: The search-stage priorities.
+        :return: ``{shard_id: (shard, constant)}``.
         """
         lookup: Dict[str, Tuple[Searchable, Constant]] = {}
         for constant, shards in priorities.items():
@@ -614,6 +668,11 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         """Rebuild ``(start, direction)`` ``Position`` objects from JSONL fields.
 
         Thin wrapper over the shared
-        :func:`dreamer.utils.storage.handler_reconstruction.reconstruct_positions`.
+        :func:`dreamer.utils.storage.handler_reconstruction.reconstruct_positions` (currently unused here: the
+        tasks call it directly).
+
+        :param cmf: The row's CMF.
+        :param record: The stored row.
+        :return: ``(start, direction)``.
         """
         return reconstruct_positions(cmf, record)

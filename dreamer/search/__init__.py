@@ -1,3 +1,8 @@
+"""
+Search stage: searcher modules (``*Mod``) that take shards and find good trajectories in them.
+
+The names below are imported lazily, on first access.
+"""
 from dreamer._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(__name__, {

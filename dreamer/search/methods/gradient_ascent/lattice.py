@@ -1,11 +1,11 @@
 """
-Lattice realization helpers for Gradient Ascent.
+Lattice realization helpers for Gradient Ascent and Hybrid SPSA.
 
 The optimizer operates on a *real-valued* direction; delta is continuous in the
 direction's angle.  To evaluate delta we must realize a real direction as an
-integer-coordinate trajectory.  :func:`snap_to_trajectory` (now defined in the
+integer-coordinate trajectory.  :func:`snap_to_trajectory` (defined in the
 shared :mod:`dreamer.search.methods.flatland.lattice` module and re-exported here
-for backward compatibility) returns the integer flatland direction whose angle
+for the existing import sites) returns the integer flatland direction whose angle
 best matches a real direction, subject to a length cap (so trajectories stay
 short / cheap) and shard-cone membership.
 

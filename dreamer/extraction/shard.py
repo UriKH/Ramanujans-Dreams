@@ -1,3 +1,6 @@
+"""
+A shard: one open sign region of a CMF's hyperplane arrangement, the searchable space of the search stages.
+"""
 from __future__ import annotations
 
 import base64
@@ -18,6 +21,13 @@ from dreamer.utils.types import CMFData
 
 
 class Shard(Searchable, JSONable):
+    """
+    One shard of a CMF: the open region ``{x : A (x - shift) < b}`` cut out by the CMF's hyperplanes with a fixed
+    sign vector (``encoding``), together with the constants searched in it and its start point.
+
+    Trajectories of the shard are the non-zero directions of its closed recession cone ``A v <= 0``.  A CMF without
+    hyperplanes gives one whole-space shard (``A`` and ``b`` are ``None``).
+    """
     def __init__(self,
                  cmf: CMF,
                  constants: Union[Constant, List[Constant]],
@@ -35,8 +45,9 @@ class Shard(Searchable, JSONable):
         :param cmf: The CMF this shard is a part of
         :param constants: A constant or list of constants to search for in the shard
         :param hyperplanes: The hyperplanes defining the shard
-        :param encoding: The indicator vector that indicates whether the shard is below or above the hyperplanes
-        :param shift: The shift in start points required
+        :param encoding: The indicator vector that indicates whether the shard is below (-1) or above (+1) each
+            hyperplane
+        :param shift: The shift of the start-point lattice (absolute point = lattice point + shift)
         :param interior_point: A point within the shard
         :param use_inv_t: Per-CMF walk type: ``True`` = type 1 (``W^-T``), ``False`` = type 2
             (``W``), ``None`` = follow ``search.DEFAULT_USES_INV_T`` at walk time
@@ -86,6 +97,19 @@ class Shard(Searchable, JSONable):
                       hyperplanes_already_shifted: bool = False,
                       selected_trajectory: Optional[Position] = None,
                       **kwargs) -> 'Shard':
+        """
+        Build a shard from a :class:`CMFData` (CMF, shift, walk type, name and type-2 source come from it).
+        :param cmf_data: The CMF data.
+        :param constants: A constant or list of constants to search for in the shard.
+        :param hyperplanes: The hyperplanes defining the shard.
+        :param encoding: The shard's sign vector over ``hyperplanes``.
+        :param interior_point: A point within the shard.
+        :param args: Ignored.
+        :param hyperplanes_already_shifted: Whether ``hyperplanes`` are already in shifted coordinates.
+        :param selected_trajectory: Optional user-supplied trajectory of the shard.
+        :param kwargs: Ignored.
+        :return: The shard.
+        """
         return cls(
             cmf_data.cmf, constants, hyperplanes, encoding, cmf_data.shift,
             interior_point, cmf_data.use_inv_t, cmf_data.cmf_name,
@@ -153,6 +177,18 @@ class Shard(Searchable, JSONable):
                  interior_point: Optional[Position] = None,
                  use_inv_t: Optional[bool] = None,
                  cmf_name: str = 'UnknownCMF'):
+        """
+        Build a shard directly from its matrices ``A`` and ``b`` (no hyperplanes, empty encoding).
+        :param cmf: The CMF this shard is a part of.
+        :param constants: A constant or list of constants to search for in the shard.
+        :param A: The shard's inequality matrix (``A (x - shift) < b``).
+        :param b: The shard's bound vector.
+        :param shift: The shift of the start-point lattice.
+        :param interior_point: A point within the shard.
+        :param use_inv_t: Per-CMF walk type (see ``__init__``).
+        :param cmf_name: The name of the CMF.
+        :return: The shard.
+        """
         shard = cls(cmf, constants, [], [], shift, interior_point, use_inv_t, cmf_name)
         shard.A = A
         shard.b = b
@@ -162,8 +198,8 @@ class Shard(Searchable, JSONable):
     def in_space(self, point: Position) -> bool:
         """
         Checks if a point is inside the shard.
-        :param point: A point to check if it is inside the shard
-        :return: True if A @ point < b else False
+        :param point: A point (absolute coordinates) to check if it is inside the shard
+        :return: True if ``A @ (point - shift) < b`` (always True for a whole-space shard)
         """
         if self.is_whole_space:
             return True
@@ -173,6 +209,9 @@ class Shard(Searchable, JSONable):
         return np.all(self.A @ point_vec < self.b)
 
     def is_unconstrained(self) -> bool:
+        """
+        :return: Whether the shard is the whole space (no hyperplanes).
+        """
         return self.is_whole_space
 
     def is_valid_trajectory(self, trajectory: Position) -> bool:
@@ -184,6 +223,8 @@ class Shard(Searchable, JSONable):
         stays inside the open shard forever.  The zero vector is rejected explicitly —
         it does not move and is not a trajectory (under the non-strict cone ``A @ 0 <= 0``
         would otherwise pass).
+        :param trajectory: The direction to check.
+        :return: Whether it is a non-zero direction of the closed recession cone (tolerance ``1e-9``).
         """
         # Ensure we match the symbol ordering of the Shard's A matrix
         v = np.array([trajectory[sym] for sym in self.symbols], dtype=np.float64)
@@ -200,7 +241,7 @@ class Shard(Searchable, JSONable):
 
     def get_interior_point(self) -> Position:
         """
-        :return: A point inside the shard
+        :return: The shard's start point, or the origin when none is set
         """
         if not self.start_coord:
             return Position({s: sp.Integer(0) for s in self.symbols})
@@ -244,10 +285,11 @@ class Shard(Searchable, JSONable):
         Generate the matrix A and vector b corresponding to the given hyperplanes which represent a shard
         with a specific encoding.
         :param hyperplanes: The list of hyperplanes that represent the shard.
-        :param above_below_indicator: The indicator vector that indicates whether the shard is below or above
-        the hyperplanes.
-        :return: (A, b) where A is a matrix with rows as the linear term coefficients of the hyperplanes
-        and b is the free terms vector.
+        :param above_below_indicator: The indicator vector that indicates whether the shard is below (-1) or above
+            (+1) each hyperplane.
+        :raises ValueError: If an indicator is not ``+1``/``-1`` or there are no hyperplanes.
+        :return: ``(A, b, symbols)`` with the shard ``A x < b``: row ``i`` is ``-linear_i`` with bound ``free_i``
+            above hyperplane ``i``, and ``linear_i`` with bound ``-free_i`` below it; ``symbols`` is the column order.
         """
         if any(ind != 1 and ind != -1 for ind in above_below_indicator):
             raise ValueError("Indicators vector must be 1 (above) or -1 (below)")
@@ -268,6 +310,9 @@ class Shard(Searchable, JSONable):
         return np.vstack(tuple(vectors)), np.array(free_terms), symbols
 
     def __str__(self):
+        """
+        :return: The shard's ``A`` and ``b``.
+        """
         return f'A:\n{self.A}\nb: {self.b}'
 
     def to_json(self) -> dict:

@@ -88,22 +88,17 @@ class SymmetryStrategy(ABC):
         raise NotImplementedError
 
     def canonical_point(self, point: np.ndarray) -> np.ndarray:
-        """Canonical form of a single ``(D,)`` point (row-wise convenience)."""
+        """
+        Canonical form of a single ``(D,)`` point (row-wise convenience).
+        :param point: The point.
+        :return: Its canonical ``(D,)`` point.
+        """
         return self.apply(np.asarray(point)[None, :])[0]
 
 
 class BlockSortSymmetry(SymmetryStrategy):
     r"""
     Canonicalise by sorting coordinate groups of the **absolute** point.
-
-    :param groups: Each group is a sequence of column indices whose
-        coordinates may be freely permuted (i.e. an :math:`S_k` factor).
-        Groups must be disjoint; singletons and the empty list are no-ops.
-    :param shift: Per-coordinate shift ``s`` such that the absolute
-        coordinate is ``x = z + s`` (``z`` being the value in ``points``).
-        Sorting is applied to ``x`` and undone afterwards, so coordinates
-        with different integer shifts inside a group still canonicalise
-        correctly.  ``None`` (default) means no shift (sort ``z`` directly).
     """
 
     def __init__(
@@ -111,6 +106,16 @@ class BlockSortSymmetry(SymmetryStrategy):
         groups: Sequence[Sequence[int]],
         shift: Optional[Sequence[float]] = None,
     ):
+        r"""
+        :param groups: Each group is a sequence of column indices whose
+            coordinates may be freely permuted (i.e. an :math:`S_k` factor).
+            Groups must be disjoint; singletons and the empty list are no-ops.
+        :param shift: Per-coordinate shift ``s`` such that the absolute
+            coordinate is ``x = z + s`` (``z`` being the value in ``points``).
+            Sorting is applied to ``x`` and undone afterwards, so coordinates
+            with different integer shifts inside a group still canonicalise
+            correctly.  ``None`` (default) means no shift (sort ``z`` directly).
+        """
         # Keep only groups that actually permit a non-trivial permutation.
         self.groups: List[np.ndarray] = [
             np.asarray(g, dtype=np.intp)
@@ -120,6 +125,11 @@ class BlockSortSymmetry(SymmetryStrategy):
         self.shift = None if shift is None else np.asarray(shift, dtype=np.float64)
 
     def apply(self, points: np.ndarray) -> np.ndarray:
+        """
+        Sort every group's columns of the absolute points ascending, then shift back.
+        :param points: ``(N, D)`` array (integer or float).
+        :return: ``(N, D)`` float array of canonical points (rounded to integral values for integer input).
+        """
         P = np.array(points, dtype=np.float64, copy=True)
         if self.shift is not None:
             P += self.shift  # work in absolute coordinates
@@ -141,6 +151,10 @@ class Grouping(ABC):
     """Builds the column-index groups for a given CMF family and shift."""
 
     def __init__(self, cmf: CMF, shift: Sequence[float]):
+        """
+        :param cmf: The CMF whose axes are grouped.
+        :param shift: Per-coordinate shift in the column order of the extraction matrices.
+        """
         self.cmf = cmf
         self.shift = shift
     
@@ -158,7 +172,8 @@ class Grouping(ABC):
 
     def reduce_shift(self, shift: Sequence[float]) -> np.ndarray:
         """
-        Reduce the per-coordinate shift to its fractional part.
+        Reduce the per-coordinate shift to its fractional part ``v - int(v)`` (truncated toward zero, so a
+        negative shift keeps a negative fractional part).
 
         :param shift: Per-coordinate shift in the same column order the
             extraction matrices use (numerator block first, then denominator).
@@ -168,12 +183,13 @@ class Grouping(ABC):
 
     def group(self) -> List[np.ndarray]:
         """
-        Return the column-index groups for the given per-coordinate shift.
+        Return the column-index groups for ``self.shift``.
 
         Each block ``(start, stop)`` from :meth:`groups` is split by equal
         fractional shift.  The returned indices are **absolute** column indices
         (offset by the block's ``start``), so they can be used directly on the
         full point matrix.  ``stop=None`` means "to the last column".
+        :return: List of absolute column-index arrays.
         """
         reduced = self.reduce_shift(self.shift)
         groups: List[np.ndarray] = []
@@ -190,11 +206,21 @@ class pFqGrouping(Grouping):
     r"""Builds the column-index groups for the :math:`pFq` :math:`S_p \times S_q` symmetry."""
 
     def __init__(self, cmf: rt_pFq, shift: Sequence[float]):
+        """
+        :param cmf: The pFq CMF.
+        :param shift: Per-coordinate shift (numerator block first, then denominator).
+        """
         super().__init__(cmf, shift)
         self.p = cmf.p
         self.q = cmf.q
 
     def groups(self, shift: Sequence[float]) -> Range:
+        """
+        The numerator and denominator blocks.
+        :param shift: Per-coordinate shift (only its length is checked).
+        :raises ValueError: If ``p + q != len(shift)``.
+        :return: ``[(0, p), (p, None)]``.
+        """
         if self.p + self.q != len(shift):
             raise ValueError(
                 f"p + q must equal len(shift): {len(shift)} != {self.p} + {self.q}"
@@ -206,6 +232,10 @@ class MeijerGGrouping(Grouping):
     r"""Builds the column-index groups for the :math:`MeijerG` :math:`S_m \times S_{q-m} \times S_n \times S_{p-n}` symmetry."""
 
     def __init__(self, cmf: MeijerG, shift: Sequence[float]):
+        """
+        :param cmf: The MeijerG CMF.
+        :param shift: Per-coordinate shift in the CMF axis order ``a0..a_{p-1}, b0..b_{q-1}``.
+        """
         super().__init__(cmf, shift)
         self.p = cmf.p
         self.q = cmf.q
@@ -213,6 +243,12 @@ class MeijerGGrouping(Grouping):
         self.n = cmf.n
 
     def groups(self, shift: Sequence[float]) -> Range:
+        """
+        The blocks ``a[:n], a[n:], b[:m], b[m:]``.
+        :param shift: Per-coordinate shift (only its length is checked).
+        :raises ValueError: If ``p + q != len(shift)``, ``n > p`` or ``m > q``.
+        :return: ``[(0, n), (n, p), (p, p + m), (p + m, None)]``.
+        """
         if self.p + self.q != len(shift):
             raise ValueError(
                 f"p + q must equal len(shift): {len(shift)} != {self.p} + {self.q}"
@@ -231,6 +267,11 @@ class GroupingFactory:
 
     @staticmethod
     def create(cmf: CMF, shift: Sequence[float]) -> Grouping | None:
+        """
+        :param cmf: A ramanujantools CMF.
+        :param shift: Per-coordinate shift in the column order of the extraction matrices.
+        :return: The family's :class:`Grouping` (pFq or MeijerG), or ``None`` for other families.
+        """
         match cmf:
             case rt_pFq():
                 return pFqGrouping(cmf, shift)
@@ -247,11 +288,13 @@ def symmetry_for_cmf(cmf: CMF, shift: Sequence[float]) -> Optional[SymmetryStrat
 
     This is the single place the extraction layer consults, keeping the
     family-specific logic out of the extractors.  Currently handles the
-    :math:`pFq` family (:math:`S_p \times S_q`); extend here for others.
+    :math:`pFq` and :math:`MeijerG` families (via :class:`GroupingFactory`);
+    the declared groups are cross-checked by :func:`verify_symmetry_groups`.
 
     :param cmf: A ramanujantools CMF instance.
     :param shift: Per-coordinate shift in the same column order the
         extraction matrices use (numerator block first, then denominator).
+    :return: A :class:`BlockSortSymmetry` over the verified groups, or ``None``.
     """
     grouping = GroupingFactory.create(cmf, shift)
     if grouping is None:
@@ -261,12 +304,22 @@ def symmetry_for_cmf(cmf: CMF, shift: Sequence[float]) -> Optional[SymmetryStrat
 
 
 def _evaluate(cmf: CMF, axis: sp.Symbol, point: dict) -> sp.Matrix:
-    """``M_axis`` evaluated at an exact rational ``point``."""
+    """
+    ``M_axis`` evaluated at an exact rational ``point``.
+    :param cmf: The CMF.
+    :param axis: The axis symbol.
+    :param point: ``{axis: rational}`` substitution.
+    :return: The evaluated matrix.
+    """
     return sp.Matrix(cmf.matrices[axis]).xreplace(point)
 
 
 def _is_zero_matrix(matrix: sp.Matrix) -> bool:
-    """Exact zero test; only non-numeric leftovers are simplified."""
+    """
+    Exact zero test; only non-numeric leftovers are simplified.
+    :param matrix: A sympy matrix.
+    :return: Whether every entry is zero.
+    """
     return all(
         (entry == 0) if entry.is_Number else sp.simplify(entry) == 0
         for entry in matrix
@@ -289,6 +342,9 @@ def _is_exact_swap_symmetry(
     given generic rational ``points`` (a non-identity vanishes at a random
     rational point with negligible probability).
 
+    :param cmf: The CMF.
+    :param i: First axis index.
+    :param j: Second axis index.
     :param points: Axis-to-value substitutions (exact rationals).
     :param at_points: Per point, ``{axis: M_axis(point)}`` (the unswapped side,
         shared by every swap tested at that point).
@@ -305,7 +361,13 @@ def _is_exact_swap_symmetry(
 
 
 def _generic_points(axes: Sequence[sp.Symbol], count: int, seed: int) -> List[dict]:
-    """``count`` generic rational substitutions for ``axes`` (no poles hit in practice)."""
+    """
+    ``count`` generic rational substitutions for ``axes`` (no poles hit in practice).
+    :param axes: The axis symbols.
+    :param count: Number of points.
+    :param seed: RNG seed.
+    :return: The substitutions.
+    """
     rng = np.random.default_rng(seed)
     return [
         {ax: sp.Rational(int(rng.integers(-997, 997)), int(rng.integers(101, 997))) for ax in axes}

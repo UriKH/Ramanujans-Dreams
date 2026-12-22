@@ -21,10 +21,12 @@ from dreamer.utils.storage import Importer
 
 
 def build_cmf_lookup_from_priorities(priorities) -> Dict[str, object]:
-    """Return ``{cmf_name: CMF}`` from in-memory search priorities.
-
-    Falls back to :func:`load_cmfs_from_disk` when priorities carry no usable
-    CMF objects (e.g. a stage run standalone).
+    """
+    Returns ``{cmf_name: CMF}`` from in-memory search priorities (the first CMF seen per name wins).
+    Falls back to :func:`load_cmfs_from_disk` when priorities carry no usable CMF objects (e.g. a stage run
+    standalone).
+    :param priorities: ``{constant: searchables}``; each searchable may carry ``cmf_name`` and ``cmf``.
+    :return: The CMF lookup.
     """
     lookup: Dict[str, object] = {}
     for searchables in priorities.values():
@@ -39,7 +41,11 @@ def build_cmf_lookup_from_priorities(priorities) -> Dict[str, object]:
 
 
 def _iter_cmf_data(data):
-    """Yield CMFData-shaped objects from a (possibly nested) imported payload."""
+    """
+    Yields CMFData-shaped objects (having ``cmf`` and ``cmf_name``) from a (possibly nested) imported payload.
+    :param data: Imported payload: an object, dict, list, tuple or set.
+    :return: Generator of the CMFData-shaped objects found.
+    """
     if data is None:
         return
     if hasattr(data, "cmf") and hasattr(data, "cmf_name"):
@@ -54,9 +60,10 @@ def _iter_cmf_data(data):
 
 
 def load_cmfs_from_disk() -> Dict[str, object]:
-    """Best-effort load of CMFs from ``sys_config.EXPORT_CMFS``.
-
-    Returns ``{}`` when the path is not configured or no usable files are found.
+    """
+    Best-effort load of CMFs from the per-constant sub-directories of ``sys_config.EXPORT_CMFS``; files that fail
+    to import are skipped.
+    :return: ``{cmf_name: CMF}``; ``{}`` when the path is not configured or no usable files are found.
     """
     root = sys_config.EXPORT_CMFS
     if not root or not os.path.isdir(root):
@@ -81,16 +88,26 @@ def load_cmfs_from_disk() -> Dict[str, object]:
 
 
 def reconstruct_positions(cmf, record: dict):
-    """Rebuild ``(start, direction)`` ``Position`` objects from JSONL fields.
-
-    Tuples in the record are stored in ``cmf.matrices.keys()`` order, matching
-    ``_position_to_tuple`` at write time.  Integers stored as Python ``int`` are
-    wrapped back into ``sp.Integer``; any non-integer slot is parsed via
-    ``sp.sympify`` so symbolic shifts survive the round-trip.
+    """
+    Rebuilds ``(start, direction)`` ``Position`` objects from the ``start_point`` and ``direction`` fields of a
+    JSONL record.
+    Tuples in the record are stored in ``cmf.matrices.keys()`` order, matching ``_position_to_tuple`` at write
+    time. Integers stored as Python ``int`` are wrapped back into ``sp.Integer``; any other slot is parsed via
+    ``sp.sympify`` so rational and symbolic shifts survive the round-trip.
+    :param cmf: The CMF the record belongs to.
+    :param record: Stored trajectory record.
+    :raises ValueError: When a field is missing or its length differs from the CMF's dimension.
+    :return: Tuple ``(start, direction)``.
     """
     symbols = list(cmf.matrices.keys())
 
     def _to_position(values) -> Position:
+        """
+        Converts one stored tuple to a ``Position`` over the CMF's symbols.
+        :param values: Stored coordinates (or None).
+        :raises ValueError: When ``values`` is None or its length differs from the CMF's dimension.
+        :return: The position.
+        """
         if values is None or len(values) != len(symbols):
             raise ValueError(
                 f"Position has {len(values) if values is not None else 0} entries; "

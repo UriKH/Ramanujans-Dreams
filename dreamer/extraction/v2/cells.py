@@ -89,6 +89,10 @@ class ExtractionTimeout(RuntimeError):
     """
 
     def __init__(self, *args, partial=None):
+        """
+        :param args: The exception message (passed to ``RuntimeError``).
+        :param partial: Optional :data:`ShardMapping` completed before the deadline.
+        """
         super().__init__(*args)
         self.partial = partial
 
@@ -113,6 +117,13 @@ class _StatefulFeasibilitySolver:
         bound: float = 1e6,
         epsilon: float = 1e-6,
     ):
+        """
+        :param A: Hyperplane matrix ``(N, D)``.
+        :param c: Hyperplane constants ``(N,)``.
+        :param bound: Box ``|x_j| <= bound`` on the coordinates.
+        :param epsilon: Required slack ``|A_i x + c_i| >= epsilon`` (floored at 1e-6).
+        :raises RuntimeError: If python-mip is not installed.
+        """
         if not _HAS_MIP:  # pragma: no cover - guarded by caller
             raise RuntimeError("python-mip is not available")
         self.n, self.d = A.shape
@@ -145,7 +156,9 @@ class _StatefulFeasibilitySolver:
     def feasible(self, sign_vector: np.ndarray) -> bool:
         """
         Return ``True`` iff the open cell labelled by ``sign_vector``
-        has interior of slack ``>= epsilon``.
+        has interior of slack ``>= epsilon`` (within the coordinate box).
+        :param sign_vector: Length-``N`` array of ``+1`` / ``-1``.
+        :return: Whether the cell is non-empty.
         """
         eps = self.epsilon
         for i in range(self.n):
@@ -174,12 +187,16 @@ def _solve_interior(
     bound: float = 1e6,
 ):
     """
-    Maximise the interior slack of a cell.
+    Maximise the interior slack of a cell: ``max t`` s.t. ``s_i (A_i x + c_i) >= t`` with ``x`` in the box.
 
-    Returns ``(slack, x)`` where ``slack`` is the maximum Chebyshev-style
-    slack (``-inf`` if the LP fails) and ``x`` is the slack-maximising
-    interior point (``None`` on failure).  ``x`` is strictly inside the
-    open cell whenever ``slack > 0``.
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param c: Hyperplane constants ``(N,)``.
+    :param sign_vector: Length-``N`` array of ``+1`` / ``-1``.
+    :param bound: Box ``|x_j| <= bound``.
+    :return: ``(slack, x)`` where ``slack`` is the maximum slack (``-inf`` if
+        the LP fails) and ``x`` is the slack-maximising interior point
+        (``None`` on failure).  ``x`` is strictly inside the open cell
+        whenever ``slack > 0``.
     """
     n, d = A.shape
     obj = np.zeros(d + 1, dtype=np.float64)
@@ -207,6 +224,11 @@ def _interior_slack(
     Return the maximum interior slack of a cell, or ``-inf`` if the LP
     fails.  Kept as the fallback feasibility backend for environments
     without ``python-mip``.
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param c: Hyperplane constants ``(N,)``.
+    :param sign_vector: Length-``N`` array of ``+1`` / ``-1``.
+    :param bound: Box ``|x_j| <= bound``.
+    :return: The slack.
     """
     return _solve_interior(A, c, sign_vector, bound=bound)[0]
 
@@ -222,7 +244,13 @@ def _make_feasibility_checker(
     Build the per-cell feasibility predicate.
 
     Prefers the hot-started ``python-mip`` solver; transparently falls
-    back to the per-call scipy LP when mip is unavailable.
+    back to the per-call scipy LP when mip is unavailable (whose slack
+    threshold is ``epsilon`` itself, without the 1e-6 floor).
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param c: Hyperplane constants ``(N,)``.
+    :param epsilon: Minimum interior slack of a non-empty cell.
+    :param bound: Box ``|x_j| <= bound``.
+    :return: The predicate ``sign_vector -> bool``.
     """
     if _HAS_MIP:
         solver = _StatefulFeasibilitySolver(A, c, bound=bound, epsilon=epsilon)
@@ -264,8 +292,14 @@ def _make_interior_point_finder(
     feasibility solver maximises no slack).  Symmetry reduction targets
     moderate arrangements (the exact method is not run on huge CMFs), so
     the per-call cost is acceptable.
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param c: Hyperplane constants ``(N,)``.
+    :param epsilon: Minimum interior slack of a non-empty cell.
+    :param bound: Box ``|x_j| <= bound``.
+    :return: The finder ``sign_vector -> point or None``.
     """
     def finder(sign_vector: np.ndarray) -> Optional[np.ndarray]:
+        """Slack-maximising interior point of the cell, or ``None`` when its slack is ``<= epsilon``."""
         slack, x = _solve_interior(A, c, sign_vector, bound=bound)
         if x is None or slack <= epsilon:
             return None
@@ -317,6 +351,11 @@ class _StatefulUnboundedSolver:
     """
 
     def __init__(self, A: np.ndarray, *, tol: float = _UNBOUNDED_TOL):
+        """
+        :param A: Integer hyperplane matrix ``(N, D)`` of full column rank.
+        :param tol: Objective value above which a cell counts as unbounded.
+        :raises RuntimeError: If python-mip is not installed.
+        """
         if not _HAS_MIP:  # pragma: no cover - guarded by caller
             raise RuntimeError("python-mip is not available")
         self.n, self.d = A.shape
@@ -341,6 +380,11 @@ class _StatefulUnboundedSolver:
         self._model = model
 
     def unbounded(self, sign_vector: np.ndarray) -> bool:
+        """
+        Whether the cell has a non-zero recession direction (see the comment block above this class).
+        :param sign_vector: Length-``N`` array of ``+1`` / ``-1``.
+        :return: ``True`` when ``max sum_i s_i A_i d`` over the cone in the unit box exceeds ``tol``.
+        """
         # Recession cone: s_i = +1 -> y_i >= 0 ; s_i = -1 -> y_i <= 0.
         for i in range(self.n):
             if sign_vector[i] > 0:
@@ -366,7 +410,13 @@ class _StatefulUnboundedSolver:
 def _recession_unbounded_scipy(
     A: np.ndarray, sign_vector: np.ndarray, *, tol: float = _UNBOUNDED_TOL
 ) -> bool:
-    """scipy fallback for :class:`_StatefulUnboundedSolver` (full-rank case)."""
+    """
+    scipy fallback for :class:`_StatefulUnboundedSolver` (full-rank case).
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param sign_vector: Length-``N`` array of ``+1`` / ``-1``.
+    :param tol: Objective value above which a cell counts as unbounded.
+    :return: Whether the cell is unbounded (``False`` if the LP fails).
+    """
     n, d = A.shape
     s = sign_vector.astype(np.float64)
     sA = s[:, None] * A  # rows s_i A_i
@@ -393,6 +443,9 @@ def make_unbounded_checker(
     ``python-mip`` solver, falling back to the per-call scipy LP when mip
     is unavailable.  Needs only ``A`` (the constants ``c`` do not affect
     unboundedness).
+    :param A: Integer hyperplane matrix ``(N, D)``.
+    :param tol: Objective value above which a cell counts as unbounded.
+    :return: The predicate ``sign_vector -> bool``.
     """
     A = np.asarray(A, dtype=np.int64)
     d = A.shape[1]
@@ -412,7 +465,13 @@ def make_unbounded_checker(
 # ---------------------------------------------------------------------------
 
 def _sign_at(A: np.ndarray, c: np.ndarray, x: np.ndarray) -> Optional[np.ndarray]:
-    """Return the sign vector at ``x`` or :data:`None` if ``x`` lies on a hyperplane."""
+    """
+    Return the sign vector at ``x`` or :data:`None` if ``x`` lies on a hyperplane.
+    :param A: Hyperplane matrix.
+    :param c: Hyperplane constants.
+    :param x: Integer point.
+    :return: The ``+1``/``-1`` sign vector, or ``None``.
+    """
     vals = A @ x + c
     if np.any(vals == 0):
         return None
@@ -441,10 +500,15 @@ def _find_start_cell(
     off-hyperplane point turns up — tight boxes land exactly on a
     hyperplane more often, so the wider fallback guarantees a base.
 
+    :param A: Hyperplane matrix ``(N, D)``.
+    :param c: Hyperplane constants ``(N,)``.
+    :param rng: Random generator.
     :param max_attempts: Samples drawn at *each* radius level before
-        widening.  The tight first level gets a generous floor (it is the
+        widening.  The tight first level gets a floor of 300 (it is the
         one we most want to succeed at) regardless of this value.
+    :param radius: Largest box half-width (the levels are 3, 12, 48, ... capped here).
     :raises RuntimeError: If no off-hyperplane point is found at any level.
+    :return: The sign vector of the base cell.
     """
     d = A.shape[1]
     rad = min(3, radius)
@@ -483,6 +547,11 @@ def _parent(
     whose sign differs from ``base``) whose flip yields a non-empty
     cell.  This reduces the Hamming distance to ``base`` by one, so the
     parent chain always terminates at the root.
+    :param base: The base (root) cell.
+    :param sign: The cell whose parent is wanted.
+    :param is_feasible: Cell non-emptiness predicate.
+    :param n: Number of hyperplanes.
+    :return: The parent sign vector, or ``None``.
     """
     for i in range(n):
         if sign[i] != base[i]:  # separating hyperplane
@@ -513,10 +582,17 @@ def _reverse_search_iter(
     Yielding (rather than returning a list) lets a consumer interleave
     work per cell and salvage partial results on a deadline hit.
 
+    :param base: The base cell defining the parent pointers.
+    :param root: Root of the subtree to walk.
+    :param is_feasible: Cell non-emptiness predicate.
+    :param n: Number of hyperplanes.
+    :param max_cells: Optional ceiling on the emitted cells.
+    :param deadline: Optional wall-clock deadline.
     :raises ExtractionTimeout: If ``deadline`` (wall-clock ``time.time``)
         is passed.
     :raises RuntimeError: If ``max_cells`` is not ``None`` and more than
         that many cells are emitted.
+    :return: A generator of sign-encoding tuples.
     """
     stack: List[np.ndarray] = [root.copy()]
     count = 0
@@ -567,8 +643,16 @@ def iter_cells(
     exact extractor, which classifies + locates each cell on the fly so
     it can salvage partial results if a ``deadline`` is hit).
 
-    Parameters mirror :func:`enumerate_cells` (minus ``num_workers`` —
-    streaming is inherently serial).
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
+    :param max_cells: Optional safety ceiling (raises if exceeded).
+    :param seed: RNG seed used to find the base cell.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :param deadline: Optional wall-clock (``time.time()``) deadline.
+    :raises ValueError: For inconsistent input shapes.
+    :raises ExtractionTimeout: If ``deadline`` is passed.
+    :raises RuntimeError: If ``max_cells`` is exceeded or no starting cell can be found.
+    :return: A generator of sign-encoding tuples.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -600,6 +684,12 @@ def reverse_search_seeds(
     other cell has a unique parent chain leading back through exactly one
     of them).  A caller can dispatch each subtree to its own process and
     must additionally handle ``base`` itself (it belongs to no subtree).
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
+    :param seed: RNG seed used to find the base cell.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :raises RuntimeError: If no starting cell can be found.
+    :return: ``(base, root_children)``.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -630,6 +720,14 @@ def iter_subtree(
     Stream the cells of the subtree rooted at ``root`` (parent pointers
     relative to ``base``).  Used by parallel workers, each of which
     builds its own feasibility solver.
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
+    :param base: The base cell defining the parent pointers.
+    :param root: Root of the subtree.
+    :param max_cells: Optional ceiling on the emitted cells.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :param deadline: Optional wall-clock deadline.
+    :return: A generator of sign-encoding tuples.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -652,6 +750,8 @@ def _subtree_worker(args) -> List[SignTuple]:
     Each worker builds its **own** feasibility solver (CBC models are
     not picklable, and a per-process solver is exactly what we want for
     parallel scaling).
+    :param args: ``(A, c, base, root, epsilon, max_cells, deadline)``.
+    :return: The subtree's sign-encoding tuples.
     """
     A, c, base, root, epsilon, max_cells, deadline = args
     A = np.asarray(A, dtype=np.int64)
@@ -691,18 +791,20 @@ def enumerate_cells(
         bloat RAM during enumeration.
     :param seed: RNG seed used to find the base/root cell.
     :param epsilon: Minimum interior slack for a cell to count as
-        non-empty.  Floored at 1e-6 (above CBC's feasibility tolerance).
+        non-empty.  Floored at 1e-6 (above CBC's feasibility tolerance)
+        when python-mip is used.
     :param deadline: Optional wall-clock (``time.time()``) instant after
         which enumeration aborts with :class:`ExtractionTimeout`.  This
         is what lets a caller bound the exact method and fall back to a
         heuristic instead of running unbounded.
     :param num_workers: ``> 1`` dispatches disjoint root subtrees across
         that many processes (reverse search needs no shared state).
-        ``1`` (default) runs serially.    :return: Sorted list of sign-encoding tuples (``+1`` / ``-1``).
+        ``1`` (default) runs serially.
     :raises ExtractionTimeout: If ``deadline`` is passed.
     :raises RuntimeError: If ``max_cells`` is exceeded or no starting
         cell can be found.
     :raises ValueError: For inconsistent input shapes.
+    :return: Sorted list of sign-encoding tuples (``+1`` / ``-1``).
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -747,6 +849,16 @@ def _enumerate_parallel(
     """
     Parallel reverse search: enumerate the base cell's children serially
     (cheap), then dispatch each child's disjoint subtree to a worker.
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
+    :param base: The base cell.
+    :param n: Number of hyperplanes.
+    :param max_cells: Optional ceiling on the collected cells.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :param deadline: Optional wall-clock deadline.
+    :param num_workers: Process count.
+    :raises RuntimeError: If ``max_cells`` is exceeded.
+    :return: Sorted list of sign-encoding tuples.
     """
     is_feasible = _make_feasibility_checker(A, c, epsilon=epsilon)
 
@@ -824,7 +936,15 @@ def _canonical_signature(
     point: np.ndarray,
     symmetry: SymmetryStrategy,
 ) -> SignTuple:
-    """Fingerprint a cell by the sign vector of its teleported interior point."""
+    """
+    Fingerprint a cell by the sign vector of its teleported interior point.
+    :param A: Hyperplane matrix.
+    :param c: Hyperplane constants.
+    :param point: A strictly interior point of the cell.
+    :param symmetry: The symmetry strategy.
+    :return: ``sign(A @ canonical_point + c)`` as a tuple (may contain 0 when the canonical point lies on a
+        hyperplane).
+    """
     canon = symmetry.canonical_point(point)
     vals = A @ canon + c
     return tuple(np.sign(vals).astype(np.int64).tolist())
@@ -844,11 +964,19 @@ def iter_cells_canonical(
     Stream one representative cell per symmetry orbit (canonical-teleport
     BFS).  Yields each representative's sign-encoding as it is discovered.
 
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
     :param symmetry: The CMF family's :class:`SymmetryStrategy`; its
-        ``apply`` maps interior points into a fundamental domain so
+        ``canonical_point`` maps interior points into a fundamental domain so
         orbit-equivalent cells share a canonical signature.
+    :param max_cells: Optional ceiling on the representatives.
+    :param seed: RNG seed used to find the base cell.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :param deadline: Optional wall-clock deadline.
+    :raises ValueError: For inconsistent input shapes.
     :raises ExtractionTimeout: If ``deadline`` is passed.
     :raises RuntimeError: If ``max_cells`` representatives are exceeded.
+    :return: A generator of the representatives' sign-encoding tuples.
     """
     A = np.asarray(A, dtype=np.int64)
     c = np.asarray(c, dtype=np.int64)
@@ -913,6 +1041,14 @@ def enumerate_cells_canonical(
     """
     Enumerate one representative per symmetry orbit; sorted list of
     sign-encodings.  See :func:`iter_cells_canonical`.
+    :param A: Hyperplane coefficient matrix, shape ``(N, D)``.
+    :param c: Hyperplane constants, shape ``(N,)``.
+    :param symmetry: The CMF family's :class:`SymmetryStrategy`.
+    :param max_cells: Optional ceiling on the representatives.
+    :param seed: RNG seed used to find the base cell.
+    :param epsilon: Minimum interior slack for a cell to count as non-empty.
+    :param deadline: Optional wall-clock deadline.
+    :return: Sorted list of sign-encoding tuples.
     """
     return sorted(
         iter_cells_canonical(

@@ -1,3 +1,6 @@
+"""
+Configuration of the graphing step of the post-process stage (``config.graph``).
+"""
 from dataclasses import dataclass, field
 
 from .configurable import Configurable
@@ -79,7 +82,10 @@ class GraphConfig(Configurable):
     )
 
     def any_enabled(self) -> bool:
-        """True iff at least one graph kind is enabled (stage runs)."""
+        """
+        Tell whether any graph kind is enabled (otherwise the graphing step is skipped).
+        :return: True iff at least one of the PLOT_* / WRITE_* flags is set.
+        """
         return bool(
             self.PLOT_BEST_DELTA_SEQUENCE
             or self.PLOT_DELTA_HISTOGRAMS

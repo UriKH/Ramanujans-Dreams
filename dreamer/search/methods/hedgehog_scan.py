@@ -1,3 +1,9 @@
+"""
+Hedgehog scan: sample many trajectories of a shard from its interior point(s) and evaluate them all.
+
+``SerialSearcher.sample_pairs`` (sampling only) feeds the hedgehog searcher module and the analysis stage;
+``SerialSearcher.search`` (sampling + evaluation) is deprecated.
+"""
 from dreamer.configs.system import sys_config
 from dreamer.utils.multi_processing import create_pool
 from dreamer.extraction.samplers import ShardSamplingOrchestrator
@@ -18,8 +24,8 @@ search_config = config.search
 
 class SerialSearcher(SearchMethod):
     """
-    Serial trajectory searcher. \n
-    A naive searcher.
+    Naive trajectory searcher: samples trajectories of a shard from its start point(s) ("hedgehog" of rays) and
+    evaluates every (trajectory, start) pair.
     """
 
     def __init__(self,
@@ -29,6 +35,7 @@ class SerialSearcher(SearchMethod):
                  share_data: bool = True,
                  use_LIReC: bool = True):
         """
+        Store the shard and the data manager; parallel evaluation follows ``search_config.PARALLEL_SEARCH``.
         :param space: The searchable to search in.
         :param constant: The constant to look for in the subspace.
         :param data_manager: The data manager to store search results in.
@@ -48,13 +55,15 @@ class SerialSearcher(SearchMethod):
                trajectory_generator: Callable[[int], int] = search_config.NUM_TRAJECTORIES_FROM_DIM
                ) -> DataManager:
         """
-        Performs the search.
-        :param starts: A start point within the searchable.
+        Sample trajectories and evaluate every (trajectory, start) pair not yet in the data manager (deprecated; use
+        :class:`SearcherModV1`).
+        :param starts: Start point(s) within the searchable; defaults to the shard's interior point.
         :param find_limit: If true, compute the limit of the trajectory matrix.
-        :param find_eigen_values: If ture, compute the eigenvalues of the trajectory matrix.
+        :param find_eigen_values: If true, compute the eigenvalues of the trajectory matrix.
         :param find_gcd_slope: If true, compute the GCD slope.
         :param trajectory_generator: A function that given the dimension of the searchable,
             returns the number of trajectories to sample.
+        :raises ValueError: If no start point is given and the shard has no interior point.
         :return: The data manager containing the search results.
         """
         warn_deprecated("SerialSearcher.search", "SearcherModV1 (SerialSearcher.sample_pairs is not deprecated)")
@@ -119,30 +128,16 @@ class SerialSearcher(SearchMethod):
         trajectory_generator: Callable[[int], int] = search_config.NUM_TRAJECTORIES_FROM_DIM,
         sampling_method: Optional[str] = None,
     ) -> List[Tuple[Position, Position]]:
-        """Return ``(trajectory, start)`` pairs for the shard — no computation.
-
-        Module-level code calls this to loop over pairs and construct
-        ``TrajectoryAttributesHandler`` objects.  The existing ``search()``
-        method is untouched; this is the sampling-only entry point for the
-        new DTO pipeline.
-
-        Parameters
-        ----------
-        starts:
-            Starting point(s) inside the shard.  Defaults to
-            ``self.space.get_interior_point()``.
-        trajectory_generator:
-            Callable mapping shard dimension → number of sampled trajectories.
-        sampling_method:
-            Optional trajectory-sampling engine override (``raycast`` / ``discrete`` /
-            ``pt``) forwarded to :class:`ShardSamplingOrchestrator`.  ``None`` uses the
-            search-stage default; the analysis stage passes
-            ``analysis_config.SAMPLING_METHOD`` so analysis can use its own engine.
-
-        Raises
-        ------
-        ValueError
-            If no valid start point can be determined.
+        """
+        Sample trajectories of the shard and pair them with every start point — no evaluation. Callers (the hedgehog
+        searcher module, the analysis stage) build a ``TrajectoryAttributesHandler`` per pair themselves.
+        :param starts: Starting point(s) inside the shard; defaults to ``self.space.get_interior_point()``.
+        :param trajectory_generator: Callable mapping shard dimension → number of sampled trajectories.
+        :param sampling_method: Optional trajectory-sampling engine override (``raycast`` / ``discrete`` / ``pt``)
+            forwarded to :class:`ShardSamplingOrchestrator`; ``None`` uses ``search_config.SAMPLING_METHOD``. The
+            analysis stage passes ``analysis_config.SAMPLING_METHOD`` so it can use its own engine.
+        :raises ValueError: If no start point is given and the shard has no interior point.
+        :return: ``(trajectory, start)`` pairs, all trajectories for each start.
         """
         if starts is None:
             starts = self.space.get_interior_point()

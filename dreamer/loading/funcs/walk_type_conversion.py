@@ -57,6 +57,11 @@ class WalkTypeConversionError(ValueError):
     """
 
     def __init__(self, msg: str, bad_steps: Sequence[int] = (), singular: bool = False):
+        """
+        :param msg: The error message.
+        :param bad_steps: The steps ``n ≥ 0`` with a pole or a singular matrix.
+        :param singular: ``True`` when the determinant vanishes at every step.
+        """
         super().__init__(msg)
         self.bad_steps = list(bad_steps)
         self.singular = singular
@@ -67,7 +72,11 @@ class WalkTypeConversionError(ValueError):
 # ---------------------------------------------------------------------------
 
 def _checked(p: int, q: int, start: Sequence, direction: Sequence) -> Tuple[Coords, Coords]:
-    """Validate lengths and sympify both vectors."""
+    """Validate lengths and sympify both vectors.
+
+    :raises ValueError: If a vector does not have ``p + q`` coordinates.
+    :return: ``(start, direction)`` as tuples of sympy numbers.
+    """
     if len(start) != p + q or len(direction) != p + q:
         raise ValueError(
             f"start and direction must have p + q = {p + q} coordinates, got {len(start)} and {len(direction)}"
@@ -116,6 +125,12 @@ def pfq_adjoint(p: int, q: int, z, start: Sequence, direction: Sequence) -> Tupl
 def pfq_to_meijer_g(p: int, q: int, z, start: Sequence, direction: Sequence):
     """pFq ray → the MeijerG ray of ``pFq(a; b; z) ∝ G^{1,p}_{p,q+1}(−z | 1 − a; 0, 1 − b)``.
 
+    :param p: Number of numerator parameters.
+    :param q: Number of denominator parameters.
+    :param z: The pFq's ``z``.
+    :param start: Start point, ``p + q`` coordinates (x's then y's).
+    :param direction: Direction, ``p + q`` coordinates.
+    :raises ValueError: If a vector does not have ``p + q`` coordinates.
     :return: ``((m, n, P, Q), z_G, start_G, direction_G)`` with ``m = 1, n = P = p, Q = q + 1``;
         the extra ``b0`` axis is fixed at 0 (start and direction).
     """
@@ -129,6 +144,9 @@ def meijer_g_to_pfq(params, z_g, start_g: Sequence, direction_g: Sequence):
     """Inverse of :func:`pfq_to_meijer_g`.
 
     :param params: ``(m, n, P, Q)``; must be ``(1, P, P, Q)``.
+    :param z_g: The MeijerG's ``z``.
+    :param start_g: Start point, ``P + Q`` coordinates (a's then b's).
+    :param direction_g: Direction, ``P + Q`` coordinates.
     :return: ``(p, q, z, start, direction)`` of the pFq ray.
     :raises ValueError: If the MeijerG ray is not of the ``G^{1,p}_{p,q+1}`` form with ``b0 = 0``.
     """
@@ -147,6 +165,11 @@ def pfq_adjoint_via_meijer_g(p: int, q: int, z, start: Sequence, direction: Sequ
 
     Equal to :func:`pfq_adjoint` (checked in the tests); kept as the reference derivation.
 
+    :param p: Number of numerator parameters.
+    :param q: Number of denominator parameters.
+    :param z: The pFq's ``z``.
+    :param start: Start point, ``p + q`` coordinates (x's then y's).
+    :param direction: Direction, ``p + q`` coordinates.
     :return: ``(z', start', direction')``.
     """
     params, z_g, s_g, d_g = pfq_to_meijer_g(p, q, z, start, direction)
@@ -166,7 +189,9 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     ``det M = 0``) are walked through with the exact prefix ``F`` (each factor ``M^-T`` as its limit along the
     ray); the ray is walkable when ``F`` has rank ≥ 2.  A pole of ``M`` alone is **not** a reason to drop a seed —
     Marcovecchio's log 2 ray (row 17) is such a pole after the conversion and carries δ 0.3875.  Raises when the
-    walk is frozen (rank ≤ 1), ``det M ≡ 0``, or the bad steps reach beyond the exact prefix limit.
+    walk is frozen (rank ≤ 1), ``det M ≡ 0``, or the bad steps reach beyond the exact prefix limit.  When the
+    prefix cannot be decided cheaply (``PrefixUndecided``, "can't tell") it does not raise: it logs a
+    ``type2_seed_undecided`` warning event and the seed is kept.
 
     :param cmf: A ramanujantools CMF.
     :param start: Start point in the CMF's axis order.
@@ -217,6 +242,7 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
 # ---------------------------------------------------------------------------
 
 def _jsonable(v):
+    """A JSON-safe coordinate: ``int`` for an integer, else the sympy string (e.g. ``"1/2"``)."""
     v = sp.sympify(v)
     return int(v) if v.is_Integer else str(v)
 
@@ -236,9 +262,11 @@ class Type2Source:
 
     @property
     def _pq(self) -> Tuple[int, int]:
+        """``(p, q)``: the last two parameters of either family."""
         return self.params[-2], self.params[-1]
 
     def _map(self, z, start, direction):
+        """Applies the family's adjoint map (:func:`pfq_adjoint` or :func:`meijer_g_adjoint`) to a ray."""
         p, q = self._pq
         fn = pfq_adjoint if self.family == "pFq" else meijer_g_adjoint
         return fn(p, q, z, start, direction)
@@ -250,12 +278,22 @@ class Type2Source:
         return self._map(self.z, (0,) * (p + q), (0,) * (p + q))[0]
 
     def to_type1(self, start: Sequence, direction: Sequence) -> Tuple[Coords, Coords]:
-        """Type-2 ray → the walked type-1 ray."""
+        """Type-2 ray → the walked type-1 ray.
+
+        :param start: Type-2 start point (CMF axis order).
+        :param direction: Type-2 direction.
+        :return: ``(start', direction')`` of the type-1 ray.
+        """
         _, s, d = self._map(self.z, start, direction)
         return s, d
 
     def to_type2(self, start: Sequence, direction: Sequence) -> Tuple[Coords, Coords]:
-        """Walked type-1 ray → the requested type-2 ray (the inverse; the map is an involution)."""
+        """Walked type-1 ray → the requested type-2 ray (the inverse; the map is an involution).
+
+        :param start: Type-1 start point of the walked CMF.
+        :param direction: Type-1 direction.
+        :return: ``(start, direction)`` of the type-2 ray.
+        """
         _, s, d = self._map(self.adjoint_z, start, direction)
         return s, d
 
@@ -264,7 +302,12 @@ class Type2Source:
         return f"{self.family}({', '.join(str(v) for v in self.params)}, {self.z})"
 
     def row_entry(self, start: Sequence, direction: Sequence) -> dict:
-        """JSON-safe type-2 coordinates of a walked ray, stored in a row under ``"type2"``."""
+        """JSON-safe type-2 coordinates of a walked ray, stored in a row under ``"type2"``.
+
+        :param start: Type-1 start point of the walked CMF.
+        :param direction: Type-1 direction.
+        :return: ``{"cmf": <type-2 CMF label>, "start_point": [...], "direction": [...]}``.
+        """
         s, d = self.to_type2(start, direction)
         return {"cmf": self.cmf_label(), "start_point": [_jsonable(v) for v in s],
                 "direction": [_jsonable(v) for v in d]}
@@ -275,6 +318,10 @@ class Type2Source:
 # ---------------------------------------------------------------------------
 
 def _source_of(formatter) -> Type2Source:
+    """
+    The :class:`Type2Source` of a ``pFq`` / ``MeijerG`` formatter.
+    :raises TypeError: For any other formatter (no conversion map).
+    """
     from dreamer.loading.funcs.meijerG_fmt import MeijerG
     from dreamer.loading.funcs.pFq_fmt import pFq
 
@@ -294,8 +341,16 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
     removed, and the run continues with the other seeds and shards of the CMF.  If the
     CMF is ``only_selected`` (only the given seeds are searched), the run stops instead,
     before any search (R65).  Selected points are offsets from the shift, so the walk is
-    checked from ``point + shift``.
+    checked from ``point + shift``.  Seeds without a trajectory are kept unchecked.
 
+    :param data: The converted ``CMFData`` (adjoint CMF).
+    :param src: The type-2 source, for labels in the events.
+    :param points: The type-2 start points (for the events).
+    :param trajectories: The type-2 trajectories (for the events).
+    :param new_points: The converted (type-1) start points, offsets from ``new_shifts``.
+    :param new_trajectories: The converted trajectories (``None`` entries = no trajectory).
+    :param new_shifts: The converted shifts.
+    :param new_shard_rays: The converted shard rays, kept aligned with the seeds; ``None`` = not given.
     :return: ``data`` with the walkable seeds only.
     :raises SelectedSeedError: When a seed is unwalkable and the CMF is ``only_selected``.
     """
@@ -335,13 +390,15 @@ def convert_type2_request(formatter):
 
     Converts ``z``, the shifts (``s ↦ −s``: a start is an integer point plus the shift, and
     ``1 − x``, ``2 − y``, ``−b`` keep integer offsets integer), every selected start point,
-    every selected trajectory, and every shard ray (R62; a direction, like a trajectory).  Each seed with a trajectory is checked with
-    :func:`check_type1_walkable`; an unwalkable seed is reported (warning event) and
-    skipped, it does not stop the run (:func:`_drop_unwalkable_seeds`).  The result is walked as type 1 (``use_inv_t=True``), has
-    the adjoint CMF's ``cmf_name`` (so it shares shards and stored rows with type-1 runs of
-    that CMF), and carries a :class:`Type2Source` in ``type2_source``.
+    every selected trajectory, and every shard ray (R62; a direction, like a trajectory).  Each seed with a
+    trajectory is checked with :func:`check_type1_walkable`; an unwalkable seed is reported (warning event) and
+    skipped, it does not stop the run — unless the CMF is ``only_selected`` (:func:`_drop_unwalkable_seeds`).
+    The result is walked as type 1 (``use_inv_t=True``), has the adjoint CMF's ``cmf_name`` (so it shares shards
+    and stored rows with type-1 runs of that CMF), and carries a :class:`Type2Source` in ``type2_source``.
 
     :param formatter: A ``pFq`` or ``MeijerG`` formatter whose walk type resolves to 2.
+    :raises TypeError: If the formatter is not a ``pFq`` or ``MeijerG``.
+    :raises SelectedSeedError: If a seed is unwalkable and the CMF is ``only_selected``.
     :return: The converted ``CMFData`` (without unwalkable seeds).
     """
     from dreamer.loading.funcs.meijerG_fmt import MeijerG

@@ -1,3 +1,6 @@
+"""
+:class:`ConfigManager`: one object that groups every configuration section (``config`` in ``dreamer.configs``).
+"""
 from .system import sys_config
 from .database import db_config
 from .analysis import analysis_config
@@ -13,7 +16,9 @@ from typing import Dict, List, Any
 
 class ConfigManager:
     """
-    Global configuration manager for the search system
+    Groups every configuration section under one object (the instance ``dreamer.configs.config``).
+    Each section is the module-level singleton of its dataclass, so changing ``config.search.X`` changes
+    ``search_config.X`` too. ``SECTION_ORDER`` fixes the order used for export and display.
     """
     system = sys_config
     database = db_config
@@ -33,10 +38,11 @@ class ConfigManager:
 
     def configure(self, **overrides):
         """
-        Override multiple configs at once.
-
-        Example:
-            Config.configure(system={"CONSTANT": "X"}, database={"DB_NAME": "foo"})
+        Override fields of several sections at once, e.g.
+        ``config.configure(system={"CONSTANTS": ["pi"]}, search={"GLOBAL_SEED": 1})``.
+        An unknown section name is logged as an error and skipped (not raised); field names are not validated
+        (``setattr`` on the section).
+        :param overrides: ``section name -> {field name: value}``.
         """
         from dreamer.utils.logger import Logger
         warned = False
@@ -58,9 +64,18 @@ class ConfigManager:
                     ).log()
 
     def get_configurables(self) -> Dict[str, List[str]]:
+        """
+        List the field names of every section.
+        :return: Mapping from section name to its field names.
+        """
         return {name: getattr(self, name).get_configurations() for name in self.SECTION_ORDER}
 
     def export_configurations(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Export the current values of every section (``dataclasses.asdict`` per section). Used e.g. to replay the
+        main process's configuration in pool workers.
+        :return: Mapping from section name to ``{field name: value}``.
+        """
         return {name: getattr(self, name).export_configurations() for name in self.SECTION_ORDER}
 
     def export_configuration_descriptions(self) -> Dict[str, Dict[str, str]]:

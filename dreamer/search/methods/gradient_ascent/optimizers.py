@@ -22,6 +22,7 @@ class GradOptimizer(ABC):
 
     def __init__(self, dim: int):
         """
+        Store the dimension.
         :param dim: Dimension of the gradient / update vectors.
         """
         self.dim = dim
@@ -46,7 +47,8 @@ class VanillaGrad(GradOptimizer):
     """Plain gradient ascent — the update is the raw gradient."""
 
     def step(self, grad: np.ndarray) -> np.ndarray:
-        """Return the gradient unchanged as the ascent update.
+        """
+        Return the gradient unchanged as the ascent update.
 
         :param grad: Estimated gradient.
         :return: ``grad`` itself.
@@ -68,6 +70,7 @@ class Momentum(GradOptimizer):
 
     def __init__(self, dim: int, beta: float = 0.9):
         """
+        Start with zero velocity.
         :param dim: Dimension of the update vectors.
         :param beta: Momentum coefficient in ``[0, 1)``.
         """
@@ -76,7 +79,8 @@ class Momentum(GradOptimizer):
         self._v = np.zeros(dim, dtype=np.float64)
 
     def step(self, grad: np.ndarray) -> np.ndarray:
-        """Accumulate the gradient into the velocity and return it.
+        """
+        Accumulate the gradient into the velocity and return it.
 
         :param grad: Estimated gradient.
         :return: The updated velocity ``v = beta*v + grad``.
@@ -98,6 +102,7 @@ class RMSprop(GradOptimizer):
 
     def __init__(self, dim: int, beta2: float = 0.999, epsilon: float = 1e-8):
         """
+        Start with a zero second moment.
         :param dim: Dimension of the update vectors.
         :param beta2: Decay rate of the squared-gradient running average.
         :param epsilon: Numerical-stability term in the denominator.
@@ -108,7 +113,8 @@ class RMSprop(GradOptimizer):
         self._s = np.zeros(dim, dtype=np.float64)
 
     def step(self, grad: np.ndarray) -> np.ndarray:
-        """Scale the gradient per-coordinate by its running RMS.
+        """
+        Scale the gradient per-coordinate by its running RMS.
 
         :param grad: Estimated gradient.
         :return: ``grad / (sqrt(s) + eps)`` with the updated second moment ``s``.
@@ -132,6 +138,7 @@ class Adam(GradOptimizer):
 
     def __init__(self, dim: int, beta1: float = 0.9, beta2: float = 0.999, epsilon: float = 1e-8):
         """
+        Start with zero moments and step count 0.
         :param dim: Dimension of the update vectors.
         :param beta1: First-moment decay rate.
         :param beta2: Second-moment decay rate.
@@ -146,7 +153,8 @@ class Adam(GradOptimizer):
         self._t = 0
 
     def step(self, grad: np.ndarray) -> np.ndarray:
-        """Return the bias-corrected Adam update for the gradient.
+        """
+        Return the bias-corrected Adam update for the gradient.
 
         :param grad: Estimated gradient.
         :return: ``m_hat / (sqrt(s_hat) + eps)`` after updating both moments.
@@ -171,6 +179,7 @@ class UnknownGradVariant(ValueError):
 
     def __init__(self, name: str):
         """
+        Build the message listing the valid variants.
         :param name: The unrecognised variant name that was requested.
         """
         self.name = name
@@ -189,7 +198,7 @@ def optimizer_for(name: str, dim: int, cfg) -> GradOptimizer:
     :param dim: Dimension of the gradient / update vectors.
     :param cfg: The search config object exposing ``GRAD_MOMENTUM``,
         ``GRAD_BETA1``, ``GRAD_BETA2``, ``GRAD_EPSILON``.
-    :raise UnknownGradVariant: If *name* is not a recognised variant.
+    :raises UnknownGradVariant: If *name* is not a recognised variant.
     :return: A fresh :class:`GradOptimizer` instance.
     """
     key = str(name).strip().lower()

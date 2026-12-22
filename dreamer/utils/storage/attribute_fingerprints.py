@@ -29,7 +29,7 @@ The declarations are checked against the code by
 state) each registry attribute reads, transitively, and fails if one is not
 covered by the attribute's declaration or its dependencies.  Attributes that are
 not declared (e.g. registered at runtime) get a conservative fingerprint over
-**every** search/system knob, so they are never reused across a config change.
+**every** search / identification / system knob, so they are never reused across a config change.
 
 Reuse policy (``system.REUSE_POLICY``)
 --------------------------------------
@@ -66,7 +66,7 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    # (2026-11-21) ``search.IDENTIFY_DEPTH`` removed: identification depths are the pipeline's DEPTH_LADDER (Tier-1).
+    # none at present
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -79,7 +79,13 @@ WALK_TYPE_KNOB = "search.DEFAULT_USES_INV_T"
 
 @dataclass(frozen=True)
 class AttributeMeta:
-    """Dependency declaration of one stored attribute (see module docstring)."""
+    """
+    Dependency declaration of one stored attribute (see module docstring).
+    :ivar config: Config knobs (``"<section>.<KNOB>"``) read by the attribute's own computation.
+    :ivar deps: Attributes (or ``"tier1"``) it is built from.
+    :ivar uses_depth: Whether it reads the trajectory's walk depth directly.
+    :ivar version: Code version; bump when the formula changes.
+    """
 
     config: Tuple[str, ...] = ()
     deps: Tuple[str, ...] = ()
@@ -201,13 +207,21 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
 # ---------------------------------------------------------------------------
 
 def knob_value(knob: str):
-    """Return the current value of a ``"<section>.<KNOB>"`` config knob."""
+    """
+    :param knob: Knob name ``"<section>.<KNOB>"``.
+    :return: The knob's current value.
+    """
     section, name = knob.split(".", 1)
     return getattr(getattr(config, section), name)
 
 
 def _canonical(value) -> object:
-    """JSON-stable representation of a knob value (callables by qualified name)."""
+    """
+    JSON-stable representation of a knob value: callables by qualified name, lists/tuples element-wise, floats by
+    ``repr``, other non-primitive values by ``repr``.
+    :param value: The knob value.
+    :return: The representation.
+    """
     if callable(value):
         return f"callable:{getattr(value, '__module__', '?')}.{getattr(value, '__qualname__', repr(value))}"
     if isinstance(value, (list, tuple)):
@@ -218,7 +232,10 @@ def _canonical(value) -> object:
 
 
 def _all_knobs() -> Tuple[str, ...]:
-    """Every search/identification/system knob — the conservative dependency set of an undeclared attribute."""
+    """
+    Every search / identification / system knob — the conservative dependency set of an undeclared attribute.
+    :return: Sorted knob names.
+    """
     out = []
     for section in ("search", "identification", "system"):
         sec = getattr(config, section)
@@ -231,21 +248,31 @@ def _all_knobs() -> Tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 def _meta(name: str) -> Optional[AttributeMeta]:
+    """
+    :param name: Attribute name (or ``"tier1"``).
+    :return: Its declaration, or None when undeclared.
+    """
     return ATTRIBUTE_META.get(name)
 
 
 def _knob_value_for(knob: str, walk_type: Optional[int]):
-    """Knob value, with the walk-type knob replaced by the trajectory's resolved walk type."""
+    """
+    Knob value, with the walk-type knob replaced by the trajectory's resolved walk type.
+    :param knob: Knob name.
+    :param walk_type: The trajectory's walk type (1 or 2), or None for the global setting.
+    :return: The value (for the walk-type knob: ``walk_type == 1``).
+    """
     if knob == WALK_TYPE_KNOB and walk_type is not None:
         return int(walk_type) == 1
     return knob_value(knob)
 
 
 def attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Optional[int] = None) -> str:
-    """Current validity fingerprint of attribute *name* for a trajectory.
-
-    ``hash(version, own knob values, walk depth if used, fingerprints of deps)``.
-    Undeclared attributes depend on every search/system knob (and the depth).
+    """
+    Current validity fingerprint of an attribute for a trajectory:
+    ``hash(name, version, own knob values, walk depth if used, fingerprints of deps)``; under ``"recompute"`` the run
+    id is included too. Undeclared attributes depend on every search / identification / system knob, the depth and
+    the Tier-1 group (version 0).
 
     :param name: Registry attribute name, or ``"tier1"`` for the core group.
     :param walk_depth: The trajectory's walk depth (``None`` when unknown).
@@ -271,18 +298,38 @@ def attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Optio
 
 @lru_cache(maxsize=16384)
 def _fingerprint_for(name, version, values, depth, dep_fps) -> str:
+    """
+    Hashes the fingerprint inputs (cached).
+    :param name: Attribute name.
+    :param version: Its code version.
+    :param values: ``((knob, canonical JSON value), ...)``.
+    :param depth: Walk depth, or None when not used.
+    :param dep_fps: Fingerprints of its dependencies.
+    :return: The first 16 hex chars of the SHA-256 of the JSON payload.
+    """
     payload = json.dumps([name, version, values, depth, dep_fps])
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
 def tier1_fingerprint(walk_depth: Optional[int], walk_type: Optional[int] = None) -> str:
-    """Fingerprint of the Tier-1 core group (a row's ``config_fingerprint``)."""
+    """
+    Fingerprint of the Tier-1 core group (a row's ``config_fingerprint``).
+    :param walk_depth: The trajectory's walk depth.
+    :param walk_type: The trajectory's resolved walk type (``None`` = global).
+    :return: The fingerprint.
+    """
     return attribute_fingerprint(TIER1, walk_depth, walk_type)
 
 
 def fingerprints_for(names: Iterable[str], walk_depth: Optional[int],
                      walk_type: Optional[int] = None) -> Dict[str, str]:
-    """``{name: fingerprint}`` for several attributes of one trajectory."""
+    """
+    Fingerprints of several attributes of one trajectory.
+    :param names: Attribute names.
+    :param walk_depth: The trajectory's walk depth.
+    :param walk_type: The trajectory's resolved walk type (``None`` = global).
+    :return: ``{name: fingerprint}``.
+    """
     return {n: attribute_fingerprint(n, walk_depth, walk_type) for n in names}
 
 
@@ -294,7 +341,11 @@ REUSE_POLICIES = ("strict", "keep", "recompute")
 
 
 def reuse_policy() -> str:
-    """The active ``system.REUSE_POLICY`` (validated)."""
+    """
+    The active ``system.REUSE_POLICY``, lower-cased.
+    :raises ValueError: When it is not one of :data:`REUSE_POLICIES`.
+    :return: The policy.
+    """
     policy = str(getattr(config.system, "REUSE_POLICY", "strict")).lower()
     if policy not in REUSE_POLICIES:
         raise ValueError(f"REUSE_POLICY must be one of {REUSE_POLICIES}, got {policy!r}")
@@ -302,12 +353,15 @@ def reuse_policy() -> str:
 
 
 def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
-    """Can *record*'s Tier-1 core be reused, given the current Tier-1 fingerprint?
-
+    """
+    Whether a record's Tier-1 core can be reused, given the current Tier-1 fingerprint.
     The single freshness rule for Tier-1 rows (analysis, search, optimisers):
     ``"keep"`` accepts any row that carries a δ; otherwise the stored
     ``config_fingerprint`` must equal *current_fp* (which, under
     ``"recompute"``, embeds the run id — so only this run's rows match).
+    :param record: The stored row, or None.
+    :param current_fp: The current Tier-1 fingerprint.
+    :return: Whether the row is fresh.
     """
     if record is None:
         return False
@@ -318,14 +372,20 @@ def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
 
 def tier1_is_fresh(record: Optional[dict], walk_depth: Optional[int],
                    walk_type: Optional[int] = None) -> bool:
-    """:func:`tier1_record_fresh` for a trajectory of the given walk depth and walk type."""
+    """
+    :func:`tier1_record_fresh` for a trajectory of the given walk depth and walk type.
+    :param record: The stored row, or None.
+    :param walk_depth: The trajectory's walk depth.
+    :param walk_type: The trajectory's resolved walk type (``None`` = global).
+    :return: Whether the row's Tier-1 core is fresh.
+    """
     return tier1_record_fresh(record, tier1_fingerprint(walk_depth, walk_type))
 
 
 def stale_attributes(record: Optional[dict], names: Iterable[str], walk_depth: Optional[int],
                      walk_type: Optional[int] = None) -> List[str]:
-    """The attributes of *names* that must be (re)computed for *record*.
-
+    """
+    The attributes of ``names`` that must be (re)computed for a record.
     A value is reusable when present and — under ``"strict"`` — stored with the
     current fingerprint (``record["fingerprints"][name]``).  An error entry
     (``<name>_error``) counts as computed only if its fingerprint matches too.

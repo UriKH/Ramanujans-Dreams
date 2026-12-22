@@ -1,3 +1,4 @@
+"""SQLite storage of inspiration functions (formatters as JSON), one row per constant."""
 import os.path
 from peewee import SqliteDatabase, Model, CharField
 import json
@@ -26,6 +27,7 @@ class DB(DBScheme):
     """
 
     class Table(Model):
+        """The single table: the constant's name and a JSON list of its formatters (``to_json_obj`` dicts)."""
         constant = CharField(primary_key=True)
         family = CharField(null=False, default="[]")
 
@@ -49,7 +51,9 @@ class DB(DBScheme):
         """
         Retrieve the CMFs of the inspiration funcs corresponding to the given constant.
         :param constant: The constant for which to retrieve the CMFs.
-        :return: A list of tuples (CMF, shifts) for each inspiration function.
+        :raises ConstantDoesNotExist: If the constant has no row.
+        :raises NoSuchInspirationFunction: If a stored formatter type cannot be built.
+        :return: The ``CMFData`` of each stored inspiration function (``Formatter.to_cmf()``).
         """
         data = self.__get_as_json(constant)
         cmfs = []
@@ -65,11 +69,12 @@ class DB(DBScheme):
                funcs: List[Formatter] | Formatter,
                override=False) -> None:
         """
-        Updates the inspiration funcs corresponding to the given constant.
-        :param constant: The constant for which to retrieve the CMFs.
-        :param funcs: The collection of inspiration-funcs.
-        :param override: If true, replace the existing inspiration funcs.
-        :raises ConstantAlreadyExists: If the constant already exists and replace is false.
+        Updates the inspiration funcs stored for an existing constant.
+        :param constant: The constant whose row is updated.
+        :param funcs: The inspiration function(s) to store.
+        :param override: If true, replace the stored inspiration funcs; otherwise add the new ones to them
+            (stored funcs not in ``funcs`` are kept, duplicates are not repeated).
+        :raises ConstantDoesNotExist: If the constant has no row.
         """
         if isinstance(funcs, Formatter):
             funcs = [funcs]
@@ -85,18 +90,34 @@ class DB(DBScheme):
         ).execute()
 
     def replace(self, constant: Constant, funcs: List[Formatter] | Formatter) -> None:
+        """
+        Sets the constant's inspiration funcs to ``funcs`` (creates the row if missing).
+        :param constant: The constant.
+        :param funcs: The inspiration function(s) to store.
+        """
         if not self.Table.select().where(self.Table.constant == constant.name).exists():
             self.insert(constant, funcs)
         else:
             self.update(constant, funcs, override=True)
 
     def append(self, constant: Constant, funcs: List[Formatter] | Formatter) -> None:
+        """
+        Adds ``funcs`` to the constant's inspiration funcs (creates the row if missing).
+        :param constant: The constant.
+        :param funcs: The inspiration function(s) to add.
+        """
         if not self.Table.select().where(self.Table.constant == constant.name).exists():
             self.insert(constant, funcs)
         else:
             self.update(constant, funcs, override=False)
 
     def insert(self, constant: Constant, funcs: List[Formatter] | Formatter) -> None:
+        """
+        Creates the constant's row with ``funcs``.
+        :param constant: The new constant.
+        :param funcs: The inspiration function(s) to store.
+        :raises ConstantAlreadyExists: If the constant already has a row.
+        """
         if isinstance(funcs, Formatter):
             funcs = [funcs]
         if self.Table.select().where(self.Table.constant == constant.name).exists():
@@ -107,6 +128,15 @@ class DB(DBScheme):
                constants: Constant | List[Constant],
                funcs: Optional[List[Formatter] | Formatter] = None,
                delete_const: bool = False) -> List[Constant] | None:
+        """
+        Deletes inspiration funcs, or whole constants.
+        :param constants: The constant(s) to delete from.
+        :param funcs: The inspiration function(s) to remove from each constant (ones not stored are ignored);
+            ``None`` = all of them.
+        :param delete_const: With ``funcs=None``: if true, delete the constants' rows; otherwise empty them.
+        :raises ConstantDoesNotExist: If a constant has no row (except when deleting the row itself).
+        :return: The constants whose rows were deleted (empty unless ``delete_const``).
+        """
         deleted = []
         constants = [constants] if isinstance(constants, Constant) else constants
         funcs = [funcs] if isinstance(funcs, Formatter) else funcs
@@ -136,6 +166,10 @@ class DB(DBScheme):
         self.Table.update({self.Table.family.name: '[]'}).execute()
 
     def __get_as_json(self, constant: Constant) -> List[Dict]:
+        """
+        The stored formatter dicts of a constant.
+        :raises ConstantDoesNotExist: If the constant has no row.
+        """
         query = self.Table.select().where(self.Table.constant == constant.name)
         data = query.first()
         if not data:
@@ -144,6 +178,7 @@ class DB(DBScheme):
 
     @staticmethod
     def __check_if_defined(func: Formatter, data: List[Dict]) -> bool:
+        """``True`` when ``data`` is empty or contains ``func``'s JSON object (currently unused)."""
         if not data:
             return True
 
@@ -154,8 +189,12 @@ class DB(DBScheme):
 
     def from_json(self, path) -> None:
         """
-        Execute limited commands via JSON as the format shown at `JSONError.default_msg`
+        Runs one DB command from a JSON file: ``{"command": <DB method name, e.g. "insert", "append", "replace",
+        "update">, "data": [{"type": <formatter class>, "data": {<formatter JSON>, "const": <constant name>},
+        "kwargs": <optional JSON string of extra keyword arguments>}, ...]}``. Each entry calls
+        ``command(constant, formatter, **kwargs)``.
         :param path: The path to the JSON file.
+        :raises FormattingError: If the file is missing or an entry does not have this layout.
         """
         data = None
         if not os.path.exists(path):

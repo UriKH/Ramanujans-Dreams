@@ -60,10 +60,11 @@ class BaseExtractor(ABC):
             implementation checks it and raises rather than being killed.
             Strategies that are inherently fast (the heuristic) may
             ignore it.
+        :raises RuntimeError: When the underlying algorithm cannot
+            complete (e.g. the exact strategy's :class:`ExtractionTimeout`, a
+            ``RuntimeError`` subclass carrying the partial result).
         :return: A :data:`ShardMapping` -- never contains zero entries
             in any encoding and never returns the empty cell.
-        :raises RuntimeError: When the underlying algorithm cannot
-            complete (e.g. exact strategy times out).
         """
         raise NotImplementedError
 
@@ -77,10 +78,10 @@ class BaseExtractor(ABC):
 
         :param hyperplanes: Canonical hyperplanes sharing a common
             ``symbols`` order.
+        :raises ValueError: If the list is empty or hyperplanes disagree
+            on the symbol order.
         :return: ``(A, c)`` with ``A`` shape ``(N, D)`` and ``c`` shape
             ``(N,)``, both :class:`numpy.int64`.
-        :raises ValueError: If the list is empty or hyperplanes disagree
-            on the symbol set.
         """
         if not hyperplanes:
             raise ValueError("hyperplanes_to_matrix requires at least one hyperplane")

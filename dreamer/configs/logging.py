@@ -1,44 +1,51 @@
+"""
+Configuration of RD's logger (``config.logging``): log file, stack traces, profiling timers and hang watchdogs.
+"""
 from dataclasses import dataclass, field
 from .configurable import Configurable
 
 
 @dataclass
 class LogConfig(Configurable):
+    """
+    Logging configuration (the module-level instance is ``logging_config``, also ``config.logging``); read by
+    :class:`dreamer.utils.logger.Logger`.
+    """
     SLEEP_TO_PRINT: bool = field(
         default=False,
-        metadata={"description": "Throttle terminal printing for readability in heavily concurrent output paths."},
+        metadata={"description": "Not read by any code at present (no effect)."},
     )
     PROFILE: bool = field(
         default=False,
-        metadata={"description": "Emit per-timer debug profiling lines."},
+        metadata={"description": "Write one debug line per Logger.simple_timer block (debug lines go to the log file only, so this needs GENERATE_LOGS)."},
     )
     PROFILE_SUMMARY: bool = field(
         default=False,
-        metadata={"description": "Accumulate timers and emit a summary section at the end of runs."},
+        metadata={"description": "Accumulate Logger.simple_timer times per label and write their count and mean (debug level, log file only) when Logger.timer_summary runs; System calls it after the analysis stage."},
     )
     GENERATE_LOGS: bool = field(
         default=False,
-        metadata={"description": "Enable writing structured logs to the configured log file."},
+        metadata={"description": "Write a log file (LOG_FILENAME) with every level, DEBUG included. Without it, debug messages are dropped and only the console (INFO and above) gets output."},
     )
     LOG_FILENAME: str = field(
         default="run.log",
-        metadata={"description": "Path to the active debug log file used by the logger backend."},
+        metadata={"description": "Path of the log file (relative to the working directory). At each System.run an existing file is archived as LOG_FILENAME.<n> and a fresh one started."},
     )
     EXCEPTION_SHOW_TRACE: bool = field(
         default=False,
-        metadata={"description": "Include stack traces for logged exceptions."},
+        metadata={"description": "Attach the traceback when the deprecated Searchable trajectory computation logs an exception."},
     )
     DEBUG_SHOW_TRACE: bool = field(
         default=False,
-        metadata={"description": "Include stack traces for debug-level diagnostic logs."},
+        metadata={"description": "Not read by any code at present (no effect)."},
     )
     WATCHDOG_ENABLED: bool = field(
         default=True,
-        metadata={"description": "Enable background watchdog warnings for procedures that run past their threshold (hang detection)."},
+        metadata={"description": "Warn while a watched procedure is still running past its threshold (hang detection; Logger.watchdog). False turns every watchdog off."},
     )
     WATCHDOG_TRAJECTORY_SECONDS: float = field(
         default=300.0,
-        metadata={"description": "Seconds after which a still-running per-trajectory Tier-1 compute (walk + LIReC identify + delta) triggers a watchdog warning."},
+        metadata={"description": "Seconds after which a still-running per-trajectory Tier-1 computation (walk + identification + delta) triggers a watchdog warning (repeated every period)."},
     )
     WATCHDOG_ATTRIBUTE_SECONDS: float = field(
         default=120.0,

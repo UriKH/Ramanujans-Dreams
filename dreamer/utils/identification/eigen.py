@@ -58,7 +58,8 @@ def poincare_polynomial(cmf, start: Union[Mapping, Sequence], direction: Union[M
                         trajectory_matrix=None,
                         max_newton_dim: int = DEFAULT_MAX_NEWTON_DIM) -> Optional[fmpq_poly]:
     """
-    Exact Poincaré polynomial of a ``pFq`` trajectory's walked step (roots λ for walk type 2, 1/λ for walk type 1).
+    Exact Poincaré polynomial of a ``pFq`` / ``MeijerG`` trajectory's walked step (roots λ for walk type 2, 1/λ for
+    walk type 1).
     :param cmf: ramanujantools CMF; ``pFq`` and ``MeijerG`` are supported (:func:`has_exact_path`); other CMFs get
         None (use :func:`poincare_polynomial_from_matrix` explicitly).
     :param start: Start point: an RT Position / mapping axis → value, or values in ``cmf.matrices`` axis order.
@@ -67,7 +68,8 @@ def poincare_polynomial(cmf, start: Union[Mapping, Sequence], direction: Union[M
     :param trajectory_matrix: The raw RT ``cmf.trajectory_matrix(direction, start)`` if already built (saves its
         build, which costs more than everything here).
     :param max_newton_dim: Largest dimension for which the slow Newton-polygon fallback is run.
-    :raises ValueError: When ``walk_type`` is not 1 or 2.
+    :raises ValueError: When ``walk_type`` is not 1 or 2, or ``start`` / ``direction`` is a sequence of the wrong
+        length (:func:`_position`).
     :return: P ∈ Q[x] with P(0) ≠ 0; None when not applicable: another CMF family, entries that are not rational functions
         of n with rational coefficients, or only the Newton fallback applies and the dimension exceeds
         ``max_newton_dim`` (the caller should log this and skip).
@@ -84,7 +86,7 @@ def poincare_polynomial_from_matrix(matrix, walk_type: int,
                                     max_newton_dim: int = DEFAULT_MAX_NEWTON_DIM) -> Optional[fmpq_poly]:
     """
     Exact Poincaré polynomial of any rational step matrix M(n) (building block of :func:`poincare_polynomial`; the
-    pFq gate lives there).
+    CMF-family gate lives there).  Tries the balanced limit, then (type 2) the tropical limit, then the Newton polygon.
     :param matrix: Square sympy / RT matrix whose entries are rational functions of one symbol n.
     :param walk_type: 1 (roots 1/λ of M) or 2 (roots λ).
     :param max_newton_dim: Largest dimension for which the Newton-polygon fallback is run.
@@ -165,7 +167,14 @@ def matrix_ratfuncs(matrix) -> List[List[RatFunc]]:
 
 
 def _to_ratfunc(expr, n, cache) -> RatFunc:
-    """sympy expression → (num, den), by walking the expression tree (no sympy expansion)."""
+    """
+    sympy expression → (num, den), by walking the expression tree (no sympy expansion; not reduced).
+    :param expr: The sympy expression.
+    :param n: The symbol of the rational function.
+    :param cache: Memo of sub-expressions already converted (shared over a matrix).
+    :raises ValueError: When a node is not a rational number, n, a sum, a product or an integer power.
+    :return: The pair (numerator, denominator) of ``fmpq_poly``.
+    """
     if expr in cache:
         return cache[expr]
     if expr.is_Rational:
@@ -199,6 +208,13 @@ def _to_ratfunc(expr, n, cache) -> RatFunc:
 
 
 def _reduce(num: fmpq_poly, den: fmpq_poly) -> RatFunc:
+    """
+    Cancels the gcd of a rational function's numerator and denominator.
+    :param num: The numerator.
+    :param den: The denominator.
+    :raises ValueError: When the denominator is zero.
+    :return: The reduced pair (num, den).
+    """
     if den.is_zero():
         raise ValueError("zero denominator")
     g = num.gcd(den)
@@ -208,7 +224,11 @@ def _reduce(num: fmpq_poly, den: fmpq_poly) -> RatFunc:
 
 
 def _deg_lc(f: RatFunc) -> Tuple[Optional[int], fmpq]:
-    """(degree, leading coefficient) of a rational function at n = ∞; (None, 0) for 0."""
+    """
+    (degree, leading coefficient) of a rational function at n = ∞; (None, 0) for 0.
+    :param f: The rational function (num, den).
+    :return: The pair (deg num − deg den, lc num / lc den).
+    """
     num, den = f
     if num.is_zero():
         return None, fmpq(0)
@@ -326,7 +346,11 @@ def newton_poincare_poly(R: List[List[RatFunc]], walk_type: int) -> fmpq_poly:
 
 
 def _charpoly_over_qn(A: List[List[fmpq_poly]]) -> List[fmpq_poly]:
-    """Faddeev–LeVerrier over Q[n]: [c_0 = 1, c_1, …, c_d] with charpoly = Σ c_i x^{d−i}."""
+    """
+    Faddeev–LeVerrier over Q[n]: [c_0 = 1, c_1, …, c_d] with charpoly = Σ c_i x^{d−i}.
+    :param A: Square matrix of polynomials in n.
+    :return: The coefficients c_0 … c_d.
+    """
     d = len(A)
     zero = fmpq_poly([0])
     Mk = [[fmpq_poly([1]) if i == j else zero for j in range(d)] for i in range(d)]
@@ -342,8 +366,12 @@ def _charpoly_over_qn(A: List[List[fmpq_poly]]) -> List[fmpq_poly]:
 
 
 def _newton_top_edge(dl: List[Tuple[Optional[int], fmpq]]) -> fmpq_poly:
-    """Edge polynomial of the dominant slope s* = max_{i≥1} deg c_i / i (eigenvalues ~ μ n^{s*}), zero roots
-    removed; dl = [(deg, lc)] of c_0..c_d."""
+    """
+    Edge polynomial of the dominant slope s* = max_{i≥1} deg c_i / i (eigenvalues ~ μ n^{s*}), zero roots
+    removed.
+    :param dl: [(deg, lc)] of c_0..c_d (``(None, 0)`` for a zero coefficient).
+    :return: The edge polynomial in μ.
+    """
     d = len(dl) - 1
     pts = [(i, dg) for i, (dg, _) in enumerate(dl) if dg is not None and i >= 1]
     s = max(Fraction(dg, i) for i, dg in pts)
@@ -374,8 +402,15 @@ def _modulus_groups(P: fmpq_poly, top_only: bool) -> List[Tuple[arb, int]]:
 
 
 def _resolve_groups(Pz: fmpz_poly, top_only: bool) -> List[Tuple[arb, int]]:
-    """Exact grouping: union roots equal in modulus by conjugation and by ±x pairs (exact), raise precision while
-    groups' modulus balls overlap, then settle remaining overlaps through S (equal |λ|² ⇔ same root of S)."""
+    """
+    Exact grouping: union roots equal in modulus by conjugation and by ±x pairs (exact), raise precision while
+    groups' modulus balls overlap, then settle remaining overlaps through S (equal |λ|² ⇔ same root of S).
+    Sets ``flint.ctx.prec`` (the caller restores it).
+    :param Pz: Integer polynomial without zero roots.
+    :param top_only: Resolve only the top group.
+    :raises RuntimeError: When the precision would exceed ``_MAX_PREC``.
+    :return: As :func:`_modulus_groups`.
+    """
     neg = fmpz_poly([(-1) ** k * int(v) for k, v in enumerate(Pz.coeffs())])
     g = Pz.gcd(neg)                                     # roots x of P with −x also a root
     prec = _BASE_PREC
@@ -399,18 +434,33 @@ def _resolve_groups(Pz: fmpz_poly, top_only: bool) -> List[Tuple[arb, int]]:
 
 
 def _exact_unions(rts, g: fmpz_poly) -> Optional[List[List[int]]]:
-    """Groups of root indices joined by exact equalities of modulus (λ̄ and −x), or None if the balls are too wide
-    to tell which isolating ball holds λ̄ or −x (raise precision)."""
+    """
+    Groups of root indices joined by exact equalities of modulus (λ̄ and −x), or None if the balls are too wide
+    to tell which isolating ball holds λ̄ or −x (raise precision).
+    :param rts: P's isolated roots, ``[(ball, multiplicity)]``.
+    :param g: gcd(P(x), P(−x)), whose roots x have −x also a root.
+    :return: Lists of root indices (a union-find partition), or None.
+    """
     k = len(rts)
     parent = list(range(k))
 
     def find(a):
+        """
+        Union-find root of index ``a`` (with path halving).
+        :param a: A root index.
+        :return: The representative index.
+        """
         while parent[a] != a:
             parent[a] = parent[parent[a]]
             a = parent[a]
         return a
 
     def unique_hit(ball):
+        """
+        The index of the only root ball that overlaps ``ball``.
+        :param ball: A complex ball.
+        :return: The index, or None when no ball or several balls overlap it.
+        """
         hits = [j for j, (c, _) in enumerate(rts) if c.overlaps(ball)]
         return hits[0] if len(hits) == 1 else None
 
@@ -437,8 +487,13 @@ def _exact_unions(rts, g: fmpz_poly) -> Optional[List[List[int]]]:
 
 
 def _clusters(rts, groups: List[List[int]]) -> List[List[List[int]]]:
-    """Groups whose modulus balls overlap (transitively), in descending modulus; a singleton cluster is a group
-    whose modulus is certified distinct from every other group's."""
+    """
+    Groups whose modulus balls overlap (transitively), in descending modulus; a singleton cluster is a group
+    whose modulus is certified distinct from every other group's.
+    :param rts: P's isolated roots, ``[(ball, multiplicity)]``.
+    :param groups: Groups of root indices of equal modulus (:func:`_exact_unions`).
+    :return: Clusters (lists of groups), in descending modulus.
+    """
     mods = [(gr, abs(rts[gr[0]][0])) for gr in groups]
     mods = _sorted_desc(mods, lambda t: t[1])
     clusters: List[List[Tuple[List[int], arb]]] = []
@@ -464,13 +519,26 @@ def _clusters(rts, groups: List[List[int]]) -> List[List[List[int]]]:
 
 
 def _summaries(rts, groups: List[List[int]]) -> List[Tuple[arb, int]]:
+    """
+    (modulus ball, root count with multiplicity) of each group.
+    :param rts: P's isolated roots, ``[(ball, multiplicity)]``.
+    :param groups: Groups of root indices of equal modulus.
+    :return: One pair per group, in the given order.
+    """
     return [(abs(rts[gr[0]][0]), sum(rts[i][1] for i in gr)) for gr in groups]
 
 
 def _split_cluster_by_s(Pz: fmpz_poly, cluster: List[List[int]], rts) -> List[Tuple[arb, int]]:
-    """Exact split of overlapping groups: S = squarefree part of Π(y − λ_iλ_j) over the irreducible factors holding
+    """
+    Exact split of overlapping groups: S = squarefree part of Π(y − λ_iλ_j) over the irreducible factors holding
     the cluster's roots contains every |λ|² = λ·λ̄ of them (λ̄ is a root of λ's own factor).  Raise precision until
-    each group's |λ|² meets exactly one root of S; equal S-root ⇔ equal modulus; then order the distinct S-roots."""
+    each group's |λ|² meets exactly one root of S; equal S-root ⇔ equal modulus; then order the distinct S-roots.
+    :param Pz: The integer polynomial.
+    :param cluster: Groups of root indices whose modulus balls overlap.
+    :param rts: P's isolated roots at the precision the cluster was found.
+    :raises RuntimeError: When the precision would exceed ``_MAX_PREC``.
+    :return: [(modulus ball, root count)] per distinct modulus, in descending modulus.
+    """
     balls = [rts[i][0] for gr in cluster for i in gr]
     keep = fmpz_poly([1])
     for f, _ in Pz.factor()[1]:
@@ -510,8 +578,12 @@ def _split_cluster_by_s(Pz: fmpz_poly, cluster: List[List[int]], rts) -> List[Tu
 
 
 def _modulus_square_poly(Pz: fmpz_poly) -> fmpz_poly:
-    """Squarefree part of R(y) = Π_{i,j}(y − λ_iλ_j) over P's roots (with multiplicity), from power sums:
-    p_k(R) = p_k(P)²."""
+    """
+    Squarefree part of R(y) = Π_{i,j}(y − λ_iλ_j) over P's roots (with multiplicity), from power sums:
+    p_k(R) = p_k(P)².
+    :param Pz: Integer polynomial.
+    :return: The squarefree integer polynomial S.
+    """
     co = [fmpq(int(v)) for v in reversed(Pz.coeffs())]
     co = [v / co[0] for v in co]
     d = len(co) - 1
@@ -546,24 +618,43 @@ def _sorted_desc(items: list, ball) -> list:
     :return: The sorted list.
     """
     def cmp(a, b):
+        """
+        Compares two items by their balls' midpoints, larger first.
+        :param a: An item.
+        :param b: An item.
+        :return: −1, 0 or 1.
+        """
         ma, mb = ball(a).mid(), ball(b).mid()
         return -1 if ma > mb else (1 if ma < mb else 0)
     return sorted(items, key=cmp_to_key(cmp))
 
 
 def _strip_zero_roots(P: fmpq_poly) -> fmpq_poly:
-    """P / x^k with k the multiplicity of the root 0."""
+    """
+    P / x^k with k the multiplicity of the root 0.
+    :param P: Polynomial over Q.
+    :return: P without zero roots.
+    """
     c = P.coeffs()
     k = next((i for i, v in enumerate(c) if v != 0), len(c))
     return fmpq_poly(c[k:])
 
 
 def _integer_poly(P: fmpq_poly) -> fmpz_poly:
-    """Integer polynomial with the same roots."""
+    """
+    Integer polynomial with the same roots (the numerator of P).
+    :param P: Polynomial over Q.
+    :return: The integer polynomial.
+    """
     return fmpz_poly([int(v) for v in P.numer().coeffs()])
 
 
 def _check_walk_type(walk_type: int) -> None:
+    """
+    Guardrail for the walk type.
+    :param walk_type: The walk type.
+    :raises ValueError: When it is not 1 or 2.
+    """
     if walk_type not in (1, 2):
         raise ValueError(f"walk_type must be 1 or 2, got {walk_type!r}")
 
@@ -585,7 +676,13 @@ def has_exact_path(cmf) -> bool:
 
 
 def _position(cmf, values):
-    """RT Position from a mapping (kept as is) or from values in ``cmf.matrices`` axis order."""
+    """
+    RT Position from a mapping (kept as is if already a Position) or from values in ``cmf.matrices`` axis order.
+    :param cmf: ramanujantools CMF (its axes order the values).
+    :param values: A mapping axis → value, or a sequence of values.
+    :raises ValueError: When a sequence's length differs from the number of axes.
+    :return: The Position.
+    """
     from ramanujantools import Position
     if isinstance(values, Mapping):
         return values if isinstance(values, Position) else Position(dict(values))

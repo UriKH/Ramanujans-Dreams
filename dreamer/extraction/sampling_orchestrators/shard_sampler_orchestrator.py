@@ -1,3 +1,7 @@
+"""
+Trajectory sampling for shards: picks the configured sampler engine, applies the trajectory direction
+constraints, and returns distinct trajectories as ``Position`` objects.
+"""
 from __future__ import annotations
 
 from typing import Callable, List, Set
@@ -31,8 +35,8 @@ def _build_trajectory_sampler(a_matrix: np.ndarray, method: str | None = None, *
     :param seed: per-(shard, method) RNG seed derived from ``search_config.GLOBAL_SEED``
         (see :func:`dreamer.utils.rand.derive_seed`); ``< 0`` disables seeding
         (nondeterministic), used when the master seed is ``None``.
-    :return: a constructed :class:`Sampler` for the chosen method.
     :raises ValueError: if ``method`` is not one of ``raycast`` / ``discrete`` / ``pt``.
+    :return: a constructed :class:`Sampler` for the chosen method.
     """
     method = method if method is not None else search_config.SAMPLING_METHOD
     useful_norm = float(search_config.MAX_TRAJECTORY_LENGTH)
@@ -53,7 +57,8 @@ class ShardSamplingOrchestrator(SamplingOrchestrator):
     The concrete trajectory-sampling engine is selected by
     ``search_config.SAMPLING_METHOD`` (``raycast`` / ``discrete`` / ``pt``), or by an
     explicit ``sampling_method`` override (used by the analysis stage to pass
-    ``analysis_config.SAMPLING_METHOD``).
+    ``analysis_config.SAMPLING_METHOD``).  A whole-space shard with no direction
+    constraints uses :class:`PrimitiveSphereSampler` instead.
     """
     def __init__(self, searchable: Shard, *, sampling_method: str | None = None):
         """
@@ -61,6 +66,8 @@ class ShardSamplingOrchestrator(SamplingOrchestrator):
         :param sampling_method: optional engine override (``raycast`` / ``discrete`` /
             ``pt``); when ``None`` the search-stage default
             ``search_config.SAMPLING_METHOD`` is used.
+        :raises ValueError: if ``searchable`` is not a :class:`Shard`, or the method or a
+            constraint variable is unknown.
         """
         super().__init__(searchable)
         if not isinstance(self.searchable, Shard):
@@ -95,6 +102,14 @@ class ShardSamplingOrchestrator(SamplingOrchestrator):
             )
 
     def sample_trajectories(self, compute_n_samples: Callable[[int], int] | int, *, exact: bool = False) -> List[Position]:
+        """
+        Sample distinct trajectories of the shard, in the sampler's (seed-deterministic) order.
+        :param compute_n_samples: An integer quota, or a callable ``dimension -> quota`` evaluated at the sampler's
+            sampling-space dimension (the sampler may scale it by the cone's volume fraction, see its ``harvest``).
+        :param exact: Forwarded to the cone samplers (ignored by the whole-space sphere sampler).
+        :return: The trajectories as ``Position`` objects over the shard symbols, after the direction-constraint
+            sign filter and de-duplication.
+        """
         # Local imports avoid a circular dependency (logger/trajectory_attributes
         # pull in extraction modules at import time).
         import time
@@ -150,4 +165,7 @@ class ShardSamplingOrchestrator(SamplingOrchestrator):
 
     @cached_property
     def search_space_dim(self):
+        """
+        :return: Dimension of the sampler's sampling space (after conditioning for the cone samplers).
+        """
         return self.sampler.d

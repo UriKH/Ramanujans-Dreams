@@ -1,8 +1,7 @@
 """
-SearcherModV1 — search-stage module.
+SearcherModV1 — search-stage module (hedgehog scan: sample many trajectories per shard and evaluate them all).
 
-Replaces the old ``SerialSearcher.search()`` / ``DataManager`` flow with a
-handler-based pipeline:
+Handler-based pipeline:
 
   Producer (main thread)
     For each unique shard (deduplicated by shard_id across all constants):
@@ -74,8 +73,9 @@ search_config = config.search
 
 
 class SearcherModV1(SearcherModScheme):
-    """Search module — deep trajectory search with optional asynchronous Tier-2
-    attribute computation.
+    """
+    Search module — deep trajectory search (hedgehog scan) with the configured Tier-2 attributes computed in the
+    same task as the walk.
 
     Receives the full ``priorities`` dict (``{Constant: [Shard, ...]}``) so
     it can determine, per shard, which subset of its constants were
@@ -85,6 +85,7 @@ class SearcherModV1(SearcherModScheme):
 
     def __init__(self, priorities, use_LIReC: bool):
         """
+        Register the module with its searchables.
         :param priorities: ``Dict[Constant, List[Shard]]`` — shards that passed
             analysis for each constant.
         :param use_LIReC: Whether to use LIReC for constant identification.
@@ -98,7 +99,7 @@ class SearcherModV1(SearcherModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
-        """Run the search pipeline over all unique shards."""
+        """Run the search pipeline over all unique shards, one after another, on one stage-wide pool."""
         if not self.searchables:
             return
 
@@ -143,8 +144,11 @@ class SearcherModV1(SearcherModScheme):
         pool: Optional[StagePool] = None,
         shard_idx: int = 0,
     ) -> None:
-        """Run the search for a single shard using only *identified_consts*.
+        """
+        Run the search for a single shard using only *identified_consts*, then the shard consolidation pass.
 
+        :param shard: The shard.
+        :param identified_consts: Constants the shard passed analysis for.
         :param pool: The stage-wide Tier-1 pool (``None`` → serial in-process).
         :param shard_idx: This shard's index in *pool*'s shard list.
         """
@@ -198,20 +202,35 @@ class SearcherModV1(SearcherModScheme):
         pool: Optional[StagePool] = None,
         shard_idx: int = 0,
     ) -> None:
-        """Iterate over trajectory pairs and hand work to *sink*.
+        """
+        Iterate over trajectory pairs and hand work to *sink*.
 
         Classification (cache lookup) runs in the main process; the handler
         builds / walks of every trajectory that needs work run on *pool* (the
         stage-wide :class:`StagePool`, in which this shard sits at *shard_idx*).
         With ``pool=None`` a serial in-process pool over just *shard* is used.
 
-        Three cases per trajectory:
+        Per trajectory and searched constant (fingerprints decide freshness):
 
-        1. **Complete** — trajectory_id already in *seen_trajectories* with
-           every configured Tier-2 attribute present.  Skip.
-        2. **Partial** — trajectory_id known but some Tier-2 attrs missing.
-           Emit a patch dict.
-        3. **New** — build the full multi-constant Tier-1 DTO and emit it.
+        1. **Complete** — a fresh Tier-1 row with every configured Tier-2
+           attribute fresh.  Skip.
+        2. **Partial** — a fresh Tier-1 row but some Tier-2 attributes missing
+           or stale.  Compute only those (seeded handler) and emit a patch dict.
+        3. **New** — no fresh Tier-1 row.  Compute and emit the flat
+           ``(trajectory, constant)`` row (Tier-1 + Tier-2).
+
+        A trajectory needing any work becomes one task; rows are emitted before
+        patches.  A shard without an interior start point is skipped with a warning.
+
+        :param shard: The shard.
+        :param identified_consts: Constants to compute.
+        :param cmf_id: Parent CMF identifier.
+        :param shard_id: Shard identifier.
+        :param shard_encoding_str: Shard encoding string.
+        :param sink: Callable receiving ``(None, const_sympy, row_or_patch)`` items.
+        :param seen_trajectories: ``{trajectory_id: {constant: record}}`` of the shard; updated in place.
+        :param pool: The stage-wide pool, or ``None`` for a one-worker pool over just *shard*.
+        :param shard_idx: This shard's index in *pool*'s shard list.
         """
         primary_const = shard.consts[0]
         searcher = SerialSearcher(shard, primary_const, use_LIReC=self.use_LIReC)
@@ -321,12 +340,14 @@ class SearcherModV1(SearcherModScheme):
                 own_pool.__exit__(None, None, None)
 
 def _search_walk_task():
-    """Stage-pool task callable: rows (Tier-1 + Tier-2) and seeded patches.
+    """
+    Stage-pool task callable: rows (Tier-1 + Tier-2) and seeded patches.
 
     A ``functools.partial`` of :func:`run_tier1_task` bound to this module's
     handler / DTO-builder names (resolved now, so test monkeypatches apply); it
     pickles into the light ``stage_pool`` / ``trajectory_attributes`` modules, so
     workers do not import the search package.
+    :return: The task callable.
     """
     import functools
     return functools.partial(

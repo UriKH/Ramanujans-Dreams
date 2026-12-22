@@ -1,3 +1,8 @@
+"""
+Ramanujan's Dreams (RD): search CMFs (conservative matrix fields) for trajectories whose walks approximate a
+constant well. ``System`` runs the pipeline; ``config`` and the ``*_config`` objects hold its configuration; the
+ready-made constants (``pi``, ``e``, ``zeta``, ...) can be passed to ``System.run``.
+"""
 # Light, always-needed names are imported eagerly; the stages (and their heavy
 # dependencies) load on first access — see dreamer/_lazy.py.
 # ``loading`` stays eager and first: it is light (no heavy deps), its Formatter

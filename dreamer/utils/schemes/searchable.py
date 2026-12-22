@@ -26,13 +26,15 @@ n = sp.symbols('n')
 
 class Searchable(ABC):
     """
-    A template for a general searchable object (e.g., shards)
+    A template for a general searchable object (e.g., a shard): a region of a CMF's lattice in which the search
+    looks for trajectories that approximate one or more constants.
     """
 
     def __init__(self, cmf: CMF, constants: Union[Constant, List[Constant]], shift: Position, use_inv_t: Optional[bool], cmf_name: str):
         """
+        Stores the CMF, its constants and its walk type, and creates the per-searchable caches.
         :param cmf: The CMF to search in.
-        :param constants: A constant or list of constants to search for.
+        :param constants: A constant or list of constants to search for (the first one is the primary constant).
         :param shift: The shift in the starting point of the CMF.
         :param use_inv_t: Per-CMF walk type: ``True`` = type 1 (inverse transpose of the walk),
             ``False`` = type 2, ``None`` = follow ``search.DEFAULT_USES_INV_T`` at walk time.
@@ -52,17 +54,30 @@ class Searchable(ABC):
 
     @property
     def const(self) -> Constant:
-        """Backward-compatible accessor — returns the first (primary) constant."""
+        """
+        Backward-compatible accessor — returns the first (primary) constant.
+        """
         return self.consts[0]
 
     @classmethod
     @abstractmethod
     def from_cmf_data(cls, cmf_data: CMFData, constants: Union[Constant, List[Constant]], *args, **kwargs):
+        """
+        Builds a searchable from a ``CMFData`` record. Subclasses must override it (it is abstract); the base
+        implementation passes the record's CMF, shift, walk type and name to the constructor.
+        :param cmf_data: The CMF record (CMF, start-point shift, walk type, name).
+        :param constants: A constant or list of constants to search for.
+        :param args: Extra positional arguments for subclasses (ignored here).
+        :param kwargs: Extra keyword arguments for subclasses (ignored here).
+        :return: The new searchable.
+        """
         return cls(cmf_data.cmf, constants, cmf_data.shift, cmf_data.use_inv_t, cmf_data.cmf_name)
 
     def is_unconstrained(self) -> bool:
         """
-        Returns true if the searchable is unconstrained, i.e., it is the whole space.
+        Tells whether the searchable is unconstrained, i.e., it is the whole space. Subclasses override it.
+        :raises NotImplementedError: Always, in the base class.
+        :return: True if the searchable is the whole space.
         """
         raise NotImplementedError()
 
@@ -79,12 +94,15 @@ class Searchable(ABC):
     def is_valid_trajectory(self, trajectory: Position) -> bool:
         """
         Checks if a trajectory ray remains inside the space as it scales.
+        :param trajectory: The trajectory (direction) to check.
+        :return: True if the ray stays inside the searchable, false otherwise.
         """
         raise NotImplementedError()
 
     @property
     def dim(self):
         """
+        The dimension of the space.
         :return: Space (CMF) dimension.
         """
         return self.cmf.dim()
@@ -92,13 +110,17 @@ class Searchable(ABC):
     def calc_delta(self, trajectory_matrix, trajectory: Position, start: Position, constant: sp.Expr, traj_len: float) \
             -> Tuple[Optional[float], Optional[rt.Matrix], Optional[float]]:
         """
-        Computes delta for a given trajectory, start point, and constant.
+        Deprecated (use ``TrajectoryAttributesHandler.delta``): computes delta for a given trajectory, start point
+        and constant. The LIReC identification step is disabled (R41), so a form is found only on a hit in
+        ``self.cache``; since the cache is filled only after a LIReC identification, this returns
+        ``(None, None, None)`` in practice.
         :param trajectory_matrix: The trajectory matrix.
         :param trajectory: Trajectory of the trajectory matrix
         :param start: Start of the trajectory matrix
         :param constant: The constant to compute delta for.
         :param traj_len: The length of the trajectory vector.
-        :return: The pair (delta, estimated_value).
+        :return: The triple (delta, ``rt.Matrix([p, q])`` of the identified form, limit as a float), or
+            ``(None, None, None)`` when the trajectory is skipped.
         """
         warn_deprecated("Searchable.calc_delta", "TrajectoryAttributesHandler.delta")
         # Do walk
@@ -162,6 +184,11 @@ class Searchable(ABC):
         # Cache lookup
         with Logger.simple_timer('cache lookup'):
             def matcher(v):
+                """
+                Tells whether a cached (p, q) form approximates the constant on this walk column.
+                :param v: A cached pair of coefficient tuples (p, q).
+                :return: True if |p·v / q·v - constant| is below ``CACHE_ACCEPTANCE_THRESHOLD``.
+                """
                 v1, v2 = v
                 v1 = sp.Matrix(v1).T
                 v2 = sp.Matrix(v2).T
@@ -287,15 +314,18 @@ class Searchable(ABC):
                                 find_gcd_slope: bool = False,
                                 use_LIReC: bool = True) -> SearchData:
         """
-        Compute delta search results for a given trajectory, start point and constant.
+        Deprecated (use ``TrajectoryAttributesHandler``): computes delta search results for a given trajectory and
+        start point, against the primary constant ``self.const``.
         :param traj: The trajectory to search for.
         :param start: Start point of search.
-        :param constant: Name of the constant in sympy format (using LIReC) / mpmath format (using RT identify).
-        :param find_limit: Compute the limit of the trajectory matrix.
+        :param find_limit: Compute the limit of the trajectory matrix (depth 2000).
         :param find_eigen_values: Compute the eigenvalues of the trajectory matrix.
         :param find_gcd_slope: Compute the GCD slope.
-        :param use_LIReC: Use LIReC to compute delta (default)
-        :return: SearchData object containing the results of the search.
+        :param use_LIReC: Compute delta with ``calc_delta`` (default). When False and ``find_limit`` is set, delta
+            comes from ``ramanujantools`` ``Limit.identify`` / ``Limit.delta`` instead; when False without
+            ``find_limit``, it falls back to ``calc_delta``.
+        :return: SearchData object containing the results of the search (only the search vector if the trajectory
+            matrix could not be computed).
         """
         warn_deprecated("Searchable.compute_trajectory_data", "TrajectoryAttributesHandler")
         # with Logger.simple_timer('compute_trajectory_matrix'):
@@ -350,6 +380,15 @@ class Searchable(ABC):
                                 find_eigen_values: bool = False,
                                 find_gcd_slope: bool = False,
                                 use_LIReC: bool = True) -> SearchData:
+        """
+        Deprecated: ``compute_trajectory_data`` with the (trajectory, start) pair given as one tuple.
+        :param tup: The pair (trajectory, start), passed positionally to ``compute_trajectory_data``.
+        :param find_limit: See ``compute_trajectory_data``.
+        :param find_eigen_values: See ``compute_trajectory_data``.
+        :param find_gcd_slope: See ``compute_trajectory_data``.
+        :param use_LIReC: See ``compute_trajectory_data``.
+        :return: The ``SearchData`` of the trajectory.
+        """
         return self.compute_trajectory_data(
             *tup,
             find_limit=find_limit, find_eigen_values=find_eigen_values,
@@ -359,14 +398,16 @@ class Searchable(ABC):
     def _does_converge(self, t_mat: rt.Matrix, traj_len: float, p, q, dim: int, walk_col_ind: int = 0)\
             -> Tuple[bool, Tuple[Limit, Limit, Limit]]:
         """
-        Checks if the trajectory matrix converges to the constant using the p, q vectors.
+        Checks if the trajectory matrix converges, using the p, q form: the estimate p·v / q·v is computed at three
+        depths (``DEPTH_CONVERGENCE_THRESHOLD`` times the trajectory depth); it converges when both consecutive
+        differences are below ``LIMIT_DIFF_ERROR_BOUND`` and the three estimates are not all equal (a frozen walk).
         :param t_mat: The trajectory matrix to compute limits for.
         :param traj_len: The length of the trajectory vector.
         :param p: p vector
         :param q: q vector
         :param dim: Dimension of the searchable.
         :param walk_col_ind: Walk matrix column index to extract the limit from.
-        :return: True if the trajectory matrix converges, false otherwise.
+        :return: The pair (True if the trajectory matrix converges, the three ``Limit`` objects).
         """
         # compute limits
         depth = search_config.DEPTH_FROM_TRAJECTORY_LEN(traj_len, dim)
@@ -411,6 +452,7 @@ class Searchable(ABC):
     @abstractmethod
     def get_interior_point(self) -> Position:
         """
+        Finds a point inside the searchable.
         :return: A point inside the searchable
         """
         raise NotImplementedError()

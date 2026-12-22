@@ -9,7 +9,8 @@ graph kind is enabled it does nothing (no directory created, no files read).
 Three graph kinds (see :class:`GraphConfig`):
 
   1. **Best-trajectory δ-sequence** — one line plot per ``(CMF, constant)`` of δ
-     over the first ``DELTA_SEQUENCE_DEPTH`` walk steps of the best-δ trajectory.
+     over the first ``DELTA_SEQUENCE_DEPTH`` walk steps of the trajectory with the
+     best value of the active optimisation objective (δ by default).
      The only kind that walks a trajectory (just the single best one per group).
   2. **δ histograms** — one per ``(constant, shard)`` and one aggregated per
      ``(constant, CMF)``, from the stored scalar ``delta`` column (cheap).
@@ -59,7 +60,11 @@ def _safe(name: str) -> str:
 
 
 class Grapher:
-    """Generate the configured post-process graphs from the search-results JSONL."""
+    """Generate the configured post-process graphs from the search-results JSONL.
+
+    Reads ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` of every shard in the priorities and writes the files under
+    ``EXPORT_GRAPHS``.
+    """
 
     def __init__(self, priorities):
         """:param priorities: ``{Constant: [Searchable, ...]}`` from the search stage."""
@@ -74,6 +79,8 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def generate(self) -> None:
+        """Writes every enabled graph kind (histograms, best δ-sequences, bumpiness table); no-op when none is
+        enabled or when the search-results directory is missing."""
         if not graph_config.any_enabled():
             return
         if not os.path.isdir(self._dir):
@@ -107,7 +114,10 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def _group(self) -> Dict[Tuple[str, str], Dict[str, object]]:
-        """Return ``{(const_name, cmf_id): {constant, cmf_id, shards:[(enc, path)]}}``."""
+        """Return ``{(const_name, cmf_id): {constant, cmf_id, shards:[(enc, path)]}}``.
+
+        Shards whose id cannot be derived or whose JSONL is missing are left out.
+        """
         groups: Dict[Tuple[str, str], Dict[str, object]] = {}
         for constant, shards in self.priorities.items():
             const_name = getattr(constant, "name", None)
@@ -131,6 +141,10 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def _delta_histograms(self, groups) -> None:
+        """
+        One δ histogram per ``(constant, shard)`` and one per ``(constant, CMF)`` from the stored δ values.
+        :param groups: :meth:`_group`.
+        """
         from dreamer.graphing.plots import plot_histogram
 
         bins = graph_config.HISTOGRAM_BINS
@@ -162,6 +176,11 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def _best_delta_sequences(self, groups) -> None:
+        """
+        Per ``(constant, CMF)``: re-walks the best row (:meth:`_best_record`) to ``DELTA_SEQUENCE_DEPTH`` in its own
+        walk type and plots its δ-sequence. A missing CMF or a failed walk is logged and skipped.
+        :param groups: :meth:`_group`.
+        """
         from dreamer.graphing.plots import plot_delta_sequence
 
         depth = graph_config.DELTA_SEQUENCE_DEPTH
@@ -210,6 +229,11 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def _bumpiness_table(self, groups) -> None:
+        """
+        One row per ``(constant, shard)``: semivariogram summary of δ over the stored directions and the median
+        total variation of the stored ``delta_sequence`` values; written as ``bumpiness.csv`` and ``bumpiness.md``.
+        :param groups: :meth:`_group`.
+        """
         rows: List[dict] = []
         for (const_name, cmf_id), grp in groups.items():
             for enc, path in grp["shards"]:
@@ -257,6 +281,10 @@ class Grapher:
         self._write_bumpiness_md(rows)
 
     def _write_bumpiness_csv(self, rows: List[dict]) -> None:
+        """
+        Writes ``EXPORT_GRAPHS/bumpiness.csv``.
+        :param rows: The table rows (same keys each).
+        """
         out = os.path.join(self._out, "bumpiness.csv")
         fields = list(rows[0].keys())
         with open(out, "w", newline="") as f:
@@ -265,10 +293,19 @@ class Grapher:
             writer.writerows(rows)
 
     def _write_bumpiness_md(self, rows: List[dict]) -> None:
+        """
+        Writes ``EXPORT_GRAPHS/bumpiness.md``: a legend and the table.
+        :param rows: The table rows (same keys each).
+        """
         out = os.path.join(self._out, "bumpiness.md")
         fields = list(rows[0].keys())
 
         def fmt(v):
+            """
+            A table cell: floats with 4 significant digits (``nan`` kept), anything else as ``str``.
+            :param v: The cell value.
+            :return: The cell text.
+            """
             if isinstance(v, float):
                 return "nan" if v != v else f"{v:.4g}"
             return str(v)
@@ -296,6 +333,12 @@ class Grapher:
     # ------------------------------------------------------------------
 
     def _shard_deltas(self, path: str, const_name: Optional[str]) -> List[float]:
+        """
+        The stored δ values of one shard for one constant (rows without δ are left out).
+        :param path: The shard's JSONL.
+        :param const_name: The constant.
+        :return: The δ values.
+        """
         records = load_seen_trajectories(path)  # {tid: {const: record}}
         out: List[float] = []
         for by_const in records.values():
@@ -315,7 +358,12 @@ class Grapher:
 
         "Best" is chosen by the active optimisation objective's signed score (so it
         is correct for both larger- and smaller-is-better objectives); the returned
-        value is that objective's raw value for display.
+        value is that objective's raw value for display.  Rows are not filtered by
+        ``identified``; NaN and ``-inf`` scores are skipped.
+
+        :param shards: ``[(encoding, path), ...]`` of the group.
+        :param const_name: The constant.
+        :return: ``(value, row)``, or ``None`` when no row has a usable score.
         """
         objective_name = config.system.OPTIMIZATION_OBJECTIVE
         best_score = -float("inf")

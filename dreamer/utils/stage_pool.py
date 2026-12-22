@@ -123,8 +123,13 @@ def _install_stage_state(shards: Optional[Sequence], cmfs: Optional[Sequence], e
 
 
 def _stage_pool_init(config_overrides: dict, cmfs: Sequence, extra) -> None:
-    """Pool initializer: re-apply the parent's config and install the stage
-    context (only the CMFs — never the whole shard list)."""
+    """
+    Pool initializer: re-apply the parent's config and install the stage
+    context (only the CMFs — never the whole shard list).
+    :param config_overrides: ``config.export_configurations()`` of the parent.
+    :param cmfs: The distinct CMF objects of the stage's shards.
+    :param extra: Optional stage-specific payload (read with :func:`stage_extra`).
+    """
     config.configure(**config_overrides)
     _install_stage_state(None, cmfs, extra)
 
@@ -136,7 +141,12 @@ _Envelope = namedtuple("_Envelope", ["fn", "task", "shard_idx", "light_shard", "
 
 
 def _run_envelope(env: "_Envelope"):
-    """Worker entry point: make the task's shard available, then run the task."""
+    """
+    Worker entry point: make the task's shard available (re-attach its CMF and a (p, q) cache publishing to the
+    shared log, kept in the worker's LRU), then run the task; a returned :class:`TaskError` is reported as an event.
+    :param env: The task envelope.
+    :return: The task function's result.
+    """
     if env.shard_idx is not None:
         shards = _STAGE_STATE["shards"]
         if env.shard_idx not in shards:
@@ -152,7 +162,12 @@ def _run_envelope(env: "_Envelope"):
 
 
 def _call_and_report(fn: Callable, task):
-    """Serial-mode task call with the same failure reporting as a worker."""
+    """
+    Serial-mode task call with the same failure reporting as a worker.
+    :param fn: The task function.
+    :param task: Its payload.
+    :return: The task function's result.
+    """
     result = fn(task)
     if isinstance(result, TaskError):
         _report_task_error(result)
@@ -160,14 +175,22 @@ def _call_and_report(fn: Callable, task):
 
 
 def _report_task_error(err: "TaskError") -> None:
-    """A failed task → structured event (worker's event file / the run's log)."""
+    """
+    A failed task → structured ``task_failed`` warning event (worker's event file / the run's log).
+    :param err: The task's error.
+    """
     from dreamer.utils.logger import Logger
     Logger.event("task_failed", f"task {err.key} failed: {err.message}", Logger.Levels.warning,
                  key=str(err.key), error=str(err.message)[:500])
 
 
 def _task_death_result(fn, args) -> "TaskError":
-    """Result of a stage task whose worker died even when run alone."""
+    """
+    Result of a stage task whose worker died even when run alone (the pool's ``on_death`` hook).
+    :param fn: The task function (unused).
+    :param args: The task's arguments (an envelope or the bare task).
+    :return: A :class:`TaskError` with the task's key, also reported as an event.
+    """
     task = args[0] if args else None
     if isinstance(task, _Envelope):
         task = task.task
@@ -178,17 +201,30 @@ def _task_death_result(fn, args) -> "TaskError":
 
 
 def stage_shard(idx: int):
-    """Return the stage shard at *idx* (call from inside a task function)."""
+    """
+    Return the stage shard at *idx* (call from inside a task function).
+    :param idx: The shard's index in the stage's shard list.
+    :raises KeyError: When the shard is not installed in this process.
+    :return: The shard.
+    """
     return _STAGE_STATE["shards"][idx]
 
 
 def stage_extra(key: str, default: Any = None) -> Any:
-    """Return an entry of the stage's ``extra`` payload (call from a task function)."""
+    """
+    Return an entry of the stage's ``extra`` payload (call from a task function).
+    :param key: The entry's key.
+    :param default: Returned when the entry is missing.
+    :return: The entry or *default*.
+    """
     return _STAGE_STATE.get("extra", {}).get(key, default)
 
 
 def _stage_label() -> str:
-    """Name of the running pipeline stage (``stage`` outside a monitored run)."""
+    """
+    Name of the running pipeline stage, for the pool's label.
+    :return: The stage name, or ``"stage"`` outside a monitored run.
+    """
     from dreamer.utils.monitoring import current_stage
     return current_stage() or "stage"
 
@@ -206,15 +242,8 @@ class StagePool:
             for result in pool.imap(task_fn, tasks):
                 ...
 
-    :param shards: Every shard the stage will reference (by index) in its tasks.
-    :param workers: Core budget for the pool; ``None`` → :func:`total_core_budget`.
-        The ``system.STAGE_POOL_WORKERS`` cap is applied on top
-        (:func:`resolve_stage_workers`).  A resolved count ``<= 1`` runs tasks
-        serially in-process.
-    :param extra: Optional picklable payload handed to the workers once
-        (read with :func:`stage_extra`).
-    :param share_pq_cache: Attach a shared (p, q) log per shard (multi-worker
-        only; created lazily for shards that get tasks).
+    The worker processes start on ``__enter__`` (a :class:`ResilientPool`); ``__exit__`` joins them (terminates
+    them when the block raised) and clears the stage state.
     """
 
     def __init__(
@@ -225,6 +254,17 @@ class StagePool:
         extra: Optional[dict] = None,
         share_pq_cache: bool = True,
     ):
+        """
+        :param shards: Every shard the stage will reference (by index) in its tasks.
+        :param workers: Core budget for the pool; ``None`` → :func:`total_core_budget`.
+            The ``system.STAGE_POOL_WORKERS`` cap is applied on top
+            (:func:`resolve_stage_workers`).  A resolved count ``<= 1`` runs tasks
+            serially in-process.
+        :param extra: Optional picklable payload handed to the workers once
+            (read with :func:`stage_extra`).
+        :param share_pq_cache: Attach a shared (p, q) log per shard (multi-worker
+            only; created lazily for shards that get tasks).
+        """
         self.shards = list(shards)
         self.workers = resolve_stage_workers(workers)
         self.extra = extra
@@ -238,6 +278,11 @@ class StagePool:
         return self._pool is not None
 
     def __enter__(self) -> "StagePool":
+        """
+        Install the stage state in-process (serial) or start the worker pool, a ``Manager`` for the shared (p, q)
+        logs, and send the distinct CMFs to the workers.
+        :return: The pool.
+        """
         if self.workers <= 1:
             _install_stage_state(self.shards, None, self.extra)
             return self
@@ -266,7 +311,13 @@ class StagePool:
         return self
 
     def _envelope(self, fn: Callable, task) -> "_Envelope":
-        """Wrap *task* with what the worker needs to resolve its shard."""
+        """
+        Wrap *task* with what the worker needs to resolve its shard: a lightweight copy (no CMF, no cache; built
+        once per shard) and the shard's shared (p, q) log.
+        :param fn: The task function.
+        :param task: Its payload (its ``shard_idx`` attribute, if any, names the shard).
+        :return: The envelope.
+        """
         idx = getattr(task, "shard_idx", None)
         if idx is None or not self.shards:
             return _Envelope(fn, task, None, None, None)
@@ -294,6 +345,7 @@ class StagePool:
             :class:`TaskError` on failure).
         :param tasks: Iterable of picklable task payloads; a task with a
             ``shard_idx`` attribute gets that shard via :func:`stage_shard`.
+        :return: Iterator of the results, in task order.
         """
         if self._pool is None:
             return map(functools.partial(_call_and_report, fn), tasks)
@@ -310,12 +362,20 @@ class StagePool:
 
         :param fn: Module-level task function (must not raise; return :class:`TaskError` on failure).
         :param tasks: Iterable of picklable task payloads; as for :meth:`imap`.
+        :return: Iterator of the results, in completion order.
         """
         if self._pool is None:
             return map(functools.partial(_call_and_report, fn), tasks)
         return self._pool.imap_unordered(_run_envelope, (self._envelope(fn, t) for t in tasks))
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        """
+        Join the workers (terminate them when the block raised), shut down the manager, clear the stage state.
+        :param exc_type: Exception type, or None.
+        :param exc: The exception, or None.
+        :param tb: Its traceback, or None.
+        :return: False (exceptions propagate).
+        """
         try:
             if self._pool is not None:
                 if exc_type is None:
@@ -340,10 +400,18 @@ class _PathSink:
     """File-like ``write`` target for one path (lets ``write_jsonl_line`` reuse it)."""
 
     def __init__(self, writer: "BufferedJsonlWriter", path: str):
+        """
+        :param writer: The writer that buffers the text.
+        :param path: The file the text is for.
+        """
         self._writer = writer
         self._path = path
 
     def write(self, text: str) -> None:
+        """
+        Buffer *text* for this path.
+        :param text: Text to append (JSON lines with their newlines).
+        """
         self._writer.write_text(self._path, text)
 
 
@@ -355,15 +423,16 @@ class BufferedJsonlWriter:
     ``flush_timeout`` seconds passed since the last flush, on :meth:`flush`, and
     on close.  Only the main process writes, so there is a single writer per
     file.
-
-    :param batch_size: Lines per path before a flush (default
-        ``system.WRITER_BATCH_SIZE``).
-    :param flush_timeout: Seconds after which all buffers are flushed on the next
-        write (default ``system.WRITER_FLUSH_TIMEOUT_SECONDS``); bounds the loss
-        window on an abrupt exit.
     """
 
     def __init__(self, batch_size: Optional[int] = None, flush_timeout: Optional[float] = None):
+        """
+        :param batch_size: Lines per path before a flush (default
+            ``system.WRITER_BATCH_SIZE``).
+        :param flush_timeout: Seconds after which all buffers are flushed on the next
+            write (default ``system.WRITER_FLUSH_TIMEOUT_SECONDS``); bounds the loss
+            window on an abrupt exit.
+        """
         self.batch_size = max(1, int(batch_size or sys_config.WRITER_BATCH_SIZE))
         self.flush_timeout = float(
             flush_timeout if flush_timeout is not None else sys_config.WRITER_FLUSH_TIMEOUT_SECONDS
@@ -373,15 +442,28 @@ class BufferedJsonlWriter:
         self._last_flush = time.monotonic()
 
     def sink(self, path: str) -> _PathSink:
-        """Return a file-like object whose ``write`` appends to *path*'s buffer."""
+        """
+        Return a file-like object whose ``write`` appends to *path*'s buffer.
+        :param path: The JSONL file.
+        :return: The sink.
+        """
         return _PathSink(self, path)
 
     def write_line(self, path: str, line: str) -> None:
-        """Buffer one JSON *line* (without trailing newline) for *path*."""
+        """
+        Buffer one JSON *line* (without trailing newline) for *path*.
+        :param path: The JSONL file.
+        :param line: The line.
+        """
         self.write_text(path, line + "\n")
 
     def write_text(self, path: str, text: str) -> None:
-        """Buffer raw *text* for *path* (counted as one record per newline)."""
+        """
+        Buffer raw *text* for *path* (counted as one record per newline, at least one). Flushes *path* when it
+        reaches ``batch_size`` lines, or every path when ``flush_timeout`` passed since the last flush.
+        :param path: The JSONL file.
+        :param text: The text.
+        """
         self._buffers.setdefault(path, []).append(text)
         self._lines[path] = self._lines.get(path, 0) + max(1, text.count("\n"))
         if self._lines[path] >= self.batch_size:
@@ -390,7 +472,10 @@ class BufferedJsonlWriter:
             self.flush()
 
     def flush(self, path: Optional[str] = None) -> None:
-        """Append buffered text to disk — for *path*, or for every path."""
+        """
+        Append buffered text to disk (creating the directory) — for *path*, or for every path.
+        :param path: One file, or None for all.
+        """
         paths = [path] if path is not None else list(self._buffers)
         for p in paths:
             chunks = self._buffers.pop(p, None)
@@ -407,9 +492,19 @@ class BufferedJsonlWriter:
         self.flush()
 
     def __enter__(self) -> "BufferedJsonlWriter":
+        """
+        :return: The writer.
+        """
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        """
+        Flush everything (also when the block raised).
+        :param exc_type: Exception type, or None.
+        :param exc: The exception, or None.
+        :param tb: Its traceback, or None.
+        :return: False (exceptions propagate).
+        """
         self.close()
         return False
 

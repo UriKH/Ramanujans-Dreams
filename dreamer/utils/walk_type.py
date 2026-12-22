@@ -23,7 +23,8 @@ from dreamer.configs import config
 
 
 def resolve_walk_type(use_inv_t: Optional[bool]) -> int:
-    """Walk type (1 or 2) for a per-CMF ``use_inv_t`` setting.
+    """
+    Walk type (1 or 2) for a per-CMF ``use_inv_t`` setting.
 
     :param use_inv_t: ``True`` → type 1, ``False`` → type 2, ``None`` → the
         current global ``search.DEFAULT_USES_INV_T``.
@@ -35,7 +36,8 @@ def resolve_walk_type(use_inv_t: Optional[bool]) -> int:
 
 
 def searchable_walk_type(searchable) -> int:
-    """Walk type of a searchable (shard), or of the global setting when it has none.
+    """
+    Walk type of a searchable (shard), or of the global setting when it has none.
 
     :param searchable: A :class:`~dreamer.utils.schemes.searchable.Searchable`
         (its ``use_inv_t`` attribute), any object without that attribute, or ``None``.

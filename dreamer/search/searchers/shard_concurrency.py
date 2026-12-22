@@ -60,7 +60,12 @@ from dreamer.utils.logger import Logger
 
 @dataclass(frozen=True)
 class ShardPlan:
-    """How a concurrent shard run is laid out."""
+    """
+    How a concurrent shard run is laid out.
+    :ivar concurrent: Shards run at once (``K``); 1 means sequential.
+    :ivar workers_per_shard: ``system.TOTAL_CORES`` given to each shard process.
+    :ivar memory_mb_per_shard: ``system.MEMORY_LIMIT_MB`` per shard process; ``None`` = no split.
+    """
 
     concurrent: int                  #: shards run at once (K)
     workers_per_shard: int           #: ``TOTAL_CORES`` given to each shard process
@@ -69,9 +74,10 @@ class ShardPlan:
 
 def plan_shards(n_shards: int, dims: Sequence[int], *, requested: int = 0,
                 workers_per_shard: int = 0) -> ShardPlan:
-    """Choose how many shards run at once and what each gets.
+    """
+    Choose how many shards run at once and what each gets.
 
-    Rules (measured on a laptop, ``context`` study ``sa_idle_cores``): one SA shard
+    Rules (measured on a laptop): one SA shard
     gains little from many workers — a 5-D shard with ``D + 1 = 6`` workers ran as fast
     as with 9, and did 1.7x more work per core than with 18 — so with many shards each
     gets a small pool and more shards run side by side; with few shards the cores are
@@ -122,7 +128,10 @@ def plan_shards(n_shards: int, dims: Sequence[int], *, requested: int = 0,
 
 
 def _memory_shard_cap() -> int:
-    """Shard processes that fit in memory, each with its process and one worker (>= 1)."""
+    """
+    Shard processes that fit in memory, each with its process and one worker.
+    :return: The count (>= 1); unbounded (10**6) when ``MEMORY_AWARE_WORKERS`` is off.
+    """
     if not getattr(config.system, "MEMORY_AWARE_WORKERS", True):
         return 10 ** 6
     from dreamer.utils.memory_budget import available_memory_mb, measured_worker_baseline_mb, per_worker_mb
@@ -132,7 +141,11 @@ def _memory_shard_cap() -> int:
 
 
 def _memory_share(k: int) -> Optional[int]:
-    """Each shard process's ``MEMORY_LIMIT_MB``: (budget − reserve) / k, or None."""
+    """
+    Each shard process's ``MEMORY_LIMIT_MB``: (budget − reserve) / k.
+    :param k: Number of concurrent shard processes.
+    :return: Megabytes per shard process (>= 1), or ``None`` when ``MEMORY_AWARE_WORKERS`` is off.
+    """
     if not getattr(config.system, "MEMORY_AWARE_WORKERS", True):
         return None
     from dreamer.utils.allocation import allocated_memory_mb
@@ -143,8 +156,13 @@ def _memory_share(k: int) -> Optional[int]:
 
 
 def _break_reason(exc: BaseException, executor) -> str:
-    """Why a shard executor broke: the executor's message plus the dead processes'
-    exit codes (a negative code is the signal; SIGKILL is typical of the OOM killer)."""
+    """
+    Why a shard executor broke: the executor's message plus the dead processes'
+    exit codes (a negative code is the signal; SIGKILL is typical of the OOM killer).
+    :param exc: The ``BrokenProcessPool`` raised by the shard's future.
+    :param executor: The shard's one-process executor.
+    :return: A ``"; "``-joined description.
+    """
     import signal
     parts = [str(exc) or type(exc).__name__]
     cause = exc.__cause__
@@ -170,9 +188,14 @@ def _break_reason(exc: BaseException, executor) -> str:
 
 def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
                         monitor_parent: Optional[int] = None) -> None:
-    """Initializer of a shard process: the parent's config (with this process's
-    core / memory share) and the run monitor as a worker (its shard's progress node
-    and eval pool shown under the main process's node ``monitor_parent``)."""
+    """
+    Initializer of a shard process: the parent's config (with this process's
+    core / memory share), the parent watchdog, and the run monitor as a worker (its
+    events and eval pool shown under the main process's node ``monitor_parent``).
+    :param config_overrides: ``config.export_configurations()`` of the parent, with this process's shares.
+    :param monitor_dir: The run monitor's directory, or ``None`` when monitoring is off.
+    :param monitor_parent: Node id of the main process's monitor node.
+    """
     config.configure(**config_overrides)
     from dreamer.utils import mp_context
     mp_context.start_parent_watchdog()          # exit if the run's main process dies
@@ -191,7 +214,8 @@ MAX_SHARD_ATTEMPTS = 2
 def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPlan, *,
                label: str = "shard search",
                on_done: Optional[Callable[[str], None]] = None) -> Dict[str, str]:
-    """Run ``task(*args)`` for every ``(shard_id, args)`` in *jobs*, ``plan.concurrent`` at a time.
+    """
+    Run ``task(*args)`` for every ``(shard_id, args)`` in *jobs*, ``plan.concurrent`` at a time.
 
     Every shard gets its **own** one-process executor, so a shard process that dies
     (e.g. killed for memory) takes down only that shard: it is re-queued at the
@@ -235,11 +259,20 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
     ctx = pool_context()
 
     def finish(sid: str, result: str) -> None:
+        """
+        Record a shard's outcome and report it to *on_done*.
+        :param sid: Shard id.
+        :param result: ``"ok"`` or ``"failed: …"``.
+        """
         outcome[sid] = result
         if on_done is not None:
             on_done(sid)
 
     def start(sid: str) -> None:
+        """
+        Start an attempt of a shard in a new one-process executor (retries use the slow-start overrides).
+        :param sid: Shard id.
+        """
         attempts[sid] += 1
         initargs = (overrides if attempts[sid] == 1 else retry_overrides, run_dir, parent)
         ex = cf.ProcessPoolExecutor(1, mp_context=ctx, initializer=_shard_process_init, initargs=initargs)
@@ -285,14 +318,28 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
 
 
 class _ShardSlots:
-    """The running shard processes of :func:`run_shards`, as one pool for the run
-    monitor (``monitor_info()``; read from the monitor thread, plain reads only)."""
+    """
+    The running shard processes of :func:`run_shards`, as one pool for the run
+    monitor (``monitor_info()``; read from the monitor thread, plain reads only).
+    """
 
     def __init__(self, label: str, concurrent: int, inflight: dict, outcome: dict, deaths: dict):
+        """
+        Keep references to :func:`run_shards`' live bookkeeping (not copies).
+        :param label: Name shown in the monitor.
+        :param concurrent: Shards run at once.
+        :param inflight: ``{future: (shard_id, executor)}`` of running shards.
+        :param outcome: ``{shard_id: result}`` of finished shards.
+        :param deaths: ``{shard_id: [reason, …]}`` of process deaths.
+        """
         self.label, self.concurrent = label, concurrent
         self._inflight, self._outcome, self._deaths = inflight, outcome, deaths
 
     def monitor_info(self) -> dict:
+        """
+        Snapshot for the run monitor.
+        :return: Pool description (name, workers, requested, in_flight, completed, deaths, pids).
+        """
         pids = []
         for _sid, ex in list(self._inflight.values()):
             pids.extend(getattr(ex, "_processes", None) or {})     # private attribute: best effort

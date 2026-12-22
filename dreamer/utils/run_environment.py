@@ -26,6 +26,12 @@ _SCHEDULER_VARS = ("PBS_JOBID", "PBS_JOBNAME", "PBS_QUEUE", "PBS_O_HOST", "PBS_N
 
 
 def _git(args: list, cwd: str) -> Optional[str]:
+    """
+    Run a git command (5 s timeout).
+    :param args: Arguments after ``git``.
+    :param cwd: Directory to run it in.
+    :return: Its stripped stdout, or None when git is missing, fails or times out.
+    """
     try:
         out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
@@ -34,7 +40,11 @@ def _git(args: list, cwd: str) -> Optional[str]:
 
 
 def code_version(repo: Optional[str] = None) -> Dict[str, Any]:
-    """Commit, branch and whether the working tree had uncommitted changes."""
+    """
+    Commit, branch and whether the working tree had uncommitted changes (untracked files ignored).
+    :param repo: Repository directory (default: the checkout this package is imported from).
+    :return: ``{"commit", "branch", "dirty"}``, or ``{}`` outside a git checkout.
+    """
     repo = repo or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     info: Dict[str, Any] = {}
     commit = _git(["rev-parse", "HEAD"], repo)
@@ -53,6 +63,11 @@ RESULT_CODE_VERSION_ENV = "DREAMER_RESULT_CODE_VERSION"
 
 @lru_cache(maxsize=1)
 def _result_code_version() -> tuple:
+    """
+    Cached core of :func:`result_code_version`: the parent's published value (environment variable) if present,
+    else git commit + dirty flag + ramanujantools version of this process.
+    :return: Sorted ``(key, value)`` pairs (hashable for ``lru_cache``).
+    """
     raw = os.environ.get(RESULT_CODE_VERSION_ENV)
     if raw:
         try:
@@ -68,7 +83,8 @@ def _result_code_version() -> tuple:
 
 
 def result_code_version() -> dict:
-    """Code version stored with every result row: RD git commit + dirty flag, ramanujantools version.
+    """
+    Code version stored with every result row: RD git commit + dirty flag, ramanujantools version.
 
     Read once per process (git is not called per row). A process started by one that called
     :func:`publish_result_code_version` takes its parent's value, so all rows of a run agree even when a
@@ -84,7 +100,10 @@ def publish_result_code_version() -> None:
 
 
 def package_versions() -> Dict[str, str]:
-    """Installed versions of :data:`_PACKAGES` (missing ones are left out)."""
+    """
+    Installed versions of :data:`_PACKAGES` (missing ones are left out).
+    :return: Mapping from distribution name to version.
+    """
     from importlib import metadata
     out = {}
     for name in _PACKAGES:
@@ -96,7 +115,10 @@ def package_versions() -> Dict[str, str]:
 
 
 def machine() -> Dict[str, Any]:
-    """Host, OS, cores and memory of the machine."""
+    """
+    Host, OS, Python, cores and memory of the machine (memory only when ``psutil`` is installed).
+    :return: The machine description.
+    """
     info: Dict[str, Any] = {"host": platform.node(), "platform": platform.platform(),
                             "python": sys.version.split()[0], "executable": sys.executable,
                             "cpu_count": os.cpu_count()}
@@ -109,19 +131,36 @@ def machine() -> Dict[str, Any]:
 
 
 def scheduler() -> Dict[str, str]:
-    """Batch-job identity from the environment (empty outside PBS / Slurm)."""
+    """
+    Batch-job identity from the environment (empty outside PBS / Slurm).
+    :return: The set variables of :data:`_SCHEDULER_VARS`.
+    """
     return {k: os.environ[k] for k in _SCHEDULER_VARS if k in os.environ}
 
 
 def settings(exported: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """The configuration sections with JSON-friendly values (anything else as ``str``)."""
+    """
+    The configuration sections with JSON-friendly values (anything else as ``str``).
+    :param exported: Output of ``config.export_configurations()``.
+    :return: The same mapping with every non-scalar value converted to ``str``.
+    """
     def plain(v):
+        """
+        Keep JSON scalars, stringify anything else.
+        :param v: A config value.
+        :return: ``v`` or ``str(v)``.
+        """
         return v if isinstance(v, (str, int, float, bool, type(None))) else str(v)
     return {section: {k: plain(v) for k, v in values.items()} for section, values in exported.items()}
 
 
 def collect(exported_config: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Everything above as one JSON-ready dict (the fields of the ``environment`` event)."""
+    """
+    Everything above as one JSON-ready dict (the fields of the ``environment`` event). Never raises: a part
+    that fails is left out.
+    :param exported_config: Optional ``config.export_configurations()`` output, stored under ``"config"``.
+    :return: ``argv``, ``cwd``, ``pid``, ``code``, ``packages``, ``machine``, ``scheduler`` (and ``config``).
+    """
     env: Dict[str, Any] = {"argv": list(sys.argv), "cwd": os.getcwd(), "pid": os.getpid()}
     for key, fn in (("code", code_version), ("packages", package_versions),
                     ("machine", machine), ("scheduler", scheduler)):

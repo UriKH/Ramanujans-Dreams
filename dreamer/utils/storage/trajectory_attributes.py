@@ -1,3 +1,8 @@
+"""
+Per-trajectory attributes: :class:`TrajectoryAttributesHandler` (walk, identification, δ, spectral and recurrence
+attributes of one CMF trajectory, computed lazily and cached), the stable cmf / shard / trajectory ids, the Tier-1
+fingerprint, and :func:`build_trajectory_dtos`, which turns a handler into one stored row per constant.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -56,20 +61,24 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 def _stable_id(*parts: str, length: int = 16) -> str:
-    """SHA-256 of pipe-joined parts, truncated to ``length`` hex chars.
-
-    Deterministic across runs and processes (unlike Python's built-in ``hash``).
+    """
+    SHA-256 of the pipe-joined parts, truncated to ``length`` hex chars. Deterministic across runs and processes
+    (unlike Python's built-in ``hash``).
+    :param parts: Strings to hash.
+    :param length: Number of hex characters to keep.
+    :return: The id.
     """
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:length]
 
 
 def _mpc_to_sympy(value) -> sp.Expr:
-    """Convert an ``mpmath`` real/complex number to a sympy expression.
-
-    Real values (including ``mpf``) become a :class:`sympy.Float`; complex values
-    become ``re + im*I``.  ``mpmath.inf`` maps to :data:`sympy.oo`.  Used to keep
-    the coboundary eigenvalue path's return type identical to the symbolic
-    ``Matrix.sorted_eigenvals`` it replaces.
+    """
+    Converts an ``mpmath`` real/complex number to a sympy expression (30 significant digits per part).
+    Real values (including ``mpf``) become a :class:`sympy.Float`; complex values become ``re + im*I``;
+    ``±mpmath.inf`` maps to ``±sympy.oo``. Used by the exact Poincaré eigenvalue path so its return type matches
+    the symbolic ``Matrix.sorted_eigenvals``.
+    :param value: The mpmath number.
+    :return: The sympy number.
     """
     import mpmath as mp
 
@@ -84,25 +93,27 @@ def _mpc_to_sympy(value) -> sp.Expr:
 
 
 def _position_to_tuple(pos) -> tuple:
-    """Convert a ramanujantools.Position (dict-like) to a plain tuple of
-    JSON-serializable values.
-
+    """
+    Converts a ramanujantools ``Position`` (dict-like) to a plain tuple of JSON-serializable values.
     Integer coordinates become ``int``; non-integer coordinates (e.g. a
     ``sympy.Rational`` like ``7/2`` arising from a rational shift) become a
     ``str`` that round-trips cleanly through ``sympify``.  Using
     :func:`_pq_to_jsonsafe` here is important: ``int(sympy.Rational(7, 2))``
     returns ``3`` *without raising*, so a naive ``int()`` would silently
     truncate fractional start points to whole numbers.
+    :param pos: The position.
+    :return: Tuple of ints / strings, in the position's key order.
     """
     return tuple(_pq_to_jsonsafe(v) for v in pos.values())
 
 
 def _pq_to_jsonsafe(v) -> object:
-    """Return ``v`` as ``int`` when it's an integer (sympy or Python),
-    otherwise as ``str``.  p/q coefficients from LIReC are usually ints
-    but can be ``sympy.Rational`` like ``1/2``; converting fractions to
-    ``int`` would either truncate or raise — strings round-trip cleanly
-    through ``sympify`` if needed downstream.
+    """
+    Returns ``v`` as ``int`` when it is an integer (sympy or Python), otherwise as ``str``. Coordinates and p/q
+    coefficients are usually ints but can be ``sympy.Rational`` like ``1/2``; converting fractions to ``int`` would
+    either truncate or raise — strings round-trip cleanly through ``sympify``.
+    :param v: The value.
+    :return: ``int`` or ``str``.
     """
     try:
         if getattr(v, "is_Integer", False) or isinstance(v, int):
@@ -113,19 +124,24 @@ def _pq_to_jsonsafe(v) -> object:
 
 
 def _trajectory_norm(trajectory) -> float:
-    """Euclidean norm of a ``Position`` (or any dict-like) used as a
-    trajectory direction — mirrors ``np.linalg.norm`` over its values."""
+    """
+    Euclidean norm of a ``Position`` (or any dict-like) used as a trajectory direction.
+    :param trajectory: The direction.
+    :return: ``sqrt(sum(v**2))`` over its values.
+    """
     return math.sqrt(sum(float(v) ** 2 for v in trajectory.values()))
 
 
 def _serialize_encoding(shard) -> str:
-    """Canonical string form of the shard's ±1 sign vector.
-
+    """
+    Canonical string form of the shard's ±1 sign vector.
     The extractor produces hyperplanes in a canonical sorted order, so
     ``shard.encoding[i]`` unambiguously refers to ``cmf.hyperplanes[i]``.
     Joining the ±1 values with commas gives a deterministic, compact
     label suitable for hashing into ``shard_id`` / ``trajectory_id``.
     Whole-space shards (no encoding) produce a fixed placeholder.
+    :param shard: The shard (or any object with an ``encoding``).
+    :return: Comma-joined signs, or ``"whole_space"``.
     """
     encoding = getattr(shard, "encoding", None)
     if not encoding:
@@ -134,8 +150,8 @@ def _serialize_encoding(shard) -> str:
 
 
 class TrajectoryMatrixTimeout(Exception):
-    """The symbolic trajectory matrix was not built within ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (R58).
-
+    """
+    The symbolic trajectory matrix was not built within ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (R58).
     An ordinary ``Exception``: every caller (analysis task, search evaluation, post-process, graphing) already
     treats an exception from :meth:`TrajectoryAttributesHandler.from_cmf` as "this trajectory failed" and goes on
     with the next one.  Known cause: ramanujantools' symbolic ``_trajectory_matrix_inner`` blows up on some long
@@ -144,7 +160,11 @@ class TrajectoryMatrixTimeout(Exception):
 
 
 def _shard_label(searchable) -> str:
-    """Best-effort shard id of *searchable* for log lines (never raises)."""
+    """
+    Best-effort shard id of a searchable for log lines (never raises).
+    :param searchable: The searchable (or None).
+    :return: Its ``shard_id``, the derived shard id, or ``"unknown shard"``.
+    """
     shard_id = getattr(searchable, "shard_id", None)
     if shard_id:
         return str(shard_id)
@@ -155,8 +175,8 @@ def _shard_label(searchable) -> str:
 
 
 def derive_cmf_and_shard_ids(shard) -> tuple[str, str, str]:
-    """Return ``(cmf_id, shard_id, shard_encoding_str)`` for *shard*.
-
+    """
+    Returns the stable ids of a shard.
     * ``cmf_id`` — the CMF name (unique per CMF in the current system).
     * ``shard_id`` — structural id ``"{cmf_id}__{encoding_hash}"`` where
       ``encoding_hash`` is a stable SHA-256 truncation of
@@ -167,6 +187,8 @@ def derive_cmf_and_shard_ids(shard) -> tuple[str, str, str]:
     * ``shard_encoding_str`` — canonical ±1 sign vector string (see
       :func:`_serialize_encoding`).  Also used as part of trajectory ids
       so the two levels stay consistent.
+    :param shard: The shard (needs ``cmf_name`` and ``encoding``).
+    :return: ``(cmf_id, shard_id, shard_encoding_str)``.
     """
     cmf_id = shard.cmf_name
     shard_encoding_str = _serialize_encoding(shard)
@@ -176,49 +198,46 @@ def derive_cmf_and_shard_ids(shard) -> tuple[str, str, str]:
 
 
 def walk_depth_for(cmf, direction) -> int:
-    """Walk depth a trajectory in *direction* through *cmf* will use.
-
-    Mirrors the default depth resolution inside
-    :meth:`TrajectoryAttributesHandler.from_cmf` —
-    ``search.DEPTH_FROM_TRAJECTORY_LEN(||direction||, cmf.dim())`` — so callers
-    can predict the depth of a (not-yet-built) trajectory cheaply (no walk).
-    Used by :func:`tier1_config_fingerprint` to detect when a re-run requests a
+    """
+    Walk depth a trajectory in ``direction`` through ``cmf`` will use.
+    Mirrors the default depth resolution inside :meth:`TrajectoryAttributesHandler.from_cmf` —
+    ``search.DEPTH_FROM_TRAJECTORY_LEN(||direction||, cmf.dim())`` — so callers can predict the depth of a
+    (not-yet-built) trajectory cheaply (no walk), e.g. to compute its fingerprint and detect when a re-run requests a
     different (e.g. deeper) walk than a cached record was computed with.
+    :param cmf: The CMF.
+    :param direction: The trajectory direction.
+    :return: The walk depth.
     """
     return int(search_config.DEPTH_FROM_TRAJECTORY_LEN(_trajectory_norm(direction), cmf.dim()))
 
 
 def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -> str:
-    """Stable fingerprint of the config knobs that influence Tier-1 values.
-
+    """
+    Stable fingerprint of the config knobs that influence Tier-1 values.
     Two trajectory computations with the same ``trajectory_id`` are
     interchangeable **only** when every configuration input that feeds the
-    Tier-1 attributes (``delta``, ``identified``, ``limit``, ``p``/``q``) is
+    Tier-1 attributes (``delta``, ``identified``, ``p``/``q``, ``projection_column``) is
     unchanged.  When any of them differs, a cached record is stale and must be
     recomputed — this is what lets a later run with, e.g., a deeper walk
     (``DEPTH_FROM_TRAJECTORY_LEN``) or a different walk style
     (``DEFAULT_USES_INV_T``) override previously stored values instead of
     silently reusing them.
 
-    The inputs, and the attributes they affect:
+    The inputs (the full list is ``ATTRIBUTE_META["tier1"]`` in
+    :mod:`dreamer.utils.storage.attribute_fingerprints`), among them:
 
     * ``walk_depth`` — the per-trajectory walk depth (passed in; derived from
-      ``DEPTH_FROM_TRAJECTORY_LEN`` and the trajectory length).  Affects every
-      walk-derived value: ``limit``, ``delta``, ``p``/``q``.
-    * ``DEFAULT_USES_INV_T`` (walk type 1 vs 2) — changes the walked matrix, so
-      affects all of the above.
+      ``DEPTH_FROM_TRAJECTORY_LEN`` and the trajectory length).
+    * the walk type (``DEFAULT_USES_INV_T``, or the trajectory's resolved
+      ``walk_type``) — changes the walked matrix.
     * ``DEPTH_CONVERGENCE_THRESHOLD``, ``LIMIT_DIFF_ERROR_BOUND`` — the
-      convergence sanity check inside ``delta``.
-    * ``MIN_ESTIMATE_DENOMINATOR`` — the denominator floor in ``delta_sequence``.
-    * ``CACHE_ACCEPTANCE_THRESHOLD``, ``IDENTIFY_CHECK_THRESHOLD`` — the LIReC
-      identification / cache-acceptance tolerances (``identified``, ``p``/``q``).
-    * ``CONSTANT_NO_DIGITS_HIGH_RES`` / ``CONSTANT_NO_DIGITS_LOW_RES`` — the
-      precision the target constant is evaluated at for identification and δ.
-    * ``MAX_CONSTANT_RESOLUTION`` — the cap of δ's precision escalation (raising
-      it can turn a ``-inf`` δ finite).  Added 2026-10-10; flagged by the
-      dependency test.
-
-    Identification knobs live in the ``identification`` section (all Tier-1).
+      convergence check.
+    * ``MIN_ESTIMATE_DENOMINATOR`` — the denominator floor of the δ estimate.
+    * ``CONSTANT_NO_DIGITS_HIGH_RES`` / ``CONSTANT_NO_DIGITS_LOW_RES`` /
+      ``MAX_CONSTANT_RESOLUTION`` — the precision the target constant is
+      evaluated at, and the cap of δ's precision escalation.
+    * every knob of the ``identification`` section that the pipeline reads, the
+      shard-consolidation switch and the joint-target knobs.
 
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
     :param walk_type: The trajectory's resolved walk type (1 or 2; a per-CMF
@@ -239,13 +258,17 @@ def derive_trajectory_id(
     start_tuple,
     direction_tuple,
 ) -> str:
-    """Return a structural trajectory id ``"{shard_id}__{traj_hash}"``.
-
-    The trailing ``traj_hash`` is a stable SHA-256 truncation of
-    ``(cmf_name, shard_encoding_str, start, direction)`` — the same data
-    that previously formed the entire id, just hashed onto the back of
-    the shard id so the result is self-describing (you can recover the
-    cmf and shard by rsplitting on ``"__"``).
+    """
+    Returns a structural trajectory id ``"{shard_id}__{traj_hash}"``.
+    The trailing ``traj_hash`` is a stable SHA-256 truncation of ``(cmf_name, shard_encoding_str, start,
+    direction)``, appended to the shard id so the result is self-describing (the cmf and shard are recovered by
+    rsplitting on ``"__"``).
+    :param shard_id: Id of the trajectory's shard.
+    :param cmf_name: Name of the CMF.
+    :param shard_encoding_str: Canonical sign-vector string of the shard.
+    :param start_tuple: Start point as a JSON-safe tuple.
+    :param direction_tuple: Direction as a JSON-safe tuple.
+    :return: The trajectory id.
     """
     traj_hash = _stable_id(
         cmf_name, shard_encoding_str, str(start_tuple), str(direction_tuple),
@@ -259,8 +282,8 @@ def derive_trajectory_id(
 
 def computed_fingerprints(values: dict, walk_depth: Optional[int],
                           walk_type: Optional[int] = None) -> Dict[str, str]:
-    """Fingerprints for the attributes present in a computed *values* dict.
-
+    """
+    Fingerprints for the attributes present in a computed ``values`` dict.
     ``<name>_error`` entries are fingerprinted as ``<name>`` (an error under the
     same inputs is a final outcome, not a reason to retry).
 
@@ -283,8 +306,8 @@ def attributes_patch(
     *,
     context: Optional[dict] = None,
 ) -> dict:
-    """Compute *specs* for a stored row, reusing its Tier-1 values (no LIReC).
-
+    """
+    Computes attribute specs for a stored row, reusing its Tier-1 values (no identification run).
     The handler (built from the CMF at the row's ``walk_depth``) is seeded with
     the row's δ / identified / p,q / projection column inside the constant's
     scope, so only what the requested attributes genuinely need is computed.
@@ -325,7 +348,10 @@ def preferred_row(dtos):
 
 
 def result_code_version() -> dict:
-    """Code version stored with every result row (see :func:`dreamer.utils.run_environment.result_code_version`)."""
+    """
+    Code version stored with every result row (see :func:`dreamer.utils.run_environment.result_code_version`).
+    :return: Dict with the commit, dirty flag and ramanujantools version.
+    """
     from dreamer.utils.run_environment import result_code_version as _rcv
     return _rcv()
 
@@ -343,8 +369,8 @@ def build_trajectory_dtos(
     compute_recurrence: bool = False,
     extra_metrics: tuple = (),
 ) -> "List[TrajectoryDTO]":
-    """Build **one** flat :class:`TrajectoryDTO` **per constant** from a handler.
-
+    """
+    Builds **one** flat :class:`TrajectoryDTO` **per constant** from a handler.
     The unit of a result is a ``(trajectory, constant)`` pair (almost every
     attribute is constant-dependent through identification), so this returns a
     *list* — one row per constant in *constants*.  The trajectory-matrix walk is
@@ -358,15 +384,29 @@ def build_trajectory_dtos(
     (``system.OPTIMIZATION_OBJECTIVE``), when it is not a Tier-1 field like δ, is
     computed synchronously for that constant and stored under its own name in the
     flat ``extra`` (so analysis ranking — which computes no Tier-2 — has it too,
-    under the same key Tier-2 would use).
+    under the same key Tier-2 would use). A joint target's row always also carries
+    ``joint_forms`` and ``joint_delta``.
 
+    When only the start shifted one step along the direction identified a
+    constant (vanishing column entry at the original start), an extra row for the
+    shifted start follows that constant's row (own trajectory id,
+    ``original_start_point`` set). An identified scalar row is also recorded for
+    the shard consolidation pass when search results are exported.
+
+    :param handler: Handler of the trajectory (its walk is shared by all constants).
+    :param cmf_id: Id of the CMF.
+    :param shard_id: Id of the shard.
+    :param cmf_name: Name of the CMF (part of the trajectory id).
+    :param shard_encoding_str: Canonical sign-vector string of the shard (part of the trajectory id).
+    :param start: Start point (``Position``).
+    :param direction: Direction (``Position``).
     :param constants: Iterable of :class:`Constant` objects (preferred) or sympy
         expressions.  ``None`` falls back to ``handler.constant()``.
     :param compute_recurrence: Also populate ``recurrence_relation`` / order
         (constant-independent; computed once, duplicated on each row).
     :param extra_metrics: Additional registry attribute names to compute
         synchronously into each row's ``extra`` (per constant).
-    :return: One :class:`TrajectoryDTO` per constant, in *constants* order.
+    :return: One :class:`TrajectoryDTO` per constant (plus any shifted-start rows), in *constants* order.
     """
     from dreamer.utils.storage.dtos import TrajectoryDTO  # lazy import avoids circular dep
     from dreamer.utils.constants.constant import Constant as _Constant  # local import avoids circular
@@ -507,11 +547,10 @@ _CONST_INDEPENDENT_CACHE_KEYS: tuple = (
 
 class TrajectoryAttributesHandler:
     """
-    Lazy-computed container for a recurrence relation extracted from a
-    CMF trajectory matrix.
-
-    Nothing is computed at __init__. Each method computes on first call
-    and caches the result.
+    Lazily computed attributes of one CMF trajectory: the walk of its trajectory matrix, identification of the target
+    constant (p/q forms), δ, spectral (Poincaré eigenvalue) and recurrence attributes, and joint-target attributes.
+    Nothing is computed at ``__init__``. Each method computes on first call and caches the result; walk products are
+    stored per depth and later depths continue from them (see "Walk checkpoints").
     """
 
     # ------------------------------------------------------------------
@@ -530,34 +569,22 @@ class TrajectoryAttributesHandler:
         start_point=None,
     ):
         """
-        Parameters
-        ----------
-        traj_matrix : ramanujantools.Matrix
-            Symbolic d×d trajectory matrix M(n); free parameters (e.g. ``z``)
-            must already be substituted for numeric computation.
-        constant : sympy.Expr, optional
-            The target constant this trajectory approximates (e.g. ``sp.pi``).
-            Required for Tier-1 attributes (``delta``, ``limit``, p/q vectors);
-            may be ``None`` in worker contexts that only need Tier-2/3 attrs.
-        walk_depth : int
-            Default number of recurrence steps for walks.
-        walk_type : int, optional
-            ``1`` → walk uses ``M.inv().T`` (the dual recurrence);
-            ``2`` → walk uses ``M`` directly.
-            When omitted: the per-CMF walk type of *searchable*
-            (``use_inv_t``), else ``search.DEFAULT_USES_INV_T`` (``True`` → 1,
-            ``False`` → 2); see :mod:`dreamer.utils.walk_type`.
-        searchable : Searchable, optional
-            The ``Searchable`` (typically the ``Shard``) this trajectory was
-            sampled from.  When provided, its ``cache`` is consulted/updated
-            for p/q vectors so repeated identification calls are avoided.
-        cmf : optional
-            The originating CMF.  Stored only to enable the fast coboundary
-            eigenvalue path for ``pFq`` CMFs (see :meth:`sorted_eigenvalues`).
-            ``None`` when the handler is built directly from a matrix.
-        trajectory, start_point : ramanujantools.Position, optional
-            The trajectory direction and start point the matrix was walked
-            from.  Required (together with ``cmf``) for the coboundary path.
+        Creates the handler; nothing is computed yet.
+        :param traj_matrix: Symbolic d×d trajectory matrix M(n) (ramanujantools ``Matrix``); free parameters (e.g.
+            ``z``) must already be substituted for numeric computation.
+        :param constant: The target constant this trajectory approximates (e.g. ``sp.pi``, or a ``sympy.Tuple`` for
+            a joint target). Required for Tier-1 attributes (``delta``, p/q vectors); may be ``None`` when constants
+            are injected later via :meth:`compute_for_constant`.
+        :param walk_depth: Default number of recurrence steps for walks.
+        :param walk_type: ``1`` → the walk reads ``W^{-T}`` (the dual recurrence, ``M.inv().T``); ``2`` → it reads
+            ``W`` directly. When omitted: the per-CMF walk type of ``searchable`` (``use_inv_t``), else
+            ``search.DEFAULT_USES_INV_T`` (``True`` → 1, ``False`` → 2); see :mod:`dreamer.utils.walk_type`.
+        :param searchable: The ``Searchable`` (typically the ``Shard``) this trajectory was sampled from. When given,
+            its form ``cache`` seeds identification and receives new forms, and its joint-forms cache is shared.
+        :param cmf: The originating CMF. Enables the exact Poincaré-polynomial eigenvalue path (pFq / Meijer-G) and
+            the shifted-start fallback; ``None`` when the handler is built directly from a matrix.
+        :param trajectory: The trajectory direction (``Position``) the matrix was built from.
+        :param start_point: The start point (``Position``) the matrix was built from.
         """
         self._traj = traj_matrix
         self._cmf = cmf
@@ -573,8 +600,7 @@ class TrajectoryAttributesHandler:
         self._walk_type = int(walk_type)
         self._searchable = searchable
         self._utility_cache: dict = {}  # separate cache for non-core attributes like p/q vectors
-        # Per-instance constant resolution state — avoids the class-level shared-state
-        # bug where one trajectory's precision escalation would pollute all subsequent ones.
+        # Per-instance constant resolution state, so one trajectory's precision escalation never affects another.
         self._constant_resolution: int = search_config.CONSTANT_NO_DIGITS_HIGH_RES
         self._high_res_constant: Optional[sp.Expr] = None
         # The walk-matrix column index chosen for p/q projection.  Selected once
@@ -607,15 +633,23 @@ class TrajectoryAttributesHandler:
         walk_type: Optional[int] = None,
         searchable: Optional[Searchable] = None,
     ) -> "TrajectoryAttributesHandler":
-        """Build a handler by computing ``cmf.trajectory_matrix(trajectory, start_point)``.
-
+        """
+        Builds a handler by computing ``cmf.trajectory_matrix(trajectory, start_point)``.
         ``walk_depth`` defaults to ``search.DEPTH_FROM_TRAJECTORY_LEN(||traj||, cmf.dim())``
         — the same per-trajectory depth ``Searchable.calc_delta`` uses.
 
         The matrix build runs under ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (default 600 s, R58): a
         trajectory whose symbolic build runs longer is abandoned with a ``trajectory_matrix_timeout`` warning
         event and :class:`TrajectoryMatrixTimeout`, which every caller handles as a failed trajectory.
-        See ``__init__`` for ``constant``, ``walk_type``, ``searchable``.
+        :param cmf: The CMF.
+        :param trajectory: The trajectory direction (``Position``).
+        :param start_point: The start point (``Position``).
+        :param constant: The target constant (see ``__init__``).
+        :param walk_depth: Walk depth; None for the default above.
+        :param walk_type: Walk type (see ``__init__``).
+        :param searchable: The searchable the trajectory was sampled from (see ``__init__``).
+        :raises TrajectoryMatrixTimeout: When the matrix is not built within the time limit.
+        :return: The handler.
         """
         limit = sys_config.TRAJECTORY_MATRIX_TIMEOUT_SECONDS
         try:
@@ -629,10 +663,8 @@ class TrajectoryAttributesHandler:
                 shard=_shard_label(searchable), start=str(start_point), direction=str(trajectory), limit_s=limit,
             )
             raise TrajectoryMatrixTimeout(msg) from None
-        # sp.cancel() intentionally NOT called here: the walk (numerical mpmath) and
-        # LIReC identification (numerical p/q) work correctly on the unsimplified form.
-        # Simplification is done lazily inside linear_recurrence() — only when symbolic
-        # Tier-2 attributes (eigenvalues, kamidelta, …) are actually requested.
+        # sp.cancel() intentionally NOT called here: the walk and identification work
+        # correctly on the unsimplified form, and so does LinearRecurrence.
         if walk_depth is None:
             walk_depth = search_config.DEPTH_FROM_TRAJECTORY_LEN(
                 _trajectory_norm(trajectory), cmf.dim(),
@@ -647,21 +679,33 @@ class TrajectoryAttributesHandler:
     # ------------------------------------------------------------------
 
     def __get(self, key: str, fn):
+        """
+        Returns the core-cache entry ``key``, computing it with ``fn()`` on first use.
+        :param key: Cache key.
+        :param fn: Zero-argument function computing the value.
+        :return: The cached value.
+        """
         if key not in self._cache:
             self._cache[key] = fn()
         return self._cache[key]
 
     def __get_utility(self, key: str, fn):
+        """
+        Returns the utility-cache entry ``key`` (walks, identification, p/q), computing it with ``fn()`` on first use.
+        :param key: Cache key.
+        :param fn: Zero-argument function computing the value.
+        :return: The cached value.
+        """
         if key not in self._utility_cache:
             self._utility_cache[key] = fn()
         return self._utility_cache[key]
 
     def clear_cache(self):
-        """Drop all cached core (Tier-1/2) attribute results."""
+        """Drops all cached core attribute results (δ, spectral, recurrence, ...)."""
         self._cache.clear()
 
     def clear_utility_cache(self):
-        """Drop all cached utility results (walks, p/q vectors)."""
+        """Drops all cached utility results (walk-derived values, identification, p/q vectors) and the walk products."""
         self._utility_cache.clear()
         self.release_walks()
 
@@ -672,19 +716,22 @@ class TrajectoryAttributesHandler:
     # Every walk-based value reads raw products W(d) = M(0)···M(d-1) at a few
     # depths: identification at the pipeline's fit depth (with 0.9N/0.95N/N−1/N); the convergence check
     # at round(c·D) and round(c·D) - 1 for c in DEPTH_CONVERGENCE_THRESHOLD; δ
-    # at D.  Instead of one independent walk per request (2-3 full walks per
-    # trajectory before), W(d) is stored per depth and a later depth continues
+    # at D.  Instead of one independent walk per request, W(d) is stored per depth and a later depth continues
     # from the deepest stored one: W(d) = W(c) · M(c)···M(d-1) — exact rational
     # arithmetic, so the result equals a walk from 0.
     #
     # A walk also records, for free, every Tier-1 depth that lies on its way
     # (no extra steps, only a matrix copy each), so the convergence check after
     # a depth-D identification needs no walk at all.  An unidentified
-    # trajectory walks exactly the identification depth, as before.
+    # trajectory walks only the identification depths.
 
     def _tier1_walk_depths(self) -> set:
-        """Depths the Tier-1 computation reads W at (see section comment): the identification pipeline's first fit
-        depth with its convergence depths (0.9N, 0.95N, N−1, N), and the old Tier-2 convergence-check depths."""
+        """
+        Depths the Tier-1 computation reads W at (see section comment): the walk depth, the identification pipeline's
+        first fit depth N with its convergence depths (0.9N, 0.95N, N−1, N), and the convergence-check depths
+        ``round(c·D)`` and ``round(c·D) − 1`` for c in ``search.DEPTH_CONVERGENCE_THRESHOLD``.
+        :return: Set of depths.
+        """
         depth = int(self._depth)
         fit = int(identification_config.DEPTH_LADDER[0])
         depths = {depth, fit, fit - 1, round(0.9 * fit), round(0.95 * fit)}
@@ -694,11 +741,16 @@ class TrajectoryAttributesHandler:
         return depths
 
     def _numeric_walk_possible(self) -> bool:
+        """
+        Whether the trajectory matrix can be walked numerically (exact FLINT rationals) from n = 0.
+        :return: True for a numeric walk, False when symbolic entries remain.
+        """
         return self._traj._is_numeric_walk({n: 1}, {n: 0})
 
     def _try_prefix(self) -> bool:
-        """After a failed numeric walk: build the exact prefix through the bad first steps (R61), once.
-
+        """
+        After a failed numeric walk: builds the exact prefix through the bad first steps (R61), once. On success the
+        walk products, the projection column and walk-derived caches are reset so the walk restarts from step K.
         :return: ``True`` when an informative prefix (rank ≥ 2) was set and the walk can be retried; ``False`` when
             there is none (no bad step, frozen, too long, symbolic walk, or the walk already has one).
         """
@@ -727,7 +779,12 @@ class TrajectoryAttributesHandler:
         return True
 
     def _retry_with_prefix(self, fn):
-        """``fn()``; on a pole / singular step (``ZeroDivisionError``) retry once with the exact prefix (R61)."""
+        """
+        Runs ``fn()``; on a pole / singular step (``ZeroDivisionError``) retries once with the exact prefix (R61).
+        :param fn: Zero-argument function walking the trajectory.
+        :raises ZeroDivisionError: When the walk fails and no informative prefix exists.
+        :return: What ``fn`` returns.
+        """
         try:
             return fn()
         except ZeroDivisionError:
@@ -736,17 +793,22 @@ class TrajectoryAttributesHandler:
             return fn()
 
     def _prefixed(self, mat):
-        """``F · mat`` when the walk has an exact prefix (R61), else ``mat`` (FLINT matrices)."""
+        """
+        Puts the exact prefix in front of a matrix.
+        :param mat: FLINT matrix (oriented walk product or column).
+        :return: ``F · mat`` when the walk has an exact prefix (R61), else ``mat``.
+        """
         if self._prefix is None:
             return mat
         from ramanujantools.flint_core import NumericMatrix
         return NumericMatrix(self._prefix[1]) * mat
 
     def _extend_checkpoints(self, targets: list) -> None:
-        """Make W(d) available for every depth in *targets* (sorted, >= 0).
-
+        """
+        Makes W(d) available for every depth in ``targets``.
         With an exact prefix ``(K, F)`` (R61) the checkpoints hold the numeric walk from step K,
         ``W'(d) = M(K)···M(d-1)``; readers put ``F`` in front of the oriented walk (:meth:`_prefixed`).
+        :param targets: Depths, sorted ascending, each >= 0.
         """
         if not self._numeric_walk_possible():
             # Symbolic leftovers (not expected for CMF trajectories): one plain
@@ -759,7 +821,13 @@ class TrajectoryAttributesHandler:
         self._retry_with_prefix(lambda: self._extend_numeric(targets))
 
     def _extend_numeric(self, targets: list) -> None:
-        """Numeric part of :meth:`_extend_checkpoints` (walk from step 0, or from step K after a prefix)."""
+        """
+        Numeric part of :meth:`_extend_checkpoints` (walk from step 0, or from step K after a prefix). Continues from
+        the deepest stored product at or below the first missing depth and also stores every Tier-1 depth passed on
+        the way.
+        :param targets: Depths, sorted ascending.
+        :raises ValueError: When a depth lies below the exact prefix length.
+        """
         from ramanujantools import Position
         from ramanujantools.flint_core import NumericMatrix
 
@@ -786,10 +854,12 @@ class TrajectoryAttributesHandler:
             self._checkpoints[d] = w if prefix is None else prefix * w
 
     def _raw_walks(self, depths) -> dict:
-        """``{d: W(d)}`` (sympy ``Matrix``, before any ``inv().T``) for *depths*.
-
-        Raises whatever the walk raises (e.g. ``ZeroDivisionError`` at a
-        singular step); callers handle it as before.
+        """
+        Raw walk products for several depths (ramanujantools ``Matrix``, before any ``inv().T``). For walk type 2
+        the exact prefix, if any, is already in front.
+        Raises whatever the walk raises (e.g. ``ZeroDivisionError`` at a singular step); callers handle it.
+        :param depths: Depths wanted.
+        :return: ``{d: W(d)}``.
         """
         wanted = sorted({int(d) for d in depths})
         self._extend_checkpoints(wanted)
@@ -804,8 +874,8 @@ class TrajectoryAttributesHandler:
         return out
 
     def release_walks(self) -> None:
-        """Drop every stored walk product and walk-derived cache entry.
-
+        """
+        Drops every stored walk product and walk-derived cache entry.
         Computed attribute values (δ, p/q, eigenvalues, …) are kept; anything
         that needs a walk again recomputes it.  Call when the handler outlives
         the computation (e.g. kept in an LRU) — walk products of long
@@ -820,12 +890,11 @@ class TrajectoryAttributesHandler:
             self._utility_cache["pq_vector"] = (pq[0], None)   # drop the walk column
 
     def _trajectory_repr(self) -> str:
-        """Human-readable ``start`` / ``direction`` for diagnostic logs.
-
-        Every failure/skip log in this handler appends this so a problematic
-        trajectory can be reproduced from the logs.  Falls back to the matrix
-        shape when the handler was built directly from a matrix (no CMF /
-        trajectory retained).
+        """
+        Human-readable ``start`` / ``direction`` for diagnostic logs.
+        Every failure/skip log in this handler appends this so a problematic trajectory can be reproduced from the
+        logs. Falls back to the matrix shape when the handler was built directly from a matrix.
+        :return: The description.
         """
         if self._start_point is not None and self._trajectory is not None:
             return f"[start={self._start_point}, direction={self._trajectory}]"
@@ -846,38 +915,36 @@ class TrajectoryAttributesHandler:
 
     @cached_property
     def trajectory_matrix_typed(self) -> Matrix:
-        """The trajectory matrix used by recurrence-level attributes.
-
-        For ``walk_type == 1`` this is ``M.inv().T`` (the dual recurrence);
-        for ``walk_type == 2`` it is ``M`` itself.  Recurrence-level attributes
-        (linear_recurrence, companion, eigenvalues, gcd_slope) operate on this.
-
-        IMPORTANT: this must **not** mutate ``self._traj``.  ``trajectory_matrix``
-        (raw ``M``) and the walked/limit paths read ``self._traj`` directly and
-        rely on it staying raw; an earlier version reassigned
-        ``self._traj = self._traj.inv().T`` here, which — depending on which
-        attribute was computed first — could double-apply the transform or feed
-        an already-inverted matrix into the walk.  Computing the transform into a
-        separate cached value avoids that order-dependent corruption.
+        """
+        The trajectory matrix used by recurrence-level attributes.
+        For ``walk_type == 1`` this is ``M.inv().T`` (the dual recurrence); for ``walk_type == 2`` it is ``M`` itself.
+        Recurrence-level attributes (linear recurrence, companion, symbolic eigenvalues, coboundary rank) operate on
+        this.
+        It must **not** mutate ``self._traj``: ``trajectory_matrix`` (raw ``M``) and the walk paths read
+        ``self._traj`` directly and rely on it staying raw (reassigning it here made the result depend on which
+        attribute was computed first).
+        :return: The typed trajectory matrix.
         """
         if self.walk_type() == 1:
             return self._traj.inv().T
         return self._traj
 
     def traj_size(self) -> int:
-        """Dimension d of the trajectory matrix."""
+        """
+        :return: Dimension d of the trajectory matrix.
+        """
         return self._traj.shape[0]
 
     def _walked_matrix(self, depth: int) -> Optional[Matrix]:
-        """Walk M to ``depth``, then apply ``inv().T`` when ``walk_type==1``.
-
-        Returns ``None`` when the walk fails (e.g. ZeroDivisionError on a
-        degenerate trajectory, or singular product when inv() is needed) —
-        matches the broad ``try/except`` in :meth:`Searchable.calc_delta`.
-        Downstream methods propagate the ``None`` to skip the trajectory.
-        Cached per depth.
+        """
+        Walks M to ``depth``, then applies ``inv().T`` when ``walk_type == 1``. Cached per depth.
+        A failed walk (e.g. ``ZeroDivisionError`` on a degenerate trajectory, or a singular product when the inverse
+        is needed) is logged as a warning; downstream methods propagate the ``None`` to skip the trajectory.
+        :param depth: Walk depth.
+        :return: The oriented walk matrix, or None when the walk fails.
         """
         def compute():
+            """Walks and orients; logs and returns None on failure."""
             try:
                 walked = self._raw_walks([depth])[depth]
                 return walked if self.walk_type() == 2 else self._inverse_transpose(depth, walked)
@@ -900,11 +967,13 @@ class TrajectoryAttributesHandler:
 
         :param depth: Walk depth of *walked*.
         :param walked: ``W(depth)`` as returned by :meth:`_raw_walks`.
+        :return: ``W(depth)^{-T}`` (with the exact prefix in front, if any).
         """
         if self._numeric_walk_possible() and depth in self._checkpoints:
             from ramanujantools.flint_core import NumericMatrix
 
             def compute():
+                """Inverts the FLINT checkpoint (with the prefix retry)."""
                 self._extend_checkpoints([depth])
                 return self._prefixed(NumericMatrix(self._checkpoints[depth].inv().transpose())).to_rt()
             return self._retry_with_prefix(compute)
@@ -921,6 +990,7 @@ class TrajectoryAttributesHandler:
         throughout, so the result equals sympy's ``inv().T`` column bit for bit;
         6–12× faster than the sympy path on 2F1–8F7 (R30).
 
+        :param depth: Walk depth.
         :return: ``(raw column as a list of fmpq, column index)``; ``(None, None)``
             when no column is normalisable.
         :raises ZeroDivisionError: the walk hits a pole or ``W`` is singular.
@@ -928,7 +998,11 @@ class TrajectoryAttributesHandler:
         return self._retry_with_prefix(lambda: self._type1_raw_column_once(depth))
 
     def _type1_raw_column_once(self, depth: int):
-        """One attempt of :meth:`_type1_raw_column` (no prefix retry)."""
+        """
+        One attempt of :meth:`_type1_raw_column` (no prefix retry).
+        :param depth: Walk depth.
+        :return: ``(raw column, column index)`` or ``(None, None)``.
+        """
         from flint import fmpq_mat
 
         self._extend_checkpoints([depth])
@@ -946,16 +1020,12 @@ class TrajectoryAttributesHandler:
         return [x[i, 0] for i in range(d)], col_index
 
     def _initial_values(self) -> Optional[Matrix]:
-        """The ``[[p], [q]]`` initial-values matrix for the ``Limit`` machinery.
-
-        Returns a ``2×d`` matrix whose rows are the identified p/q projection
-        vectors, or ``None`` when the trajectory is **not identified** (no p/q).
-        Returning ``None`` is the signal that nothing should be computed for this
-        trajectory — every ``Limit``-based caller (:meth:`_limits`,
-        :meth:`gcd_slope`) treats ``None`` as "skip".  This replaces an earlier
-        version that built ``Matrix([None, None])`` (a degenerate ``2×1`` matrix),
-        which produced the ``Matrix size mismatch: (1, 1) * (2, 2)`` errors when
-        fed to ``Matrix.limit`` as ``initial_values``.
+        """
+        The ``[[p], [q]]`` initial-values matrix for the ``Limit`` machinery.
+        ``None`` is the signal that nothing should be computed for this trajectory — every ``Limit``-based caller
+        (:meth:`_limits`, :meth:`gcd_slope`) treats it as "skip".
+        :return: A ``2×d`` matrix whose rows are the identified p/q projection vectors, or ``None`` when the
+            trajectory is not identified.
         """
         vectors, _ = self._pq_vector()
         if vectors is None:
@@ -969,18 +1039,13 @@ class TrajectoryAttributesHandler:
 
     def linear_recurrence(self) -> LinearRecurrence:
         """
-        The LinearRecurrence object built from the trajectory matrix.
-
-        This is the central object. It wraps the trajectory matrix by:
-        1. Calling as_companion() to get the companion matrix
-        2. Reading the last column (reversed) to get the relation coefficients
-        3. Storing as relation = [a_0(n), a_1(n), ..., a_d(n)]
-           where Σ a_i(n) · f(n-i) = 0
-
-        All downstream attributes (recurrence_matrix, kamidelta, asymptotics)
-        are methods on this object.
+        The ramanujantools ``LinearRecurrence`` built from the typed trajectory matrix (see
+        :attr:`trajectory_matrix_typed`), with relation ``[a_0(n), a_1(n), ..., a_d(n)]`` where
+        ``Σ a_i(n) · f(n-i) = 0``. The recurrence attributes (order, relation, degrees, formula, asymptotics) read it.
+        :return: The linear recurrence.
         """
         def _build():
+            """Builds the recurrence from the unsimplified typed matrix."""
             # sp.cancel() commented out: LinearRecurrence extracts recurrence
             # coefficients correctly from the unsimplified symbolic matrix.
             # Re-enable here if symbolic simplification is needed for Tier-2 attributes.
@@ -1005,6 +1070,7 @@ class TrajectoryAttributesHandler:
 
         All recurrence coefficients live in the LAST column.
         The 0s and 1s in the left columns are structural.
+        :return: The companion matrix of the typed trajectory matrix.
         """
         return self.__get("companion", lambda: self.trajectory_matrix_typed.as_companion())
 
@@ -1016,6 +1082,7 @@ class TrajectoryAttributesHandler:
         """
         Order d of the recurrence.
         d=2 → f(n) depends on f(n-1) and f(n-2).
+        :return: The order.
         """
         return self.__get("order", lambda: self.linear_recurrence().order())
 
@@ -1027,6 +1094,7 @@ class TrajectoryAttributesHandler:
         i.e.:  a_0(n)·f(n) + a_1(n)·f(n-1) + ... + a_d(n)·f(n-d) = 0
 
         Rearranging: f(n) = -[a_1(n)·f(n-1) + ... + a_d(n)·f(n-d)] / a_0(n)
+        :return: The relation coefficients.
         """
         return self.__get("relation", lambda: self.linear_recurrence().relation)
 
@@ -1035,9 +1103,11 @@ class TrajectoryAttributesHandler:
         The 'friendly' coefficients [c_1(n), ..., c_d(n)] such that:
             f(n) = c_1(n)·f(n-1) + c_2(n)·f(n-2) + ... + c_d(n)·f(n-d)
 
-        Derived from the last column of the companion matrix (bottom to top).
+        Derived from the last column of the companion matrix (bottom to top), each simplified.
+        :return: The coefficients.
         """
         def compute():
+            """Simplified last-column entries of the companion, bottom to top."""
             C = self.companion()
             d = self.order()
             return [sp.simplify(C[d - i, -1]) for i in range(1, d + 1)]
@@ -1046,14 +1116,14 @@ class TrajectoryAttributesHandler:
     def coeff_degrees(self) -> list:
         """
         Polynomial degrees of the relation coefficients.
-        Uses LinearRecurrence.degrees() which returns degrees of [a_0, ..., a_d].
+        :return: ``LinearRecurrence.degrees()``: the degrees of [a_0, ..., a_d].
         """
         return self.__get("coeff_degrees", lambda: self.linear_recurrence().degrees())
 
     def formula_str(self) -> str:
         """
         Human-readable recurrence formula.
-        Uses LinearRecurrence.__str__() which gives: Σ a_i(n)·p(n-i) = 0
+        :return: ``str(LinearRecurrence)``: Σ a_i(n)·p(n-i) = 0.
         """
         return self.__get("formula_str", lambda: str(self.linear_recurrence()))
 
@@ -1076,6 +1146,7 @@ class TrajectoryAttributesHandler:
         :return: List of sympy numbers (empty when skipped).
         """
         def compute() -> list:
+            """Exact path, else the default method (skipped for large matrices)."""
             from dreamer.utils.identification import eigen
             exact_family = self._cmf is not None and eigen.has_exact_path(self._cmf)
             if exact_family:
@@ -1090,8 +1161,9 @@ class TrajectoryAttributesHandler:
         return self.__get("sorted_eigenvalues", compute)
 
     def _poincare_polynomial(self, force: bool = False):
-        """Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached.
-
+        """
+        Exact Poincaré polynomial of the walked step (``dreamer.utils.identification.eigen``), cached. Failures are
+        logged at debug level and give None.
         Roots are the Poincaré eigenvalues of ``M`` (walk type 2) or of ``M^{-T}`` (walk type 1, reciprocal roots).
         pFq and Meijer-G use it by default (:func:`~dreamer.utils.identification.eigen.has_exact_path`;
         degree-balanced / tropical limit, exact FLINT arithmetic); with ``force`` also any other rational step matrix.
@@ -1103,6 +1175,7 @@ class TrajectoryAttributesHandler:
         key = "poincare_polynomial_forced" if force else "poincare_polynomial"
 
         def compute():
+            """The exact polynomial, or None."""
             from dreamer.utils.identification import eigen
             try:
                 if self._cmf is not None and self._start_point is not None and self._trajectory is not None \
@@ -1118,8 +1191,9 @@ class TrajectoryAttributesHandler:
         return self.__get_utility(key, compute)
 
     def _eigen_info(self):
-        """Exact eigen data for the identification pipeline, per ``identification.EIGEN`` ('auto' | 'off' | 'force').
-
+        """
+        Exact eigen data for the identification pipeline, per ``identification.EIGEN`` ('auto' | 'off' | 'force').
+        :raises ValueError: When ``identification.EIGEN`` has another value.
         :return: :class:`~dreamer.utils.identification.pipeline.EigenInfo` or None.
         """
         mode = str(identification_config.EIGEN)
@@ -1134,13 +1208,12 @@ class TrajectoryAttributesHandler:
         return pl.EigenInfo(top_tie=eigen.top_tie(P), unit_levels=tuple(eigen.digit_levels(P, 1)))
 
     def _exact_poincare_eigenvalues(self) -> Optional[list]:
-        r"""Poincaré eigenvalues of a pFq / Meijer-G trajectory from the exact Poincaré polynomial (certified FLINT roots).
-
-        Replaces the earlier coboundary limit with ``sympy.limit`` + ``mpmath.polyroots``, which was wrong on
-        directions with a zero component (case A: relative moduli 0.355 / 0.045 instead of 8/27 / 1/64) and failed on
-        repeated or ± roots.  For ``walk_type == 1`` the roots are those of ``M^{-T}`` (reciprocals of ``M``'s), as
-        the generic path.  Returns the eigenvalues as sympy numbers sorted by |λ| descending (with multiplicity), or
-        ``None`` when not applicable, so the caller falls back.
+        r"""
+        Poincaré eigenvalues of a pFq / Meijer-G trajectory from the exact Poincaré polynomial (certified FLINT roots
+        at 200 bits, zero roots dropped). Exact also on directions with a zero component and on repeated or ± roots.
+        For ``walk_type == 1`` the roots are those of ``M^{-T}`` (reciprocals of ``M``'s), as in the generic path.
+        :return: The eigenvalues as sympy numbers sorted by |λ| descending (with multiplicity), or ``None`` when not
+            applicable or on failure, so the caller falls back.
         """
         P = self._poincare_polynomial()
         if P is None:
@@ -1189,8 +1262,11 @@ class TrajectoryAttributesHandler:
         Returned as a high-precision sympy ``Float`` (not a Python ``float``) so
         downstream digit/error computations stay symbolic for maximum accuracy;
         callers convert to ``float`` only where a Python float is needed (sorting,
-        dedup) or at the storage boundary.  Returns ``sp.oo`` for a non-finite
-        eigenvalue so callers can apply a *true*-zero / finiteness filter.
+        dedup) or at the storage boundary.
+        :param e: The eigenvalue (sympy expression).
+        :param dps: Evaluation precision in decimal digits.
+        :return: ``|e|`` as a sympy ``Float``; ``sp.oo`` when it cannot be evaluated, so callers can apply a
+            finiteness filter.
         """
         try:
             return sp.Abs(e).evalf(dps)
@@ -1204,6 +1280,9 @@ class TrajectoryAttributesHandler:
         Evaluated symbolically at *dps* digits then cast to ``float`` only at the
         end — there is no cancellation in a log of a single positive magnitude, so
         the float result is exact to double precision.
+        :param x: Positive value.
+        :param dps: Evaluation precision in decimal digits.
+        :return: ``log10(x)``.
         """
         return float(sp.log(x, 10).evalf(dps))
 
@@ -1222,6 +1301,7 @@ class TrajectoryAttributesHandler:
         generic path produced radicals) so downstream consumers can re-evaluate at
         whatever precision they need; the norms are returned alongside so callers
         need not recompute them.
+        :return: List of ``(λᵢ, λⱼ, |λᵢ|, |λⱼ|)`` tuples.
         """
         unique: list = []   # (eigenvalue, norm[high-precision sympy Float])
         seen: list = []     # float norms, for dedup / ordering only
@@ -1255,8 +1335,10 @@ class TrajectoryAttributesHandler:
         (see :meth:`_eigenvalue_norm`), so a tiny subdominant eigenvalue yields a
         large finite error rather than ``zoo``.  A genuinely zero subdominant
         eigenvalue (true-zero) is skipped.
+        :return: List of natural-log ratios (empty without eigenvalues).
         """
         def compute():
+            """Natural-log ratios of the dominant norm to each non-zero subdominant norm."""
             norms = [self._eigenvalue_norm(e) for e in self.sorted_eigenvalues()]
             if not norms:
                 return []
@@ -1275,8 +1357,10 @@ class TrajectoryAttributesHandler:
         """
         |λ₁| − |λ₂| from the Poincaré eigenvalues.
         Large gap → fast convergence, small gap → slow/noisy.
+        :return: The gap, or None with fewer than two eigenvalues.
         """
         def compute():
+            """Difference of the two largest moduli."""
             eigs = self.sorted_eigenvalues()
             if len(eigs) >= 2:
                 return float(self._eigenvalue_norm(eigs[0]) - self._eigenvalue_norm(eigs[1]))
@@ -1288,20 +1372,26 @@ class TrajectoryAttributesHandler:
     # ==================================================================
 
     def constant(self) -> sp.Expr:
-        """The target constant that this trajectory is approximating (e.g., π)."""
+        """
+        :return: The target constant that this trajectory is approximating (e.g., π), or None.
+        """
         return self._constant
 
     def walk_type(self) -> int:
-        """Return the walk type (1 or 2) for this handler."""
+        """
+        :return: The walk type (1 or 2) of this handler.
+        """
         return self._walk_type
 
     def walk_depth(self) -> int:
-        """Return the walk depth this handler walks the trajectory matrix to."""
+        """
+        :return: The walk depth this handler walks the trajectory matrix to.
+        """
         return self._depth
 
     def projection_column(self) -> Optional[int]:
-        """The walk-matrix column index used to project the p/q vectors.
-
+        """
+        The walk-matrix column index used to project the p/q vectors.
         Tier-1 attribute, persisted on the DTO so a stored result can be
         reconstructed exactly: the same column must be used as the
         ``Limit.final_projection`` to recover the identical p_n / q_n sequence.
@@ -1309,35 +1399,35 @@ class TrajectoryAttributesHandler:
         Selected on first walk (see :meth:`_select_projection_column`); this
         triggers that selection if it has not run yet.  It is geometry, chosen
         independently of identification, so it can be set even for an
-        unidentified trajectory.  Returns ``None`` only when the walk failed /
-        no column was normalisable.
+        unidentified trajectory.
+        :return: The column index; ``None`` only when the walk failed / no column was normalisable.
         """
         if self._projection_column is None:
             self._effective_walk_values(self._depth)
         return self._projection_column
 
     def _select_projection_column(self, walked: sp.Matrix) -> Optional[int]:
-        """Pick the walk-matrix column index to project p/q onto.
-
-        Skips columns with a zero top entry (cannot normalise without dividing by
-        zero), prefers a column with *no* zero entries (LIReC-friendly), and
-        otherwise falls back to the first normalisable column.  Returns the column
-        index, or ``None`` when no column is normalisable.
+        """
+        Picks the walk-matrix column index to project p/q onto.
+        Skips columns with a zero top entry (cannot normalise without dividing by zero), prefers a column with *no*
+        zero entries, and otherwise falls back to the first normalisable column.
+        :param walked: The (oriented) walk matrix.
+        :return: The column index, or ``None`` when no column is normalisable.
         """
         return self._projection_column_rule([list(walked.col(j)) for j in range(sp.shape(walked)[1])])
 
     @staticmethod
     def _projection_column_rule(columns: list) -> Optional[int]:
-        """The column rule of :meth:`_select_projection_column` on raw columns.
-
+        """
+        The column rule of :meth:`_select_projection_column` on raw columns.
         Normalising a column by its (non-zero) top entry does not change which
-        entries are zero, so the rule needs no division (it used to divide the
-        whole matrix once per candidate column).
+        entries are zero, so the rule needs no division.
 
         :param columns: Columns as sequences of exact entries (sympy or FLINT ``fmpq``).
         :return: Column index, or ``None`` when every top entry is zero.
         """
         def is_zero(v):
+            """Whether an exact entry (sympy or FLINT) is zero."""
             return bool(v.is_zero) if isinstance(v, sp.Basic) else v == 0
 
         first_normalizable = None
@@ -1353,24 +1443,24 @@ class TrajectoryAttributesHandler:
     def _effective_walk_values(
         self, depth: Optional[int] = None, walk_matrix: Optional[sp.Matrix] = None,
     ) -> Tuple[Optional[list], Optional[int]]:
-        """Return ``(column_values, column_index)`` used for p/q projection.
-
+        """
+        Returns the normalised walk column (divided by its top entry) used for p/q projection, and its index.
         The column index is selected **once** (the first time this runs, during
         identification) via :meth:`_select_projection_column` and stored in
         ``self._projection_column``; every later call reuses it so the manual
         delta path and the ``Limit``-based path (which gets ``final_projection =
-        e_{column}``) read the *same* column.  This fixes the bug where the
-        carefully-chosen normalisable column was known only here while the
-        ``Limit`` path silently defaulted to the last column (``e_{-1}``),
-        yielding ``zoo`` / ``mpf`` errors when that column was degenerate.
+        e_{column}``) read the *same* column (the ``Limit`` default, the last
+        column, can be degenerate).
 
         Pass ``depth`` to walk internally (cached; for ``walk_type==1`` the column
         of ``W^{-T}`` comes from the FLINT walk product — one solve once the
         column is known, see :meth:`_type1_raw_column`).  ``walk_matrix`` may be an already-transformed
         ``Limit.current`` snapshot — used as-is.
 
-        Returns ``(None, None)`` when the walk fails, no column is normalisable,
-        or the chosen column is degenerate at this depth.
+        :param depth: Walk depth (default: the handler's walk depth when ``walk_matrix`` is None).
+        :param walk_matrix: An already-oriented walk matrix to read instead of walking (not cached).
+        :return: ``(column_values, column_index)``; ``(None, None)`` when the walk fails, no column is normalisable,
+            or the chosen column is degenerate at this depth.
         """
         if depth is None and walk_matrix is None:
             Logger(
@@ -1383,6 +1473,7 @@ class TrajectoryAttributesHandler:
         depth = depth or self._depth
 
         def no_column():
+            """Logs that no column is normalisable; returns ``(None, None)``."""
             Logger(
                 'Could not normalize any walk matrix column. '
                 f'Skipping trajectory... {self._trajectory_repr()}',
@@ -1391,6 +1482,7 @@ class TrajectoryAttributesHandler:
             return None, None
 
         def degenerate(col_index):
+            """Logs (debug) that the projection column has a zero top entry at this depth; returns ``(None, None)``."""
             # The established projection column is degenerate at this depth —
             # a legitimate, non-fatal outcome (e.g. a non-converging tail).
             Logger(
@@ -1401,6 +1493,7 @@ class TrajectoryAttributesHandler:
             return None, None
 
         def compute_type1_numeric():
+            """The normalised column for walk type 1 on a numeric walk, from the FLINT checkpoint."""
             # Walk type 1, numeric walk: the column straight from the FLINT checkpoint (R30) —
             # one solve once the column is known, never sympy's inverse.  Same values as below.
             try:
@@ -1419,6 +1512,7 @@ class TrajectoryAttributesHandler:
             return [sp.Rational(int(v.p), int(v.q)) for v in (c / top for c in raw)], col_index
 
         def compute():
+            """The normalised column from the oriented walk matrix (or the type-1 numeric shortcut)."""
             if walk_matrix is None and self.walk_type() == 1 and self._numeric_walk_possible():
                 return compute_type1_numeric()
             walked = walk_matrix if walk_matrix is not None else self._walked_matrix(depth)
@@ -1443,8 +1537,8 @@ class TrajectoryAttributesHandler:
         return self.__get_utility(f"effective_walk_{depth}", compute)
 
     def _final_projection(self) -> Optional[Matrix]:
-        """``final_projection`` (``e_column`` for both p and q) for the ``Limit``.
-
+        """
+        The ``final_projection`` (``e_column`` for both p and q) for the ``Limit``.
         Uses the same projection column the manual path selected
         (:meth:`_effective_walk_values`) so ``Limit.as_rational`` reads the
         identical column.  Returns ``None`` (⇒ ramanujantools default, the last
@@ -1455,6 +1549,7 @@ class TrajectoryAttributesHandler:
         to rediscover it.  Only identified trajectories reach this (``_limits``
         returns early otherwise), and for those the column is non-degenerate at
         the walk depth (δ was computed on it), so the result is unchanged.
+        :return: The ``d×2`` projection matrix, or None.
         """
         col_index = self._projection_column
         if col_index is None:
@@ -1466,14 +1561,11 @@ class TrajectoryAttributesHandler:
 
     def _limits(self, depths: list) -> list[Limit]:
         """
-        Internal: get Limit objects at specified depths.
-
-        Returns ``[]`` when the trajectory is **not identified** (no p/q vectors)
-        or when the walk fails (singular matrix, ZeroDivisionError on degenerate
-        trajectories, etc.) — callers must handle this.  Per project policy we do
-        not compute ``Limit`` values for an unidentified trajectory: feeding the
-        absent p/q as ``initial_values`` is what produced the earlier
-        ``Matrix size mismatch`` / ``mpf from zoo`` errors.
+        Builds ``Limit`` objects (current = oriented W(d), previous = W(d−1)) at the given depths from the walk
+        checkpoints, with the identified p/q as initial values and the projection column as final projection.
+        No ``Limit`` is computed for an unidentified trajectory (there are no p/q to use as initial values).
+        :param depths: Depth or list of depths.
+        :return: One ``Limit`` per depth; ``[]`` when the trajectory is not identified or the walk fails (logged).
         """
         initial_values = self._initial_values()
         if initial_values is None:
@@ -1503,14 +1595,13 @@ class TrajectoryAttributesHandler:
 
     def limit(self, depth: Optional[int] = None) -> float:
         """
-        Numerical estimate of L = lim(n→∞) p_n/q_n.
-
-        Returns ``float('nan')`` when the walk fails — keeps the DTO
-        constructible (``float(NaN)`` is a valid float) instead of leaking
-        the walk exception to callers.
+        Numerical estimate of L = lim(n→∞) p_n/q_n at the given depth.
+        :param depth: Walk depth (default: the handler's walk depth).
+        :return: The estimate as a float; ``nan`` when the trajectory is not identified or the walk fails.
         """
         depth = depth or self._depth
         def compute() -> float:
+            """The first Limit's float value, or nan."""
             try:
                 limits = self._limits([depth])
                 if not limits:
@@ -1530,18 +1621,21 @@ class TrajectoryAttributesHandler:
 
     def delta(self, depth: Optional[int] = None) -> float:
         """
-        Irrationality measure δ at the given depth.
-            |p/q − L| = 1 / q^(1+δ)
-
-        For any irrational L: δ ≥ 1 (Dirichlet's theorem).
-        Returns ``float('-inf')`` when the walk fails, identification
-        fails, or the convergence sanity check fails — the documented
-        non-convergence sentinel.
+        Irrationality measure δ at the given depth: ``|p/q − L| = 1 / q^(1+δ)`` with q the reduced denominator.
+        δ > 0 along the approximants proves L irrational; δ ≈ −1 is no better than an arbitrary fraction.
+        At the handler's walk depth (and unless the row was seeded) this is the identification pipeline's δ, taken at
+        its held-out depth after the pipeline's own convergence and digit checks. At any other depth: the convergence
+        sanity check, then the δ of the identified form at that depth.
+        A joint target always gives ``-inf`` (it is scored by :meth:`joint_delta`).
+        :param depth: Walk depth (default: the handler's walk depth).
+        :return: δ as a float; ``-inf`` (the non-convergence sentinel) when the walk, identification or the
+            convergence check fails.
         """
         depth = depth or self._depth
         if is_joint_value(self._constant):
-            return float('-inf')   # a joint target is scored by joint_delta, never by LIReC
+            return float('-inf')   # a joint target is scored by joint_delta
         def compute() -> float:
+            """δ from the pipeline (walk depth) or from the convergence check and :meth:`delta_sequence`."""
             if depth == self._depth and "seeded_identification" not in self._utility_cache:
                 # The pipeline checked convergence, digits and the held-out column itself; its δ is at the
                 # held-out depth (deeper, less noisy).
@@ -1571,8 +1665,10 @@ class TrajectoryAttributesHandler:
             self, p: sp.Matrix, q: sp.Matrix, effective_walk_values: list, constant: sp.Expr
     ) -> Tuple[bool, float | sp.Expr]:
         """
-        Computes the delta value for evaluating an approximation using a rational estimator.
-
+        Computes δ of the rational estimate ``(p·walk) / (q·walk)`` against the constant.
+        The error is trusted only once it exceeds the constant's own rounding; until then the constant's precision
+        doubles, up to ``search.MAX_CONSTANT_RESOLUTION``. Estimates whose reduced denominator is at most
+        ``search.MIN_ESTIMATE_DENOMINATOR`` are rejected.
         Uses per-instance ``_constant_resolution`` / ``_high_res_constant`` so that
         precision escalation for one trajectory does not affect any other handler.
 
@@ -1580,8 +1676,8 @@ class TrajectoryAttributesHandler:
         :param q: Row vector providing weights for denominator computation.
         :param effective_walk_values: Walk column values used to compute the weighted sum.
         :param constant: The symbolic constant whose approximation is to be validated.
-        :returns: ``(success, delta)`` — ``success`` is False and ``delta`` is ``-inf``
-            when the approximation fails the denominator guard or precision ceiling.
+        :return: ``(success, delta)`` — ``success`` is False and ``delta`` is ``-inf``
+            when the denominator is zero or fails the guard, or the precision ceiling is reached.
         """
         walk_col = sp.Matrix(effective_walk_values)
         numerator = p.dot(walk_col)
@@ -1632,16 +1728,18 @@ class TrajectoryAttributesHandler:
 
     def delta_sequence(self, depth: Optional[int | list] = None) -> list:
         """
-        δ values at every step from 1 to depth.
-        Shows how the irrationality measure evolves with walk depth.
-
-        Uses Limit.delta(L) at each step.
+        δ values of the identified form at several depths, showing how the irrationality measure evolves with walk
+        depth. Each value is computed on that depth's own walk column (see ``__compute_delta``).
+        :param depth: A depth N (every depth 1..N), or a list of depths; default: the handler's walk depth.
+        :return: List of δ floats (``-inf`` for a failed estimate); depths whose column is degenerate are omitted.
+            ``[]`` when the trajectory is not identified.
         """
         depth = depth or self._depth
         if isinstance(depth, int):
             depth = list(range(1, depth + 1))
 
         def compute():
+            """δ at each requested depth."""
             # Identification is depth-independent and cached (see _pq_vector); the
             # returned walk column is at the identification depth, so it is NOT used
             # for the δ values here — each requested depth walks its own column.
@@ -1674,8 +1772,8 @@ class TrajectoryAttributesHandler:
         return self.__get(f"delta_seq_{depth}", compute)
 
     def delta_prediction(self, depth: int = 20) -> Optional[dict]:
-        """Predict δ by selecting the eigenvalue pair that best fits the actual delta.
-
+        """
+        Predicts δ by selecting the eigenvalue pair that best fits the actual delta.
         Algorithm:
           1. Enumerate all pairs (λᵢ, λⱼ) with |λᵢ| > |λⱼ| from the unique
              Poincaré eigenvalues (see :meth:`_unique_eigenvalue_pairs`).
@@ -1684,13 +1782,14 @@ class TrajectoryAttributesHandler:
           3. Compare each ``predicted`` to the actual ``self.delta()`` and pick
              the pair with minimum ``|predicted − actual_delta|``.
 
-        Returns a dict ``{"predicted_delta": float, "lambda_1": expr, "lambda_2": expr}``
-        where ``lambda_1`` / ``lambda_2`` are the matched dominant / subdominant
-        eigenvalues (sympy expressions, evalf'd).
-        Returns ``None`` when the actual delta is not finite, no valid pairs exist,
-        or ``gcd_slope`` is zero.
+        :param depth: Depth of the ``gcd_slope`` fit.
+        :return: ``{"predicted_delta": float, "lambda_1": expr, "lambda_2": expr, "norm_1": Float, "norm_2": Float}``
+            where ``lambda_1`` / ``lambda_2`` are the matched dominant / subdominant eigenvalues and ``norm_*`` their
+            high-precision moduli; ``None`` when the actual delta is not finite, no valid pairs exist, or
+            ``gcd_slope`` is unavailable or zero.
         """
         def compute() -> Optional[dict]:
+            """The best-matching eigenvalue pair."""
             actual_delta = self.delta()
             if not math.isfinite(actual_delta):
                 return None
@@ -1736,9 +1835,9 @@ class TrajectoryAttributesHandler:
         Linear fit slope of ``log(q̃_n) = log(q_n / gcd(p_n, q_n))``.
         This measures how fast the **reduced denominator** of the convergents
         grows, and it is the denominator of the kamidelta formula
-        (``δ ≈ -1 + log|λ₁/λ₂| / gcd_slope``).
+        (``δ ≈ -1 + log|λ₁/λ₂| / gcd_slope``). Fitted over depths 1..depth−1.
 
-        IMPORTANT — must use the **same walk as δ**.  ``ramanujantools.Matrix.gcd_slope``
+        It must use the **same walk as δ**.  ``ramanujantools.Matrix.gcd_slope``
         walks the reduced-denominator sequence starting at ``{n: 1}``, whereas this
         handler identifies p/q and computes δ on the walk starting at ``{n: 0}``
         (see :meth:`_limits` / :meth:`_walked_matrix`) and, for ``walk_type == 1``,
@@ -1751,10 +1850,13 @@ class TrajectoryAttributesHandler:
         **identical** ``Limit`` objects δ uses (:meth:`_limits`), so the eigenvalue
         ratio and the denominator slope refer to the same convergents.
 
-        Used by :meth:`delta_prediction`.  Returns ``None`` for an unidentified
-        trajectory (no p/q vectors) or when the walk/fit fails.
+        Used by :meth:`delta_prediction`.
+        :param depth: One past the deepest depth of the fit.
+        :return: The slope as an ``mpf``; ``None`` for an unidentified trajectory (no p/q vectors) or when the
+            walk/fit fails.
         """
         def compute():
+            """The least-squares slope of ``log q̃_d`` against d."""
             import numpy as np
 
             if self._initial_values() is None:
@@ -1795,17 +1897,19 @@ class TrajectoryAttributesHandler:
     # ==================================================================
 
     def _convergence_sanity_check(self, depth: Optional[int] = None) -> Tuple[bool, List[Limit]]:
-        """Check that the estimated limit stabilises across the depths configured
-        in ``search.DEPTH_CONVERGENCE_THRESHOLD``.
-
-        Returns ``(converges, limits)`` — ``converges`` is True iff successive
-        estimates differ by less than ``search.LIMIT_DIFF_ERROR_BOUND`` **and are
+        """
+        Checks that the estimated limit stabilises across the depths ``round(c·depth)`` for c in
+        ``search.DEPTH_CONVERGENCE_THRESHOLD``.
+        ``converges`` is True iff at least two estimates are usable, successive
+        estimates differ by less than ``search.LIMIT_DIFF_ERROR_BOUND`` **and they are
         not all identical**.  The estimates are exact rationals, so identical
         values mean a *frozen* walk: the normalised walk column is the same at
         every depth (e.g. a pFq start that keeps a parameter on non-positive
-        integers), the sequence approaches nothing, and LIReC can only fit the
+        integers), the sequence approaches nothing, and identification can only fit the
         constant with a rational approximation (δ ≈ 1, constant in depth).  Such
         a trajectory never converges to an irrational limit, so it is rejected.
+        :param depth: Reference depth (default: the handler's walk depth).
+        :return: ``(converges, limits)``; ``(False, [])`` when the trajectory is not identified or the walk fails.
         """
         depth = depth or self._depth
         # Check identification *before* walking limits — an unidentified trajectory
@@ -1857,11 +1961,14 @@ class TrajectoryAttributesHandler:
     def precision_at(self, depth: Optional[int] = None) -> int:
         # TODO: just compute the error (log())
         """
-        Number of correct decimal digits at the given depth.
-        Uses Limit.precision() which compares the last two walk steps.
+        Number of correct decimal digits at the given depth, from ``Limit.precision()`` (which compares the last two
+        walk steps).
+        :param depth: Walk depth (default: the handler's walk depth).
+        :return: The digits, or None when the trajectory is not identified or the walk fails.
         """
         depth = depth or self._depth
         def compute():
+            """The first Limit's precision, or None."""
             limits = self._limits([depth])
             if not limits:
                 return None
@@ -1877,9 +1984,13 @@ class TrajectoryAttributesHandler:
             roughly constant → exponential convergence  (~8 for Gosper N=29)
             growing with k   → factorial convergence    (super-exponential)
             shrinking with k → polynomial convergence   (slow)
+        :param max_depth: Deepest step (default: ``min(walk depth, 100)``).
+        :return: List of ``(k, Δd(k))`` for k = 2..max_depth, only where precision(k−1) > 0; ``[]`` when not
+            identified.
         """
         max_depth = max_depth or min(self._depth, 100)
         def compute():
+            """Precision differences between successive depths."""
             depths = list(range(1, max_depth + 1))
             limits = self._limits(depths)
             precisions = [lim.precision() for lim in limits]
@@ -1891,17 +2002,20 @@ class TrajectoryAttributesHandler:
         return self.__get(f"dps_{max_depth}", compute)
 
     def approximated_digits_per_step(self, prediction_depth: int = 20) -> Optional[float]:
-        """Approximated correct digits gained **per step** (eigenvalue-based).
-
+        """
+        Approximated correct digits gained **per step** (eigenvalue-based).
         Formula:  ``-log₁₀(|λ₂ / λ₁|) = log₁₀(|λ₁| / |λ₂|)``
 
         The asymptotic per-step digit gain implied by the dominant/subdominant
         eigenvalue ratio of the pair matched by :meth:`delta_prediction`.  Computed
         at high precision from the symbolic eigenvalue norms (see
-        :meth:`_eigenvalue_norm`).  Returns ``None`` when delta_prediction is
-        unavailable (non-identified, no valid eigenvalue pair, or zero gcd_slope).
+        :meth:`_eigenvalue_norm`).
+        :param prediction_depth: Depth forwarded to :meth:`delta_prediction` (its ``gcd_slope`` fit).
+        :return: The digits per step; ``None`` when delta_prediction is unavailable (non-identified, no valid
+            eigenvalue pair, or zero gcd_slope).
         """
         def compute() -> Optional[float]:
+            """``log10(|λ₁| / |λ₂|)`` of the matched pair."""
             pred = self.delta_prediction(prediction_depth)
             if pred is None:
                 return None
@@ -1912,8 +2026,8 @@ class TrajectoryAttributesHandler:
         return self.__get(f"approx_dps_{prediction_depth}", compute)
 
     def convergence_rate(self, prediction_depth: int = 20) -> Optional[float]:
-        r"""Length-normalised spectral convergence rate.
-
+        r"""
+        Length-normalised spectral convergence rate.
         Formula:  ``approximated_digits_per_step / ||trajectory||_2``
                   ``= log10(|λ1| / |λ2|) / ||v||_2``
 
@@ -1929,15 +2043,14 @@ class TrajectoryAttributesHandler:
         δ-matched :meth:`delta_prediction`, this quantity is identification- and
         constant-dependent (larger ⇒ faster convergence).
 
-        Returns ``None`` when ``approximated_digits_per_step`` is unavailable
-        (non-identified, no valid eigenvalue pair, or zero gcd_slope) or when the
-        trajectory direction is missing / has zero norm (e.g. a matrix-only
-        handler).
-
         :param prediction_depth: Depth forwarded to
             :meth:`approximated_digits_per_step` (``delta_prediction``'s ``gcd_slope``).
+        :return: The rate; ``None`` when ``approximated_digits_per_step`` is unavailable
+            (non-identified, no valid eigenvalue pair, or zero gcd_slope) or when the
+            trajectory direction is missing / has zero norm (e.g. a matrix-only handler).
         """
         def compute() -> Optional[float]:
+            """Digits per step divided by the direction's norm."""
             per_step = self.approximated_digits_per_step(prediction_depth)
             if per_step is None:
                 return None
@@ -1950,18 +2063,19 @@ class TrajectoryAttributesHandler:
         return self.__get(f"convergence_rate_{prediction_depth}", compute)
 
     def digits_approximation(self, depth: Optional[int] = None, prediction_depth: int = 20) -> Optional[float]:
-        """Approximated number of correct digits **at** *depth* (eigenvalue-based).
-
+        """
+        Approximated number of correct digits **at** ``depth`` (eigenvalue-based).
         Formula:  ``#digits(n) = -n · log₁₀(|λ₂ / λ₁|) = n · approximated_digits_per_step``
 
         The convergence rate ``approximated_digits_per_step`` extrapolated to the
-        walk depth.  Returns ``None`` when delta_prediction is unavailable.
-
+        walk depth.
         :param depth: Depth to predict at (defaults to this handler's walk depth).
         :param prediction_depth: Depth passed to :meth:`delta_prediction` for ``gcd_slope``.
+        :return: The digits; ``None`` when delta_prediction is unavailable.
         """
         depth = depth or self._depth
         def compute() -> Optional[float]:
+            """Digits per step times the depth."""
             per_step = self.approximated_digits_per_step(prediction_depth)
             if per_step is None:
                 return None
@@ -1969,11 +2083,13 @@ class TrajectoryAttributesHandler:
         return self.__get(f"digits_approx_{depth}_{prediction_depth}", compute)
 
     def error_formula_ratio(self, prediction_depth: int = 20) -> Optional[float]:
-        """Eigenvalue ratio ``|λ₂ / λ₁|`` of the matched pair (per-step error decay).
-
-        ``err(n) ≈ ratio^n``.  Returns ``None`` when delta_prediction is unavailable.
+        """
+        Eigenvalue ratio ``|λ₂ / λ₁|`` of the matched pair (per-step error decay, ``err(n) ≈ ratio^n``).
+        :param prediction_depth: Depth passed to :meth:`delta_prediction` for ``gcd_slope``.
+        :return: The ratio; ``None`` when delta_prediction is unavailable.
         """
         def compute() -> Optional[float]:
+            """``|λ₂| / |λ₁|`` of the matched pair."""
             pred = self.delta_prediction(prediction_depth)
             if pred is None:
                 return None
@@ -1984,23 +2100,24 @@ class TrajectoryAttributesHandler:
         return self.__get(f"error_ratio_{prediction_depth}", compute)
 
     # ==================================================================
-    #  PENDING IMPLEMENTATIONS  (stubs — user will fill in later)
+    #  IDENTIFICATION  (p/q forms, provenance, shifted-start fallback)
     # ==================================================================
 
     def _pq_vector(self, depth: Optional[int] = None) -> Tuple[Tuple[list, list], list] | Tuple[None, None]:
-        """Numerator and denominator projection vectors (p, q) such that constant = p·walk / q·walk.
-
+        """
+        Numerator and denominator projection vectors (p, q) such that constant = p·walk / q·walk.
         From the identification pipeline (:meth:`_identification`; the engine — LLL or LIReC — only chooses the
-        candidate generator).  Returns the form and the walk column at the fit depth, or ``(None, None)`` when the
-        trajectory is not identified (see :meth:`identification_reason`).  The ``depth`` argument is kept for API
-        compatibility only.
+        candidate generator).
+        :param depth: Ignored (kept for API compatibility).
+        :return: ``((p, q), walk column at the fit depth)``, or ``(None, None)`` when the trajectory is not identified
+            (see :meth:`identification_reason`), has no constant, or has a joint target.
         """
         def compute():
+            """The identified form and its walk column."""
             if is_joint_value(self.constant()):
                 return None, None   # joint targets use joint_forms(), never scalar p/q
             if self.constant() is None:
-                # No target constant ⇒ identification cannot run (it needs the
-                # constant for LIReC).  Matches ``identified()``'s own None guard
+                # No target constant ⇒ identification cannot run.  Matches ``identified()``'s own None guard
                 # and keeps Limit-based utilities (``limit``) from dereferencing
                 # ``None`` when called on a constant-less handler (e.g. the
                 # ``constant=None`` handler the analyzer builds before injecting
@@ -2035,8 +2152,11 @@ class TrajectoryAttributesHandler:
         )
 
     def _identification(self):
-        """The identification pipeline's result for this trajectory (``dreamer.utils.identification.pipeline``), with
+        """
+        The identification pipeline's result for this trajectory (``dreamer.utils.identification.pipeline``), with
         the candidate generator chosen by ``identification.ENGINE`` (LLL or LIReC; everything else is the same).
+        When no form is found and the column has vanishing entries, :meth:`_vanishing_entry_fallback` retries on the
+        other columns and from the shifted start. An identified form is appended to the searchable's cache.
 
         The column source walks every requested depth in one pass and continues from the deepest stored product
         (walk checkpoints), so the convergence depths come with the fit depth's walk and the held-out depth (δ)
@@ -2046,10 +2166,12 @@ class TrajectoryAttributesHandler:
         :return: :class:`~dreamer.utils.identification.pipeline.Identification`.
         """
         def compute():
+            """Runs the pipeline (and the fallback) once."""
             from dreamer.utils.identification import pipeline as pl
             settings = self._identify_settings()
 
             def source(depths):
+                """Pipeline column source: the normalised projection column at each depth (None where it fails)."""
                 try:
                     self._raw_walks(depths)          # one pass; later depths continue from a checkpoint
                 except Exception as e:
@@ -2087,8 +2209,13 @@ class TrajectoryAttributesHandler:
         return self.__get_utility("identification", compute)
 
     def _column_source(self, column: int):
-        """A pipeline column source over walk-matrix column ``column`` (same walk and checkpoints)."""
+        """
+        A pipeline column source over walk-matrix column ``column`` (same walk and checkpoints).
+        :param column: Column index.
+        :return: Function ``depths -> {depth: normalised column or None}``.
+        """
         def source(depths):
+            """The column normalised by its top entry at each depth (None where the walk fails or the top is 0)."""
             try:
                 self._raw_walks(depths)
             except Exception:
@@ -2104,14 +2231,20 @@ class TrajectoryAttributesHandler:
         return source
 
     def _vanishing_entry_fallback(self, r, pl, settings, cached, eigen_info):
-        """Item 8 (user, 2026-11-21): retry an unidentified trajectory whose column has a vanishing entry — first on
-        the walk's other normalisable columns, then from the start shifted one step along the direction.
+        """
+        Retries an unidentified trajectory whose column has a vanishing entry — first on the walk's other normalisable
+        columns, then from the start shifted one step along the direction (vanishing entries are never dropped).
 
         A column that identifies becomes the projection column (p, q, δ stay reproducible from the stored row).  A
         shifted-start identification belongs to another trajectory: it is kept on ``self._shifted_handlers`` and
         stored as its own row with the original start (see :func:`build_trajectory_dtos`).
-
-        :return: ``(identification, note)``.
+        :param r: The pipeline's unidentified result on the projection column.
+        :param pl: The ``dreamer.utils.identification.pipeline`` module.
+        :param settings: Pipeline settings (:meth:`_identify_settings`).
+        :param cached: Cached forms of the shard.
+        :param eigen_info: Exact eigen data (:meth:`_eigen_info`) or None.
+        :return: ``(identification, note)``: the result on another column, a ``SHIFTED_START`` result, or ``r``
+            unchanged, with a note on what was tried.
         """
         fit = settings.depth_ladder[0]
         walked = self._walked_matrix(fit)
@@ -2157,12 +2290,17 @@ class TrajectoryAttributesHandler:
         return r, note
 
     def shifted_start_handler(self, constant=None):
-        """:return: The handler of the start shifted one step, when only it identified ``constant`` (else None)."""
+        """
+        :param constant: Target constant (default: the handler's constant).
+        :return: The handler of the start shifted one step, when only it identified ``constant`` (else None).
+        """
         c = self.constant() if constant is None else constant
         return getattr(self, "_shifted_handlers", {}).get(sp.srepr(sp.sympify(c)))
 
     def identification_info(self) -> dict:
-        """Provenance of the identification: reason, δ depth, the form's digits and excess (LLL engine).
+        """
+        Provenance of the identification: reason, δ depth, the form's digits and excess, the held-out line deficit,
+        the measured digits per step and a note. A seeded row returns its stored values.
 
         :return: ``{"identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_line_deficit",
             "measured_digits_per_step", "identify_note"}`` (values may be None).
@@ -2194,16 +2332,26 @@ class TrajectoryAttributesHandler:
         return self.identification_info()["identify_reason"]
 
     def delta_depth(self) -> Optional[int]:
-        """:return: The depth δ is computed at (LLL engine: the held-out depth; None when not identified)."""
+        """
+        :return: The depth δ is computed at (the pipeline's held-out depth; None when not identified).
+        """
         return self.identification_info()["delta_depth"]
 
     def p_vector(self, depth: Optional[int] = None) -> list:
-        """Projection vector p such that p·walk gives the numerator sequence."""
+        """
+        Projection vector p such that p·walk gives the numerator sequence.
+        :param depth: Ignored (see :meth:`_pq_vector`).
+        :return: p, or None when not identified.
+        """
         pq, _ = self._pq_vector(depth or self._depth)
         return pq[0] if pq is not None else None
 
     def q_vector(self, depth: Optional[int] = None) -> list:
-        """Projection vector q such that q·walk gives the denominator sequence."""
+        """
+        Projection vector q such that q·walk gives the denominator sequence.
+        :param depth: Ignored (see :meth:`_pq_vector`).
+        :return: q, or None when not identified.
+        """
         pq, _ = self._pq_vector(depth or self._depth)
         return pq[1] if pq is not None else None
 
@@ -2224,8 +2372,12 @@ class TrajectoryAttributesHandler:
 
         These encode the growth rates η (factorial), γ (exponential), β (polynomial)
         from the NeurIPS 2024 paper in symbolic form.
+        Currently computes the asymptotics twice (precision 5, then None) with info logs, and returns the second.
+        :param precision: Only part of the cache key; not passed to ramanujantools.
+        :return: The asymptotic basis.
         """
         def compute():
+            """Runs ``LinearRecurrence.asymptotics`` (see above)."""
             import random
             rand = random.randint(1, 1_000_000)
             Logger(f'computing asymptotics [id={rand}] ... ').log()
@@ -2240,24 +2392,13 @@ class TrajectoryAttributesHandler:
         return self.__get(f"asymptotics_{precision}", compute)
 
     def identified(self) -> bool:
-        """Whether the trajectory both identifies and converges to the target.
-
-        A trajectory is identified iff *all* of:
-          1. ``_pq_vector()`` produced numerator/denominator coefficients
-             (LIReC succeeded, or a cache hit matched the constant).
-          2. The path converges to the target constant (the convergence
-             sanity check inside ``delta`` passes).
-          3. The resulting ``delta`` is a well-defined finite float.
-
-        All three conditions collapse to a single check:
-        ``math.isfinite(self.delta())``.  ``delta`` returns ``float('-inf')``
-        whenever any of them fails (walk error, ``_pq_vector`` is ``None``,
-        non-converging path, LIReC silent failure).  ``delta`` is cached, so
-        asking ``identified`` after ``delta`` is O(1); asking it first
-        triggers the same computation that ``delta`` would have anyway.
-
-        Worker handlers without a constant return ``False`` because the
-        identification pipeline can't run.
+        """
+        Whether the trajectory identifies and converges to the target: ``math.isfinite(self.delta())``.
+        :meth:`delta` returns ``-inf`` whenever identification found no form, the walk failed or the convergence
+        checks failed. ``delta`` is cached, so asking ``identified`` after it is O(1).
+        A joint target is identified when :meth:`joint_forms` recognised its forms; a handler without a constant is
+        never identified.
+        :return: Whether the trajectory is identified.
         """
         if self._constant is None:
             return False
@@ -2266,8 +2407,8 @@ class TrajectoryAttributesHandler:
         return math.isfinite(self.delta())
 
     def _clear_constant_dependent_cache(self) -> None:
-        """Drop every cached value that depends on the target constant.
-
+        """
+        Drops every cached value that depends on the target constant, and resets the constant's precision state.
         Called around a constant swap in :meth:`compute_for_constant`.  Keeps the
         constant-independent spectral / structural attributes (see
         :data:`_CONST_INDEPENDENT_CACHE_KEYS`) so the eigenvalue work is not
@@ -2292,20 +2433,21 @@ class TrajectoryAttributesHandler:
                 del self._cache[key]
 
     def seed_tier1(self, record: dict) -> None:
-        """Inject a stored row's Tier-1 values into this handler's caches.
-
+        """
+        Injects a stored row's Tier-1 values (and its identification provenance, and a joint row's forms) into this
+        handler's caches.
         A stored row keeps δ (float64), ``identified``, the **exact** p/q vectors
         and the projection column, but not the walk.  Seeding lets Tier-2/3
         attributes that only *read* these values (identification gates,
         δ-matched eigenvalue selection, p/q projections) run without re-walking
-        to the full depth and without calling LIReC.  Attributes that need the
+        to the full depth and without running identification.  Attributes that need the
         walk itself still compute it (once, at the stored depth).
 
         Must be called inside a constant scope (``compute_for_constant`` does),
         after the constant-dependent cache was cleared.
 
         :param record: Flat stored row (``delta``, ``identified``, ``p_vector``,
-            ``q_vector``, ``projection_column``).
+            ``q_vector``, ``projection_column``, the ``identify_*`` provenance fields, ``joint_forms``).
         """
         delta = record.get("delta")
         self._cache[f"delta_{self._depth}"] = float(delta) if delta is not None else float("-inf")
@@ -2336,10 +2478,11 @@ class TrajectoryAttributesHandler:
         context: Optional[dict] = None,
         info: Optional[dict] = None,
     ) -> tuple:
-        """Evaluate delta / p / q / identified (+ optional extra metrics) for *constant*.
-
+        """
+        Evaluates delta / p / q / identified (+ optional extra metrics) for ``constant``, then restores the handler's
+        previous constant.
         Reuses the cached walk matrices from this handler (the walk is
-        constant-independent).  Only the LIReC identification and constant-dependent
+        constant-independent).  Only identification and constant-dependent
         derived values are recomputed.
 
         When *sync_attributes* is given, those registry attributes are computed
@@ -2353,13 +2496,18 @@ class TrajectoryAttributesHandler:
         rest match :meth:`delta` / :meth:`p_vector` / :meth:`q_vector` /
         :meth:`identified`.
 
+        :param constant: The target constant (sympy expression, or a ``sympy.Tuple`` for a joint target).
+        :param sync_attributes: Registry attribute specs to compute for this constant (errors are stored, not raised).
         :param seed: Optional stored ``(trajectory, constant)`` row whose Tier-1
             values (δ, identified, p/q, projection column) are injected instead of
-            recomputed (see :meth:`seed_tier1`) — no walk is primed and LIReC is
-            never called; only what *sync_attributes* genuinely need is computed.
+            recomputed (see :meth:`seed_tier1`) — no walk is primed and identification
+            never runs; only what *sync_attributes* genuinely need is computed.
         :param context: Optional predicate context forwarded to
             :func:`compute_attributes` (shard-level gates).
-        :param info: Optional dict, filled with :meth:`identification_info` for *constant* (provenance of the row).
+        :param info: Optional dict, filled with :meth:`identification_info` for *constant* (provenance of the row),
+            plus ``shifted_handler`` (see :meth:`shifted_start_handler`) and ``identification_result`` (the pipeline
+            result, for the shard consolidation pass).
+        :return: ``(delta, p_vector, q_vector, identified, extra)``.
         """
         if seed is None:
             # Ensure the walk is cached before swapping the constant (walk is
@@ -2407,11 +2555,12 @@ class TrajectoryAttributesHandler:
     # ``dreamer/utils/joint`` and context/algorithms/03_delta_and_identification.md.
 
     def _joint_targets(self) -> Optional[Dict[str, sp.Expr]]:
-        """``{member label: sympy value}`` for a joint constant, else ``None``.
-
+        """
+        Member values of a joint target.
         Labels are the member constant names (e.g. ``"zeta-3"``) of the
         registered ``JointConstant`` with this value; ``str(value)`` when the
         handler was given a bare ``sympy.Tuple``.
+        :return: ``{member label: sympy value}`` for a joint constant, else ``None``.
         """
         if not is_joint_value(self._constant):
             return None
@@ -2422,10 +2571,13 @@ class TrajectoryAttributesHandler:
         return {str(v): v for v in self._constant}
 
     def _oriented_column(self, depth: int, column: int) -> list:
-        """Exact column *column* of the oriented walk S_depth (list of ``fmpq``).
-
+        """
+        Exact column of the oriented walk S_depth.
         ``walk_type == 1``: S = W^{-T}, whose column j solves Wᵀ x = e_j (no
         full inverse).  ``walk_type == 2``: S = W.  Reuses the walk checkpoints.
+        :param depth: Walk depth.
+        :param column: Column index.
+        :return: The column as a list of ``fmpq``.
         """
         from flint import fmpq, fmpq_mat
 
@@ -2444,7 +2596,12 @@ class TrajectoryAttributesHandler:
         return [x[i, 0] for i in range(d)]
 
     def _oriented_column_numeric(self, depth: int, column: int) -> list:
-        """:meth:`_oriented_column` for a numeric walk, with the exact prefix ``F`` in front (R61)."""
+        """
+        :meth:`_oriented_column` for a numeric walk, with the exact prefix ``F`` in front (R61).
+        :param depth: Walk depth.
+        :param column: Column index.
+        :return: The column as a list of ``fmpq``.
+        """
         from flint import fmpq, fmpq_mat
 
         self._extend_checkpoints([depth])
@@ -2459,7 +2616,12 @@ class TrajectoryAttributesHandler:
         return [x[i, 0] for i in range(d)]
 
     def _joint_vector(self, forms, depth: int) -> List[int]:
-        """Primitive joint vector (q, p_1..p_k) at *depth* — one gcd over the whole vector."""
+        """
+        Primitive joint vector (q, p_1..p_k) at ``depth`` — one gcd over the whole vector.
+        :param forms: The frozen joint forms (:class:`JointForms`).
+        :param depth: Walk depth.
+        :return: The integer vector.
+        """
         from dreamer.utils.joint.approximation import apply_forms, primitive_vector
 
         names = list(self._joint_targets())
@@ -2467,20 +2629,22 @@ class TrajectoryAttributesHandler:
         return primitive_vector(apply_forms(col, forms.forms(names)))
 
     def joint_forms(self):
-        """Frozen common-denominator forms for the joint target, or ``None``.
-
+        """
+        Frozen common-denominator forms for the joint target.
         Tries the shard's cached forms first (``JOINT_REUSE_SHARD_FORMS``) with
         a cheap check on this trajectory's own column; otherwise recognises
         them, trying columns in index order and freezing the first column on
         which **every** member is recognised with proportional denominators.
-        ``None`` for a scalar target or when recognition fails (not evidence of
-        independence).
+        New forms are added to the shard's joint-forms cache.
+        :return: :class:`JointForms`; ``None`` for a scalar target or when recognition fails (not evidence of
+            independence).
         """
         targets = self._joint_targets()
         if targets is None:
             return None
 
         def compute():
+            """Recognises the forms column by column."""
             from dreamer.utils.identification import pipeline as pl
             from dreamer.utils.joint.recognition import JointForms
 
@@ -2495,6 +2659,7 @@ class TrajectoryAttributesHandler:
             try:
                 for column in range(self.traj_size()):
                     def source(depths, column=column):
+                        """Pipeline column source over the oriented column ``column``."""
                         try:
                             self._raw_walks(depths)
                             return {d: [sp.Rational(int(x.p), int(x.q)) for x in self._oriented_column(d, column)]
@@ -2525,12 +2690,15 @@ class TrajectoryAttributesHandler:
         return self.__get("joint_forms", compute)
 
     def joint_delta(self, depth: Optional[int] = None) -> float:
-        """Joint δ at *depth* (default: the walk depth); ``-inf`` when unavailable.
+        """
+        Joint δ at ``depth``:
 
             δ_joint(N) = -log(max_i |ξ_i - p_{i,N}/q_N|) / log q_N - 1
 
         Errors use independent Arb values of the members and the error balls
         must exclude 0.  Numerical evidence, not proof.
+        :param depth: Walk depth (default: the forms' verify depth, else the walk depth).
+        :return: The joint δ; ``-inf`` when unavailable.
         """
         if depth is None:
             forms = self.joint_forms()
@@ -2539,6 +2707,7 @@ class TrajectoryAttributesHandler:
         depth = int(depth)
 
         def compute() -> float:
+            """Scores the joint vector at the depth."""
             from dreamer.utils.joint.approximation import score_vector
 
             forms = self.joint_forms()
@@ -2558,12 +2727,13 @@ class TrajectoryAttributesHandler:
         return self.__get(f"joint_delta_{depth}", compute)
 
     def joint_series(self) -> Optional[dict]:
-        """Joint δ at the ``JOINT_SERIES_FRACTIONS`` checkpoints of the walk depth.
-
+        """
+        Joint δ at the ``JOINT_SERIES_FRACTIONS`` checkpoints of the walk depth.
         :return: JSON-safe dict (depths, δ, per-coordinate E/N, q digits,
             interval scores, LS slope, evidence label), or ``None``.
         """
         def compute():
+            """Scores the joint vectors at every checkpoint."""
             from dreamer.utils.joint.approximation import score_vectors
 
             forms = self.joint_forms()
@@ -2584,11 +2754,13 @@ class TrajectoryAttributesHandler:
         return self.__get("joint_series", compute)
 
     def joint_casoratian(self, depths: Tuple[int, ...] = (20, 50)) -> Optional[dict]:
-        """Non-degeneracy check: is det(v_N, …, v_{N+k}) ≠ 0 at each N in *depths*?
-
+        """
+        Non-degeneracy check: is det(v_N, …, v_{N+k}) ≠ 0 at each N in ``depths``?
+        :param depths: Start depths N.
         :return: ``{str(N): {"nonzero": bool, "digits": int}}`` or ``None``.
         """
         def compute():
+            """The Casoratian at every start depth."""
             from dreamer.utils.joint.approximation import casoratian, decimal_digits
 
             forms = self.joint_forms()
@@ -2605,7 +2777,7 @@ class TrajectoryAttributesHandler:
 
     def companion_coboundary_rank(self) -> int:
         """
-        Rank of the coboundary matrix of the companion.
+        :return: Rank of the companion coboundary matrix of the typed trajectory matrix.
         """
         return self.__get("coboundary_rank", lambda:
             self.trajectory_matrix_typed.companion_coboundary_matrix().rank()

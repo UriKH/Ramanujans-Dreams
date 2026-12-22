@@ -1,3 +1,7 @@
+"""
+Shard extraction: computes a CMF's hyperplanes, finds its shards (by the v2 extractors, the legacy lattice scan,
+the shard cache or the user's selected start points), checks user seeds, and builds the :class:`Shard` objects.
+"""
 from dreamer.configs import (
     sys_config,
     extraction_config
@@ -86,6 +90,10 @@ def has_no_real_zeros(f: sp.Expr, symbols: List[sp.Symbol]) -> bool:
     caller keeps its previous behaviour: the test is only ever used to skip a factor, never to add one.
 
     Example: Eskandari's Catalan CMF E(k, m) has 20k^2 + 72k + 65 (discriminant -16) in its determinant.
+
+    :param f: A polynomial expression.
+    :param symbols: The CMF symbols (only those present in *f* are used).
+    :return: ``True`` only when *f* is a quadratic with no real zero.
     """
     f = sp.expand(f)
     xs = [x for x in symbols if f.has(x)]
@@ -115,6 +123,10 @@ def _real_zero_factors(expr: sp.Expr, symbols: List[sp.Symbol]) -> List[sp.Expr]
     Factors that provably never vanish on R^n (``has_no_real_zeros``) are dropped: over C they split into linear
     factors with non-real coefficients, which are not hyperplanes of the real lattice (R51). The remaining factors are
     returned unchanged, so their walls are extracted exactly as before.
+
+    :param expr: A rational expression (a determinant or a denominator); only its numerator is factored.
+    :param symbols: The CMF symbols.
+    :return: The kept factors.
     """
     numer = sp.fraction(sp.cancel(sp.together(expr)))[0]
     if not numer.free_symbols:
@@ -136,9 +148,15 @@ def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
     exposed as a module-level function so callers (e.g. shard reconstruction
     from a cached ShardDTO) don't need to construct a full ``ShardExtractor``.
 
+    The hyperplanes are the real zero sets of every axis matrix's determinant
+    (closed forms for pFq and MeijerG) and of every entry's denominator (poles),
+    kept only when they contain points of the shifted integer lattice.
     The result is sorted by ``str(hp.expr)`` for determinism: the same CMF
     always produces the same hyperplane ordering, so ``shard_encoding[i]``
     unambiguously labels ``hyperplanes[i]`` across runs.
+
+    :param cmf_data: The CMF data (CMF and shift).
+    :return: The canonically ordered hyperplanes, in absolute (unshifted) coordinates.
     """
     cmf = cmf_data.cmf
     shift = cmf_data.shift
@@ -271,7 +289,7 @@ class ShardExtractor(ExtractionScheme):
         # Populated by extract(); read by ShardExtractorMod.execute() so it
         # can backfill the CmfDTO row with the hyperplanes used to derive
         # the shards.
-        self.hyperplanes: Set[Hyperplane] = set()
+        self.hyperplanes: Set[Hyperplane] = set()   # extract() stores the ordered list here
         # self.pool = create_pool() if extraction_config.PARALLELIZE else None
 
     @property
@@ -293,15 +311,26 @@ class ShardExtractor(ExtractionScheme):
         ``extraction_config.STRATEGY``:
 
         * ``"auto" | "exact" | "heuristic"`` -- delegate to the v2
-          :class:`~dreamer.extraction.v2.ExtractionManager` (lrs + MILP
-          with a ray-shooting fallback).  ``"auto"`` is the default and
-          enables the wall-clock timeout protection.
+          :class:`~dreamer.extraction.v2.ExtractionManager` (cell
+          enumeration + MILP witnesses, with a ray-shooting fallback).
+          ``"auto"`` is the default and enables the wall-clock timeout
+          protection.
         * ``"legacy"`` -- the original brute-force lattice scan in
-          :mod:`dreamer.extraction.utils.initial_points` (kept verbatim
-          for parity and benchmarking).
+          :mod:`dreamer.extraction.utils.initial_points` (kept for parity
+          and benchmarking).
 
-        Either path may be supplemented or fully driven by
-        ``cmf_data.selected_points`` exactly as before.
+        With ``extraction.LOAD_SHARD_CACHE`` a usable shard cache replaces the
+        discovery.  ``cmf_data.selected_points`` add shards (one per start
+        point, encoded at the start or past the crossings of its trajectory),
+        or are the only shards when ``cmf_data.only_selected``.  Shards whose
+        cone admits no direction allowed by the trajectory constraints are
+        dropped.
+        :param call_number: Index of this CMF in the stage, for the log line.
+        :raises ValueError: If ``only_selected`` has no start points, the
+            trajectory list length does not match, the strategy is unknown, or
+            a selected seed cannot be assigned to a shard.
+        :raises SelectedSeedError: If a selected seed is frozen in an
+            ``only_selected`` run (``extraction.CHECK_USER_START``).
         :return: The list of shards matching the CMF
         """
         # compute hyperplanes and prepare sample point
@@ -466,6 +495,12 @@ class ShardExtractor(ExtractionScheme):
         parallel to the ray is met once, at ``n* = −f(0) / (f(1) − f(0))``.  Returns ``max(1, ⌊max n*⌋ + 1)`` over
         the ``n* > 0`` — the first lattice step strictly past all of them.  Hyperplanes met at the start (``n* = 0``)
         or containing the whole ray are left to the caller's boundary logic.
+
+        :param hps: The CMF hyperplanes (absolute coordinates).
+        :param point_dict: ``{symbol: coordinate}`` of the absolute start.
+        :param traj: Trajectory steps, in ``symbols`` order.
+        :param symbols: The CMF symbols.
+        :return: The step ``k``.
         """
         start = {sym: point_dict[sym] for sym in symbols}
         one = {sym: point_dict[sym] + step for sym, step in zip(symbols, traj)}
@@ -487,6 +522,12 @@ class ShardExtractor(ExtractionScheme):
         A hyperplane contains the trajectory iff the start lies on it and the direction
         is parallel to it (its linear part vanishes on the direction).  Such a trajectory
         never leaves the hyperplane, so stepping cannot assign it to a shard.
+
+        :param hps: The CMF hyperplanes (absolute coordinates).
+        :param point_dict: ``{symbol: coordinate}`` of the absolute start.
+        :param traj: Trajectory steps, in the hyperplanes' symbol order.
+        :param on_boundary: Expressions of the hyperplanes the stepped point lies on.
+        :return: The expressions of the hyperplanes containing the whole trajectory.
         """
         if not on_boundary:
             return []
@@ -510,14 +551,16 @@ class ShardExtractor(ExtractionScheme):
         leaves them, so the user's shard ray (a direction from the start into the intended shard,
         ``selected_shard_rays``) gives the side: the sign of each contained hyperplane's linear part along the ray.
 
+        :param hps: The CMF hyperplanes (absolute coordinates).
         :param stepped_enc: Encoding past the trajectory's crossings (0 on *contained*).
         :param contained: Hyperplane expressions containing the whole trajectory.
         :param start: The user's start point (relative to the shift), for messages.
         :param traj: The trajectory, for messages.
         :param shard_ray: The user's shard ray for this seed, or ``None``.
-        :return: The shard's encoding.
+        :param symbols: The CMF symbols (order of ``shard_ray``).
         :raises ValueError: No shard ray given (RD asks for one); the shard ray also lies inside a contained
             hyperplane; or the shard it picks holds no lattice point.
+        :return: The shard's encoding.
         """
         from .v2.base import BaseExtractor as _V2Base
         from .v2.milp import find_integer_point
@@ -573,6 +616,8 @@ class ShardExtractor(ExtractionScheme):
         number of steps is involved (R64).  ``None`` when the check could not run (matrix build or rank over
         :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then report nothing.
 
+        :param start: The absolute start point.
+        :param traj: The direction walked.
         :return: A :class:`~dreamer.utils.walk_start.StartCheck`, or ``None``.
         """
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
@@ -594,7 +639,10 @@ class ShardExtractor(ExtractionScheme):
 
         ``user_start_frozen``: the walk keeps rank ≤ 1 through its first steps — every depth gives the same rational
         point.  When the check cannot run, only an ``only_selected`` run gets a ``start_check_unfinished`` warning.
+        Does nothing unless ``extraction.CHECK_USER_START``.
 
+        :param point_dict: ``{symbol: coordinate}`` of the absolute start.
+        :param traj: The user's trajectory.
         :raises SelectedSeedError: When the start is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
@@ -627,6 +675,9 @@ class ShardExtractor(ExtractionScheme):
         """Warn, in an ``only_selected`` run, that a seed's start check could not finish; the run goes on (R65).
 
         Without ``only_selected`` nothing is reported (the other shards are searched anyway).
+
+        :param start: The absolute start point.
+        :param ray: The direction whose check did not finish.
         """
         if not self.cmf_data.only_selected:
             return
@@ -643,8 +694,10 @@ class ShardExtractor(ExtractionScheme):
 
         Exact rank of the walk along the shard ray from the given start (:meth:`_start_check`, R64: rank only).
         Rank ≤ 1: a ``shard_side_frozen`` warning event.  The start is not moved; walks of that shard from the given
-        start will be frozen.
+        start will be frozen.  Does nothing unless ``extraction.CHECK_USER_START``.
 
+        :param point_dict: ``{symbol: coordinate}`` of the absolute start.
+        :param shard_ray: The user's shard ray.
         :raises SelectedSeedError: When the side is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
@@ -680,6 +733,10 @@ class ShardExtractor(ExtractionScheme):
         ``_extract_cmf_hps`` returns them in a canonical, deterministic
         order, so ``encoding[i]`` still labels ``hps[i]`` exactly as it
         did when the cache was written.
+
+        :param hps: The CMF hyperplanes, canonically ordered.
+        :param symbols: The CMF symbols (order of the stored interior points).
+        :return: ``{encoding: interior point (or None)}``, or ``None`` without a usable cache.
         """
         if not sys_config.EXPORT_CMFS:
             return None
@@ -722,8 +779,14 @@ class ShardExtractor(ExtractionScheme):
         Original brute-force lattice scan in
         :mod:`dreamer.extraction.utils.initial_points`.
 
-        Preserved verbatim from the pre-v2 implementation so the
-        ``legacy`` strategy remains a byte-for-byte fallback.
+        Enumerates the centred hypercube of half-width
+        ``extraction.INIT_POINT_MAX_COORD`` in the shifted lattice and keeps
+        the point nearest the origin per shard (pFq symmetric duplicates
+        removed when ``extraction.IGNORE_DUPLICATE_SEARCHABLES``).
+
+        :param hps: The CMF hyperplanes, canonically ordered.
+        :param symbols: The CMF symbols.
+        :return: ``{encoding: absolute interior point}``.
         """
         hps_list = list(hps)
         shifted_hps = [hp.apply_shift(self.cmf_data.shift) for hp in hps_list]
@@ -772,7 +835,11 @@ class ShardExtractor(ExtractionScheme):
         interpreted downstream.  Integer witnesses are translated back
         to absolute coordinates by adding the shift.
 
+        :param hps: The CMF hyperplanes, canonically ordered.
+        :param symbols: The CMF symbols.
         :param strategy: One of ``"auto" | "exact" | "heuristic"``.
+        :raises RuntimeError: If the ``"exact"`` strategy passes its time limit.
+        :return: ``{encoding: absolute interior point}``.
         """
         # Build the CMF family's symmetry strategy (canonical teleportation)
         # when symmetry reduction is requested.  The strategy operates in the

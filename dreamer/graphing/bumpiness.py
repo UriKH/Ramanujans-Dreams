@@ -42,7 +42,9 @@ import numpy as np
 def angular_distance(u: Sequence[float], v: Sequence[float]) -> Optional[float]:
     """Angle (radians, in ``[0, π]``) between two direction vectors.
 
-    Returns ``None`` if either vector is zero (no defined direction).
+    :param u: The first direction.
+    :param v: The second direction.
+    :return: The angle, or ``None`` if either vector is zero (no defined direction).
     """
     au = np.asarray(u, dtype=float)
     av = np.asarray(v, dtype=float)
@@ -146,7 +148,8 @@ def empirical_semivariogram(
 
     edges = np.linspace(0.0, max_h, lag_bins + 1)
     centers = 0.5 * (edges[:-1] + edges[1:])
-    # np.digitize: bin index in 1..lag_bins; clip the rightmost edge into the last bin.
+    # np.digitize over the lag_bins - 1 interior edges gives the bin index 0..lag_bins-1 (h = max_h falls in the
+    # last bin); the clip is only a safeguard.
     bin_idx = np.clip(np.digitize(hs_arr, edges[1:-1], right=False), 0, lag_bins - 1)
 
     gamma = np.full(lag_bins, np.nan)
@@ -181,7 +184,10 @@ def empirical_semivariogram(
 def _initial_slope(
     centers: np.ndarray, gamma: np.ndarray, counts: np.ndarray, n_bins: int = 4
 ) -> float:
-    """Least-squares slope of γ vs lag over the first ``n_bins`` populated bins."""
+    """Least-squares slope of γ vs lag over the first ``n_bins`` populated bins.
+
+    :return: The slope, or ``nan`` with fewer than 2 usable bins.
+    """
     populated = np.where(counts > 0)[0]
     use = populated[:n_bins]
     if use.size < 2:
@@ -203,7 +209,10 @@ def total_variation(sequence: Sequence[float]) -> float:
     """``Σ_k |s_{k+1} − s_k|`` over the finite entries of *sequence*.
 
     Non-finite entries (e.g. the ``-inf`` non-convergence sentinel) are dropped
-    before differencing.  Returns ``nan`` for fewer than 2 finite entries.
+    before differencing.
+
+    :param sequence: A δ-sequence (``None`` entries allowed).
+    :return: The total variation, or ``nan`` for fewer than 2 finite entries.
     """
     vals = [float(s) for s in sequence if s is not None and np.isfinite(s)]
     if len(vals) < 2:
@@ -215,6 +224,7 @@ def total_variation(sequence: Sequence[float]) -> float:
 def median_total_variation(sequences: Sequence[Sequence[float]]) -> Tuple[float, int]:
     """Median total variation over a set of δ-sequences.
 
+    :param sequences: The δ-sequences, one per trajectory.
     :return: ``(median_TV, n_sequences_used)`` — sequences with fewer than 2
         finite points are skipped; ``nan`` median when none qualify.
     """

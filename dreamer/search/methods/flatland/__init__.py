@@ -1,3 +1,7 @@
+"""
+Shared flatland helpers: the 2D/ND chart of a shard's trajectory cone (geometry), the lattice
+walk evaluator, seeding, the process-pool δ evaluation and the discrete local-maximum check.
+"""
 from dreamer._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(__name__, {

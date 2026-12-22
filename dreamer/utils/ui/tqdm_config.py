@@ -3,13 +3,21 @@ from dreamer.utils.logger import Logger
 
 
 class SmartTQDM(tqdm):
-    """Project progress bar: nests (only the top level stays on screen), logs every
-    10 %, and mirrors its count into the run monitor's progress tree (a node per
-    bar, nested under the current stage / shard)."""
+    """
+    Project progress bar: nests (only the top level stays on screen), logs every 10 %, and mirrors its count into
+    the run monitor's progress tree (a node per bar, nested under the current stage / shard).
+    While a bar is open, ``Logger.print_func`` is redirected to ``tqdm.write`` so log lines do not break the bar;
+    :meth:`close` restores it.
+    """
 
     _depth = 0
 
     def __init__(self, *args, **kwargs):
+        """
+        Opens the bar, its monitor node and the logger redirection.
+        :param args: Positional arguments of ``tqdm`` (the first one, when sized, gives the total).
+        :param kwargs: Keyword arguments of ``tqdm``; ``leave`` defaults to True only for the top-level bar.
+        """
         is_top_level = (SmartTQDM._depth == 0)
         SmartTQDM._depth += 1
         if 'leave' not in kwargs:
@@ -38,7 +46,10 @@ class SmartTQDM(tqdm):
 
     def update(self, n=1):
         """
-        Overrides update to force a flush every 10%.
+        Advances the bar, updates the monitor node and writes a debug log line each time another 10 % of the total
+        is done.
+        :param n: Number of steps to add.
+        :return: What ``tqdm.update`` returns (whether the bar was redrawn).
         """
         displayed = super().update(n)
         self._monitor_node.set(done=self.n)
@@ -56,6 +67,10 @@ class SmartTQDM(tqdm):
         return displayed
 
     def __iter__(self):
+        """
+        Iterates like ``tqdm`` and updates the monitor node after each item's loop body ran.
+        :return: Generator over the wrapped iterable.
+        """
         # tqdm's iterator advances ``n`` without calling ``update`` (and writes it
         # back only when it redraws): count here, after each loop body ran.
         node = self._monitor_node
@@ -66,6 +81,9 @@ class SmartTQDM(tqdm):
             node.set(done=done)
 
     def close(self):
+        """
+        Closes the monitor node, leaves the nesting level, restores ``Logger.print_func`` and closes the bar.
+        """
         node = getattr(self, "_monitor_node", None)
         if node is not None:
             node.close()

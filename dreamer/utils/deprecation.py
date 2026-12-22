@@ -23,7 +23,6 @@ def warn_deprecated(name: str, replacement: str, reason: str = LEGACY_REASON) ->
     :param name: The deprecated function or class, as users call it.
     :param replacement: What to use instead.
     :param reason: Why it is deprecated.
-    :return: None.
     """
     warnings.warn(
         f"{name} is deprecated and will be removed in {REMOVAL}: {reason}. Use {replacement} instead.",

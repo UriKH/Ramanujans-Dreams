@@ -4,10 +4,11 @@ v2 shard extraction module.
 Strategy-pattern reimplementation of the shard-finding stage that
 replaces the brute-force lattice scan in
 :mod:`dreamer.extraction.utils.initial_points`.  See
-``context/SHARD_EXTRACTION_PLAN.md`` for the motivating design.
+``context/shard_extraction/SHARD_EXTRACTION_PLAN.md`` for the motivating design.
 
-The old extractor remains the production path; nothing in this package
-is wired into :class:`dreamer.extraction.extractor.ShardExtractor` yet.
+:class:`dreamer.extraction.extractor.ShardExtractor` routes here through
+:class:`ExtractionManager` when ``extraction.STRATEGY`` is ``"auto"``,
+``"exact"`` or ``"heuristic"``; ``"legacy"`` keeps the lattice scan.
 """
 
 from .base import BaseExtractor, ShardMapping, SignEncoding

@@ -1,3 +1,7 @@
+"""
+Raycast trajectory sampler (``SAMPLING_METHOD="raycast"``): conditions the shard's cone, sizes a ball that should
+hold the quota, and grows it until the guide-ray raycaster harvests enough primitive directions.
+"""
 from dreamer.utils.rand import np
 import scipy.special as spc
 from dreamer.extraction.samplers.conditioner import HyperSpaceConditioner
@@ -11,9 +15,20 @@ import math
 
 
 class RaycastPipelineSampler(Sampler):
+    """
+    Samples primitive integer directions of a shard's recession cone with continuous guide rays rounded onto the
+    conditioned lattice (:class:`~dreamer.extraction.samplers.raycaster.RayCastingSamplingMethod`).
+
+    Construction conditions the cone once and estimates the fraction of directions it covers; ``harvest`` then
+    expands the sampling radius until the quota is met (or ``search_config.MAX_SEARCH_RADIUS`` is passed) and keeps
+    the shortest rays within ``search_config.MAX_TRAJECTORY_LENGTH``.
+
+    Known limitation: a cone with no inequality rows left after conditioning (only equalities) yields no rays,
+    because the guide rays' Chebyshev-center LP is unbounded there.
+    """
     def __init__(self, A_prime, *, seed: int = -1):
         """
-        :param A_prime: ``(rows, d_orig)`` constraint matrix of the shard.
+        :param A_prime: ``(rows, d_orig)`` cone matrix of the shard (rows ``r`` mean ``r·v <= 0``).
         :param seed: RNG seed for reproducibility (see
             :func:`dreamer.utils.rand.derive_seed`); ``< 0`` uses OS entropy
             (nondeterministic).  Seeds both the NumPy parts (cone-fraction dart
@@ -43,12 +58,14 @@ class RaycastPipelineSampler(Sampler):
     @staticmethod
     def _estimate_cone_fraction(B: np.ndarray, d_flat: int, samples: int = 500_000, rng=None) -> float:
         """
-        Gaussian Measure Dart Throw.
-        :param B: Bounds matrix
-        :param d_flat: dimension of the flatland space
-        :param samples: number of samples - darts to throw.
+        Estimates the fraction of directions (solid angle) covered by the cone ``B z <= 0`` by throwing uniform
+        random unit vectors (normalised Gaussians).
+        :param B: Inequality matrix of the cone in the sampling space.
+        :param d_flat: Dimension of the sampling space.
+        :param samples: Number of darts to throw.
         :param rng: optional :class:`numpy.random.Generator` for reproducibility;
             ``None`` uses a fresh OS-entropy generator (nondeterministic).
+        :return: The hit fraction, floored at ``1e-7`` (1.0 when ``B`` has no rows).
         """
         if len(B) == 0:
             return 1.0
@@ -71,11 +88,12 @@ class RaycastPipelineSampler(Sampler):
     @staticmethod
     def _calculate_R_max(target_quota: int, fraction: float, d_flat: int) -> float:
         """
-        Calculates the theoretical radius needed to hold the quota.
-        :param target_quota: target quota of points to sample
-        :param fraction: fraction of points to sample
-        :param d_flat: dimension of the flatland space
-        :return R_max: theoretical radius of the hypersphere containing the target quota samples.
+        Calculates the theoretical radius needed to hold the quota: the ``R`` for which the cone's share
+        ``fraction`` of the ``d_flat``-ball volume equals ``target_quota``.
+        :param target_quota: Target number of points.
+        :param fraction: Fraction of directions covered by the cone.
+        :param d_flat: Dimension of the sampling space.
+        :return: The radius ``R_max``.
         """
         numerator = target_quota * spc.gamma((d_flat / 2.0) + 1)
         denominator = fraction * (np.pi ** (d_flat / 2.0))
@@ -86,7 +104,8 @@ class RaycastPipelineSampler(Sampler):
     @staticmethod
     def _verify_uniformity(rays, fraction: float, d_flat: int, rng=None) -> None:
         """
-        Check the generated rays angular uniformity.
+        Check the generated rays' angular uniformity (diagnostic only): logs a warning when the median or mean
+        nearest-neighbour angle of up to 2000 rays is below half the ideal spacing for this cone fraction.
         :param rays: The generated rays
         :param fraction: The fraction of space the cone takes
         :param d_flat: The dimension of the sample space
@@ -162,11 +181,17 @@ class RaycastPipelineSampler(Sampler):
         exact: bool = False,
     ) -> np.ndarray:
         """
-        Harvest samples
-        :param target_func: Target function to compute total expected quota
-        :param guidance_method: Ray sampling guidance method - MCMC or MHS
-        :param exact: If true and target_func is callable, enforce exactly target_func(d_flat) rays.
-        :return: The samples
+        Harvest primitive directions of the cone.
+
+        An integer quota is used literally; a callable's ``target_func(d_flat)`` is scaled by the cone fraction
+        (``* fraction * 1.05``, floor 5) unless ``exact``. The radius starts at ``1.05 * R_max`` and grows by a factor
+        in ``[1.1, 3]`` per round until a round yields the quota or the radius passes
+        ``search_config.MAX_SEARCH_RADIUS``; the shortest rays with norm ``<= search_config.MAX_TRAJECTORY_LENGTH``
+        are kept (shuffled), so fewer than the quota may be returned.
+        :param target_func: An integer quota, or a callable ``d_flat -> quota``.
+        :param guidance_method: Guide-ray walk: ``'mcmc'`` (hit-and-run) or ``'mhs'`` (Metropolis on the sphere).
+        :param exact: If true and target_func is callable, use ``target_func(d_flat)`` without volume scaling.
+        :return: An ``(n, d_orig)`` int64 array of primitive directions, ``n <=`` the quota.
         """
         Z_reduced = self.Z_reduced
         B_reduced = self.B_reduced
@@ -214,6 +239,7 @@ class RaycastPipelineSampler(Sampler):
             ).log()
 
         def finalize_rays(raw_rays, target_rays, max_norm):
+            """Keep the ``target_rays`` shortest rays with norm ``<= max_norm``, shuffled with the sampler's RNG."""
             if len(raw_rays) == 0:
                 return np.empty((0, self.d_orig), dtype=np.int64)
 

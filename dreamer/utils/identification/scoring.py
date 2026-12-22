@@ -42,7 +42,11 @@ def log10_int(x: int) -> float:
 
 @dataclass(frozen=True)
 class IntegerColumn:
-    """A walk column as integers: ``a = v · denominator`` (exact)."""
+    """
+    A walk column as integers: ``a = v · denominator`` (exact).
+    :ivar a: The integer entries.
+    :ivar denominator: The common denominator of the rational column.
+    """
     a: List[int]
     denominator: int
 
@@ -63,17 +67,26 @@ class IntegerColumn:
 
     @cached_property
     def amax(self) -> int:
-        """:return: The largest |a_i| (the column's scale)."""
+        """
+        The column's scale (cached).
+        :return: The largest |a_i|.
+        """
         return max(abs(x) for x in self.a)
 
     @cached_property
     def log10_norm_ratio(self) -> float:
-        """:return: log10(‖a‖₂ / max|a|) (used by the significance count)."""
+        """
+        The column's norm ratio (cached; used by the significance count).
+        :return: log10(‖a‖₂ / max|a|).
+        """
         return 0.5 * log10_int(sum(x * x for x in self.a)) - log10_int(self.amax)
 
     @property
     def k(self) -> int:
-        """:return: Number of entries."""
+        """
+        The column's length.
+        :return: Number of entries.
+        """
         return len(self.a)
 
     def dot(self, coefficients: Sequence[int]) -> int:
@@ -113,20 +126,35 @@ def lint_from_mpf(mpf: tuple, precision: int) -> int:
 
 @lru_cache(maxsize=64)
 def pow10(precision: int) -> int:
-    """:return: 10^P (cached: the same few precisions are used for every candidate of a trajectory)."""
+    """
+    10^P (cached: the same few precisions are used for every candidate of a trajectory).
+    :param precision: P.
+    :return: 10^P.
+    """
     return 10 ** int(precision)
 
 
 @lru_cache(maxsize=64)
 def _pow10_fmpz(precision: int) -> fmpz:
-    """:return: 10^P as a FLINT integer (cached like :func:`pow10`)."""
+    """
+    10^P as a FLINT integer (cached like :func:`pow10`).
+    :param precision: P.
+    :return: 10^P as an ``fmpz``.
+    """
     return fmpz(10) ** int(precision)
 
 
 @dataclass(frozen=True)
 class FormScore:
-    """Score of a form on one column: correct digits of p·v/q·v, whether the precision resolved them, and (only
-    when asked for — it needs a gcd of huge integers) δ and the reduced denominator."""
+    """
+    Score of a form on one column: correct digits of p·v/q·v, whether the precision resolved them, and (only
+    when asked for — it needs a gcd of huge integers) δ and the reduced denominator.
+    :ivar digits: Correct digits of p·v/q·v (≤ P when not resolved).
+    :ivar delta: δ, or None when not requested or the reduced denominator is 1.
+    :ivar resolved: Whether the precision P resolved the error (see the module docstring).
+    :ivar denominator: Reduced denominator Q of p·v / q·v (None when δ was not requested).
+    :ivar den_abs: |q·a| (unreduced).
+    """
     digits: float
     delta: Optional[float]
     resolved: bool
@@ -146,6 +174,7 @@ def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
     :param precision: P.
     :param with_delta: Also compute δ (a gcd of the huge numerator and denominator; skip it while ranking).
     :return: The score; None when q·v = 0.  An unresolved score (``resolved`` False) is a lower bound ≈ P.
+        δ is None also when Q = 1.
     """
     p, q = form
     num, den = column.dot(p), column.dot(q)

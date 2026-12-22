@@ -33,8 +33,10 @@ Design choices:
   coordinate-axis neighbour still improves δ; the certificate climbs any such
   neighbour and guarantees the returned trajectory is a genuine discrete local
   maximum at the resolution.
-* **Non-identified handling (three-stage):** skip the offending probe; after
-  ``GRAD_SKIP_LIMIT`` unproductive steps, length-double; after
+* **Non-identified handling (three-stage):** non-identified probes are skipped
+  (gradient component 0); a step that lands on a non-identified trajectory
+  falls back to the last identified one, and after ``GRAD_SKIP_LIMIT`` such
+  steps the last identified direction is length-doubled; after
   ``GRAD_MAX_DOUBLINGS`` doublings, *diffract* off the wall by drawing a random
   in-cone direction from the last identified trajectory; if that also fails
   ``GRAD_DIFFRACT_TRIES`` times, ``SearchStalled`` is raised.
@@ -72,6 +74,7 @@ class NoInitialIdentification(Exception):
 
     def __init__(self, shard_id: str, constant: Constant):
         """
+        Build the message from the shard and the constant.
         :param shard_id: Id of the shard whose reservoir produced no identification.
         :param constant: The constant that could not be seeded.
         """
@@ -84,7 +87,8 @@ class NoInitialIdentification(Exception):
 
 
 class SearchStalled(Exception):
-    """Raised when the ascent cannot escape an unidentified region of a shard.
+    """
+    Raised when the ascent cannot escape an unidentified region of a shard.
 
     After exhausting the skip / length-doubling / diffraction recovery ladder,
     no identified trajectory can be reached, so the shard search is abandoned.
@@ -92,6 +96,7 @@ class SearchStalled(Exception):
 
     def __init__(self, shard_id: str, constant: Constant, tries: int):
         """
+        Build the message from the shard, the constant and the number of failed attempts.
         :param shard_id: Id of the shard whose search stalled.
         :param constant: The constant being searched when the stall occurred.
         :param tries: Number of diffraction attempts that failed before giving up.
@@ -107,10 +112,11 @@ class SearchStalled(Exception):
 
 
 class GradientAscentSearch(SearchMethod):
-    """Gradient ascent over flatland trajectory directions, single constant."""
+    """Gradient ascent over the flatland trajectory directions of one shard, for a single constant."""
 
     def __init__(self, space: Shard, constant: Constant, use_LIReC: bool = True):
         """
+        Store the shard and the constant (the RNG is re-seeded per :meth:`run`).
         :param space: The shard to search in.
         :param constant: The (single) constant this search optimises δ for.
         :param use_LIReC: Use LIReC to identify constants within the shard.
@@ -124,10 +130,11 @@ class GradientAscentSearch(SearchMethod):
     # ------------------------------------------------------------------
 
     def search(self, starts=None):
-        """Standalone entry point — collect emitted DTOs into a list.
+        """
+        Standalone entry point — run :meth:`run` with an empty store and collect the emitted items into a list.
 
         :param starts: Unused; present for the :class:`SearchMethod` interface.
-        :return: The list of ``(traj_matrix, const_sympy, dto)`` items emitted.
+        :return: The list of ``(None, const_sympy, dto)`` items emitted.
         """
         collected: list = []
         self.run(
@@ -156,33 +163,36 @@ class GradientAscentSearch(SearchMethod):
         initial_trajectory: Optional[Position] = None,
         stats=None,
     ) -> None:
-        """Run gradient ascent for a single constant, emitting DTOs to *sink*.
+        """
+        Run gradient ascent for a single constant, emitting DTOs to *sink*; the best score reached is stored in
+        ``self.best_delta``.
 
         :param constant: The constant whose δ is maximised.
         :param cmf_id: Structural id of the parent CMF.
         :param shard_id: Structural id of the shard being searched.
         :param shard_encoding_str: ±1 sign-encoding string of the shard.
-        :param sink: Callable receiving ``(traj_matrix, const_sympy, dto)`` items.
+        :param sink: Callable receiving ``(None, const_sympy, dto)`` items.
         :param seen_trajectories: On-disk/in-memory trajectory cache (walk reuse).
-        :param handler_cache: Per-shard handler cache for cross-constant walk reuse.
-        :raises NoInitialIdentification: If no reservoir seed identifies *constant*.
+        :param handler_cache: Per-shard handler cache for cross-constant walk reuse; ``None`` creates one.
         :param geom: Pre-built :class:`FlatlandGeometry` for the shard (built once
             per shard by the module, shared across constants).  ``None`` builds it
             here (standalone path).
         :param start: Pre-fetched interior start :class:`Position`.  ``None``
             fetches it here.
-        :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`;
+        :param pool: Optional persistent per-shard eval pool;
             the per-step forward-difference probe batch is walked across worker
             processes.  ``None`` evaluates serially.
         :param initial_trajectory: Optional user-supplied seed direction.  Defaults
             to the shard's ``selected_trajectory``.  When valid (a non-zero recession
             direction) it seeds the optimiser instead of the reservoir; an invalid
             one falls back to reservoir seeding (see :func:`resolve_injected_seed`).
-        :raises SearchStalled: If the recovery ladder cannot reach an identified
-            trajectory after diffraction.
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
+        :raises NoInitialIdentification: If no valid initial trajectory is given and no reservoir seed identifies
+            *constant*.
+        :raises SearchStalled: If the recovery ladder cannot reach an identified
+            trajectory after diffraction.
         """
         if handler_cache is None:
             handler_cache = make_handler_cache()
@@ -292,7 +302,7 @@ class GradientAscentSearch(SearchMethod):
         # move / δ plateau), but Adam combines the per-axis probes into a single
         # step direction, so it can stop at a point where a coordinate-axis ±1
         # neighbour — not aligned with that step — still improves δ.  Finish with
-        # the shared discrete hill-climb so GA returns a genuine ±1 local maximum
+        # the shared discrete hill-climb so the ascent returns a genuine ±1 local maximum
         # at the lattice resolution (the honest "resolution exhausted" stop),
         # climbing any improving neighbour the continuous phase left on the table.
         cur_z, cur_delta = discrete_hill_climb(
@@ -322,7 +332,8 @@ class GradientAscentSearch(SearchMethod):
         geom: FlatlandGeometry,
         pool=None,
     ) -> Tuple[np.ndarray, int]:
-        """Estimate ∇δ by forward differences in angle space.
+        """
+        Estimate ∇δ by forward differences in angle space.
 
         For each coordinate axis the direction ``d`` is rotated by
         ``GRAD_FD_ANGLE`` toward that axis, realized as an integer trajectory and
@@ -380,9 +391,10 @@ class GradientAscentSearch(SearchMethod):
         lr: float,
         max_norm: float,
     ) -> Tuple[Optional[np.ndarray], np.ndarray]:
-        """Apply the optimizer update with backtracking line-search into the cone.
+        """
+        Apply the optimizer update with backtracking line-search into the cone.
 
-        Halves the step a few times until the realized integer direction lies
+        Halves the step up to 4 times (5 tries) until the realized integer direction lies
         inside the shard cone.
 
         :param d: Current real direction.
@@ -414,16 +426,27 @@ class GradientAscentSearch(SearchMethod):
         doubling_count: int,
         max_norm: float,
     ) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray, int, int]:
-        """Advance the non-identified recovery ladder by one stage.
+        """
+        Advance the non-identified recovery ladder by one stage.
 
-        Stage 1 (skip) is handled by the caller (it simply keeps the previous
-        direction).  This method is invoked once the skip budget is spent:
+        * while ``skip_count < GRAD_SKIP_LIMIT`` (stage 1, skip): return to the
+          last identified direction, counters unchanged (the caller bumps
+          ``skip_count`` when a step lands on a non-identified trajectory);
+        * else, while ``doubling_count < GRAD_MAX_DOUBLINGS`` (stage 2): try the
+          length-doubled last identified direction (``z*2``; rejected when it
+          leaves the cone, exceeds ``max_norm`` or does not identify, which still
+          counts as a doubling);
+        * otherwise (stage 3): *diffract* — draw random in-cone directions from the
+          last identified trajectory until one is identified; counters reset.
 
-        * while ``doubling_count < GRAD_MAX_DOUBLINGS``: length-double the last
-          identified direction (``z*2``, capped to ``max_norm``);
-        * otherwise: *diffract* — draw random in-cone directions from the last
-          identified trajectory until one is identified.
-
+        :param geom: Flatland geometry.
+        :param eval_ctx: Evaluation context for :func:`evaluate_in_flatland`.
+        :param shard_id: Shard identifier (for :class:`SearchStalled`).
+        :param constant: The constant being searched.
+        :param last_identified_z: Last flatland direction that identified.
+        :param skip_count: Unproductive steps so far.
+        :param doubling_count: Doublings so far.
+        :param max_norm: Trajectory norm cap (``SEARCH_MAX_TRAJ_LEN``).
         :return: ``(cur_z, cur_delta, d, last_identified_z, skip_count,
             doubling_count)`` for the recovered state.
         :raises SearchStalled: If diffraction exhausts ``GRAD_DIFFRACT_TRIES``.
@@ -470,12 +493,21 @@ class GradientAscentSearch(SearchMethod):
         constant: Constant,
         max_norm: float,
     ) -> Tuple[np.ndarray, float]:
-        """Draw random in-cone directions near the last identified trajectory.
+        """
+        Draw random in-cone directions near the last identified trajectory.
 
-        Each attempt rotates the last identified direction by a random angle into
-        a random plane; the result is realized, checked for cone membership and
-        identification.  The first identified hit is returned.
+        Each attempt rotates the last identified direction by a random angle in
+        ``[GRAD_FD_ANGLE, π/3]`` toward a random direction; the result is realized,
+        checked for cone membership and identification.  The first identified hit
+        is returned.
 
+        :param geom: Flatland geometry.
+        :param eval_ctx: Evaluation context for :func:`evaluate_in_flatland`.
+        :param last_identified_z: Last flatland direction that identified.
+        :param shard_id: Shard identifier (for :class:`SearchStalled`).
+        :param constant: The constant being searched.
+        :param max_norm: Trajectory norm cap.
+        :return: ``(z, score)`` of the first identified direction.
         :raises SearchStalled: If all ``GRAD_DIFFRACT_TRIES`` attempts fail.
         """
         cfg = search_config
@@ -501,9 +533,15 @@ class GradientAscentSearch(SearchMethod):
         shard_id: str,
         constant: Constant,
     ) -> np.ndarray:
-        """Pick the first reservoir trajectory (ascending L2 norm) that identifies.
+        """
+        Pick the first of ``GRAD_RESERVOIR_SIZE`` reservoir trajectories (ascending L2 norm) that identifies.
 
+        :param geom: Flatland geometry.
+        :param eval_ctx: Evaluation context for :func:`evaluate_in_flatland`.
+        :param shard_id: Shard identifier (for the exception).
+        :param constant: The constant to identify.
         :raises NoInitialIdentification: If no sampled trajectory identifies the constant.
+        :return: The flatland seed vector.
         """
         trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
             search_config.GRAD_RESERVOIR_SIZE

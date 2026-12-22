@@ -28,7 +28,10 @@ _GUARD_DIGITS = 10
 
 
 def _rss_bytes() -> Optional[int]:
-    """:return: Resident memory of this process in bytes, or None when psutil is unavailable."""
+    """
+    Resident memory of this process (for the memory report of an evaluation).
+    :return: Resident memory of this process in bytes, or None when psutil is unavailable (or fails).
+    """
     try:
         import psutil
         return psutil.Process().memory_info().rss
@@ -38,15 +41,23 @@ def _rss_bytes() -> Optional[int]:
 
 @dataclass
 class _Entry:
+    """
+    One cached constant value.
+    :ivar mpf: The value as a binary float tuple (``_mpf_`` of a sympy Float), with guard digits.
+    :ivar digits: The largest P it serves exactly.
+    """
     mpf: tuple
     digits: int
 
 
 class ConstantCache:
-    """One high-precision value per constant; round(L·10^P) for every P up to the largest evaluated."""
+    """
+    One high-precision value per constant; round(L·10^P) for every P up to the largest evaluated.
+    """
 
     def __init__(self, growth: float = 1.5, memory_budget_bytes: int = 100 * 2 ** 20):
         """
+        Creates an empty cache.
         :param growth: When a larger P is needed, evaluate at max(P, growth·P_max).
         :param memory_budget_bytes: Report an evaluation that grows the process by more than this.
         """
@@ -56,10 +67,16 @@ class ConstantCache:
 
     @staticmethod
     def _key(constant: sp.Expr) -> str:
+        """
+        Cache key of a constant: the ``srepr`` of its sympy expression.
+        :param constant: The constant.
+        :return: The key.
+        """
         return sp.srepr(sp.sympify(constant))
 
     def precision(self, constant: sp.Expr) -> int:
         """
+        The precision a constant is cached at.
         :param constant: The constant.
         :return: The largest P served without re-evaluating (0 when not cached).
         """
@@ -68,7 +85,8 @@ class ConstantCache:
 
     def lint(self, constant: sp.Expr, precision: int) -> int:
         """
-        round(L·10^P), from the cached value when it is precise enough.
+        round(L·10^P), from the cached value when it is precise enough; otherwise the constant is re-evaluated at
+        P (first time) or max(P, growth·P_max) and the cached value replaced.
         :param constant: The constant (sympy expression).
         :param precision: P.
         :return: Lint with |Lint − L·10^P| ≤ 1.
@@ -82,6 +100,13 @@ class ConstantCache:
         return lint_from_mpf(entry.mpf, int(precision))
 
     def _evaluate(self, constant: sp.Expr, digits: int) -> _Entry:
+        """
+        Evaluates a constant at ``digits`` (+ guard digits) and logs a warning when the evaluation grew the process's
+        memory by more than the budget.
+        :param constant: The constant (sympy expression).
+        :param digits: The precision P the entry must serve.
+        :return: The new entry.
+        """
         before = _rss_bytes()
         value = high_precision(sp.sympify(constant), int(digits) + _GUARD_DIGITS)
         after = _rss_bytes()
@@ -96,11 +121,16 @@ class ConstantCache:
         return _Entry(mpf=value._mpf_, digits=int(digits))
 
     def nbytes(self) -> int:
-        """:return: Approximate bytes held by the cached mantissas."""
+        """
+        Memory held by the cache.
+        :return: Approximate bytes held by the cached mantissas.
+        """
         return sum((int(e.mpf[1]).bit_length() + 7) // 8 for e in self._entries.values())
 
     def clear(self) -> None:
-        """Drop every cached value."""
+        """
+        Drop every cached value.
+        """
         self._entries.clear()
 
 
@@ -108,7 +138,10 @@ _WORKER_CACHE: Optional[ConstantCache] = None
 
 
 def worker_cache() -> ConstantCache:
-    """:return: This process's constant cache (created on first use)."""
+    """
+    The per-process cache.
+    :return: This process's constant cache (created on first use).
+    """
     global _WORKER_CACHE
     if _WORKER_CACHE is None:
         _WORKER_CACHE = ConstantCache()

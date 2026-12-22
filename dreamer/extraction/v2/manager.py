@@ -44,41 +44,6 @@ Strategy = Literal["auto", "exact", "heuristic"]
 class ExtractionManager:
     """
     Routes between exact and heuristic extractors.
-
-    :param strategy: ``"auto"``, ``"exact"`` or ``"heuristic"``.
-    :param timeout_seconds: Wall-clock cap on the exact strategy in
-        ``"auto"`` mode.  Ignored otherwise.
-    :param exact: Optional pre-built :class:`LrslibExtractor`.  Built
-        lazily on first use in ``"auto"``/``"exact"`` modes if omitted.
-    :param heuristic: Optional pre-built :class:`RayShootingExtractor`.
-    :param exact_unbounded_check: Forwarded to a lazily-built
-        :class:`LrslibExtractor` (``"lp"`` or ``"lrs"``).
-    :param heuristic_refine: Forwarded to a lazily-built
-        :class:`RayShootingExtractor` as ``refine_witnesses`` -- MILP-polish
-        far-out shard witnesses to the L1-minimal integer point.
-    :param heuristic_refine_threshold: Forwarded as ``refine_l1_threshold``
-        -- only witnesses with L1 norm above this are refined.
-    :param heuristic_refine_workers: Forwarded as ``refine_workers`` --
-        process count for the refinement MILPs.
-    :param heuristic_workers: Forwarded as ``workers`` -- process count for
-        the ray-shooting phases (result is independent of it).
-    :param heuristic_parallel_after_seconds: Forwarded as
-        ``parallel_after_seconds``.
-    :param heuristic_seed: Forwarded as ``seed`` (``None`` = nondeterministic).
-    :param heuristic_num_rays: Forwarded as ``num_rays`` (optional sample
-        ceiling; ``None`` = unlimited).
-    :param heuristic_max_seconds: Forwarded as ``max_seconds`` (wall-clock
-        budget for the shoot; ``None`` = no cap).
-    :param heuristic_missing_mass: Forwarded as ``missing_mass`` (the
-        Good-Turing missing-mass stop threshold).
-    :param heuristic_face_aligned: Forwarded as ``face_aligned`` -- run the
-        face-aligned phase to reach tube/slab cells.
-    :param heuristic_face_subsets: Forwarded as ``face_subsets``.
-    :param heuristic_face_offsets: Forwarded as ``face_offsets``.
-    :param symmetry: Optional :class:`SymmetryStrategy` (canonical
-        teleportation).  Forwarded to both extractors; ``None`` (default)
-        disables symmetry reduction.
-    :raises ValueError: If ``strategy`` is unknown.
     """
 
     def __init__(
@@ -104,6 +69,44 @@ class ExtractionManager:
         heuristic_seed: Optional[int] = 0,
         symmetry: Optional[SymmetryStrategy] = None,
     ):
+        """
+        :param strategy: ``"auto"``, ``"exact"`` or ``"heuristic"``.
+        :param timeout_seconds: Wall-clock cap on the exact strategy in
+            ``"auto"`` and ``"exact"`` modes.  Ignored for ``"heuristic"``.
+        :param exact: Optional pre-built :class:`LrslibExtractor`.  Built
+            lazily on first use in ``"auto"``/``"exact"`` modes if omitted.
+        :param heuristic: Optional pre-built :class:`RayShootingExtractor`.
+        :param exact_unbounded_check: Forwarded to a lazily-built
+            :class:`LrslibExtractor` (``"lp"`` or ``"lrs"``).
+        :param exact_num_workers: Forwarded to a lazily-built
+            :class:`LrslibExtractor` as ``num_workers``.
+        :param heuristic_refine: Forwarded to a lazily-built
+            :class:`RayShootingExtractor` as ``refine_witnesses`` -- MILP-polish
+            far-out shard witnesses to the L1-minimal integer point.
+        :param heuristic_refine_threshold: Forwarded as ``refine_l1_threshold``
+            -- only witnesses with L1 norm above this are refined.
+        :param heuristic_refine_workers: Forwarded as ``refine_workers`` --
+            process count for the refinement MILPs.
+        :param heuristic_workers: Forwarded as ``workers`` -- process count for
+            the ray-shooting phases (result is independent of it).
+        :param heuristic_parallel_after_seconds: Forwarded as
+            ``parallel_after_seconds``.
+        :param heuristic_seed: Forwarded as ``seed`` (``None`` = nondeterministic).
+        :param heuristic_num_rays: Forwarded as ``num_rays`` (optional sample
+            ceiling; ``None`` = unlimited).
+        :param heuristic_max_seconds: Forwarded as ``max_seconds`` (wall-clock
+            budget for the shoot; ``None`` = no cap).
+        :param heuristic_missing_mass: Forwarded as ``missing_mass`` (the
+            Good-Turing missing-mass stop threshold).
+        :param heuristic_face_aligned: Forwarded as ``face_aligned`` -- run the
+            face-aligned phase to reach tube/slab cells.
+        :param heuristic_face_subsets: Forwarded as ``face_subsets``.
+        :param heuristic_face_offsets: Forwarded as ``face_offsets``.
+        :param symmetry: Optional :class:`SymmetryStrategy` (canonical
+            teleportation).  Forwarded to both extractors; ``None`` (default)
+            disables symmetry reduction.
+        :raises ValueError: If ``strategy`` is unknown.
+        """
         if strategy not in ("auto", "exact", "heuristic"):
             raise ValueError(
                 f"Unknown strategy {strategy!r}; expected "
@@ -133,8 +136,10 @@ class ExtractionManager:
         """
         Run the configured strategy on the arrangement.
 
+        :param hyperplanes: Canonical hyperplanes (their order is the encoding bit order).
         :raises RuntimeError: If ``"exact"`` is selected and the exact
             extractor cannot complete, or passes ``timeout_seconds``.
+        :return: One integer witness per found unbounded shard.
         """
         if self.strategy == "heuristic":
             return self._get_heuristic().extract(hyperplanes)
@@ -146,7 +151,9 @@ class ExtractionManager:
         """The exact extractor under the ``timeout_seconds`` deadline; no fallback (exact can progress too slowly to
         ever finish on a big arrangement, so it must not hang the run).
 
+        :param hyperplanes: Canonical hyperplanes.
         :raises RuntimeError: On the deadline, with the salvaged shard count and what to change.
+        :return: The exact extractor's shard mapping.
         """
         try:
             return self._get_exact().extract(hyperplanes, deadline=time.time() + self.timeout_seconds)
@@ -160,13 +167,17 @@ class ExtractionManager:
     def _auto_extract(self, hyperplanes: List[Hyperplane]) -> ShardMapping:
         """
         Try exact under a cooperative wall-clock deadline; fall back to
-        heuristic on timeout or any failure.  Construction-time errors
-        (e.g. missing ``lrs`` binary) also trigger the fallback.
+        heuristic on timeout or any failure.  A missing ``lrs`` binary at
+        construction (``FileNotFoundError``) also triggers the fallback.
+        On a timeout the heuristic's shards are united with exact's partial
+        result (exact's witnesses win for cells both found).
 
         Runs synchronously: the exact extractor self-aborts at the
         deadline (raising :class:`ExtractionTimeout`), so there is no
         runaway background thread to wait on and the heuristic starts
         immediately.
+        :param hyperplanes: Canonical hyperplanes.
+        :return: The combined shard mapping.
         """
         try:
             exact = self._get_exact()
@@ -204,6 +215,9 @@ class ExtractionManager:
         return {**heuristic_result, **partial}
 
     def _get_exact(self) -> LrslibExtractor:
+        """
+        :return: The exact extractor, built on first use from the ``exact_*`` settings.
+        """
         if self._exact is None:
             self._exact = LrslibExtractor(
                 unbounded_check=self._exact_unbounded_check,
@@ -213,6 +227,9 @@ class ExtractionManager:
         return self._exact
 
     def _get_heuristic(self) -> RayShootingExtractor:
+        """
+        :return: The heuristic extractor, built on first use from the ``heuristic_*`` settings.
+        """
         if self._heuristic is None:
             self._heuristic = RayShootingExtractor(
                 num_rays=self._heuristic_num_rays,

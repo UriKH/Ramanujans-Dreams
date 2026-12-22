@@ -1,10 +1,16 @@
+"""
+Numba-compiled integer GCD helpers used to test and enforce primitivity of integer trajectories.
+"""
 from numba import njit
 
 
 @njit(cache=True)
 def gcd_recursive(a: int, b: int) -> int:
     """
-    Computes GCD of a and b
+    Computes the GCD of two integers with the iterative Euclidean algorithm (named "recursive" for history only).
+    :param a: First integer.
+    :param b: Second integer.
+    :return: ``gcd(a, b)``; the sign follows Python's ``%`` (callers pass non-negative values).
     """
     while b:
         a, b = b, a % b
@@ -14,8 +20,9 @@ def gcd_recursive(a: int, b: int) -> int:
 @njit(cache=True)
 def get_gcd_of_array(arr) -> int:
     """
-    Calculates GCD of a vector.
-    Returns 1 immediately if any pair gives 1.
+    Calculates the GCD of the absolute values of an integer vector, returning 1 as soon as a prefix GCD reaches 1.
+    :param arr: A 1D integer array.
+    :return: The GCD of the entries (0 for an empty or all-zero vector).
     """
     d = len(arr)
     if d == 0:

@@ -26,7 +26,11 @@ MAX_SHIFT = 1000
 
 
 def _base_pair():
-    """(ψ₁(1/3), ψ₁(2/3)) as arb balls at the current ``ctx.prec``."""
+    """
+    (ψ₁(1/3), ψ₁(2/3)) as arb balls at the current ``ctx.prec``, from the ₄F₃ series and the reflection formula
+    in the module docstring.
+    :return: The pair (ψ₁(1/3), ψ₁(2/3)).
+    """
     from flint import arb
 
     quarter = arb(1) / 4
@@ -38,11 +42,12 @@ def _base_pair():
 
 
 def trigamma_third(p: int, q: int):
-    """ψ₁(p/q) for q = 3 and p not divisible by 3, as an arb ball at the current ``ctx.prec``.
-
+    """
+    ψ₁(p/q) for q = 3 and p not divisible by 3, as an arb ball at the current ``ctx.prec``.
     :param p: Numerator (any sign).
     :param q: Denominator; must be 3 after reducing p/q.
     :raises ValueError: if p/q does not reduce to denominator 3, or the integer shift exceeds :data:`MAX_SHIFT`.
+    :return: ψ₁(p/q) as an arb ball.
     """
     from flint import arb, fmpq
 

@@ -4,8 +4,9 @@ HybridSPSAMod — search-stage module driving :class:`HybridSPSASearch`.
 Mirrors :class:`GradientAscentMod` (the modern DTO/JSONL pipeline): for each
 unique shard (deduplicated by ``shard_id`` across all constants) it opens a
 ``worker_pool`` writing ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` and runs the
-hybrid SPSA + Adam ascent **once per identified constant**.  A constant whose
-reservoir produces no initial identification is logged and skipped; unlike
+hybrid SPSA + Adam ascent **once per identified constant**, then the micro-climb
+finalization and the shard consolidation pass.  A constant whose reservoir
+produces no initial identification is logged and skipped; unlike
 gradient ascent, the hybrid method never raises a stall (the discrete fallback
 always terminates at a well-defined discrete local maximum).
 """
@@ -50,6 +51,7 @@ class HybridSPSAMod(SearcherModScheme):
 
     def __init__(self, priorities, use_LIReC: bool = True):
         """
+        Register the module with its searchables.
         :param priorities: ``Dict[Constant, List[Shard]]`` — shards that passed
             analysis for each constant.
         :param use_LIReC: Whether to use LIReC for constant identification.
@@ -64,7 +66,7 @@ class HybridSPSAMod(SearcherModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
-        """Run the search over all unique shards."""
+        """Run the search over all unique shards, one after another."""
         if not self.searchables:
             return
 
@@ -92,7 +94,12 @@ class HybridSPSAMod(SearcherModScheme):
         shard: Shard,
         identified_consts: List[Constant],
     ) -> None:
-        """Run the hybrid SPSA + Adam ascent for each identified constant of a shard."""
+        """
+        Run the hybrid SPSA + Adam ascent for each identified constant of a shard, then the micro-climb
+        finalization and the consolidation pass.
+        :param shard: The shard.
+        :param identified_consts: Constants the shard passed analysis for.
+        """
         cmf_id, shard_id, shard_encoding_str = derive_cmf_and_shard_ids(shard)
         Logger(
             f"Starting Hybrid SPSA search on shard {shard_id} (cmf={cmf_id})",

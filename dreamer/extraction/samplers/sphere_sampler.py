@@ -1,3 +1,6 @@
+"""
+Sampler of primitive integer points in a ball, used for whole-space (unconstrained) shards.
+"""
 from dreamer.extraction.utils.fast_gcd import get_gcd_of_array
 from dreamer.utils.rand import np
 from .sampler import Sampler
@@ -11,8 +14,10 @@ from typing import Callable
 @njit(cache=True)
 def check_points(points, R_sq):
     """
-    Filters a batch of points.
-    :return: A boolean mask: true if (Norm <= R and GCD == 1) else false
+    Filters a batch of integer points to the non-zero primitive points inside the ball.
+    :param points: ``(n, d)`` integer array.
+    :param R_sq: Squared ball radius.
+    :return: A boolean mask: ``True`` where ``0 < ||p||^2 <= R_sq`` and ``gcd(p) == 1``.
     """
     n, d = points.shape
     mask = np.zeros(n, dtype=np.bool_)
@@ -32,13 +37,14 @@ def check_points(points, R_sq):
 
 class PrimitiveSphereSampler(Sampler):
     """
-    Utility class for sampling primitive points in a hypersphere.
+    Samples distinct primitive integer points approximately uniformly in a ``d``-dimensional ball whose radius is sized to
+    hold the requested number of primitive points.
     """
 
     def __init__(self, d, batch_size=100_000, *, seed: int = -1):
         """
-        :param d: dimensions of the sphere
-        :param batch_size: number of points to sample per batch
+        :param d: Dimension of the ball.
+        :param batch_size: Number of candidate points drawn per batch.
         :param seed: RNG seed for reproducibility (see :func:`dreamer.utils.rand.derive_seed`);
             ``< 0`` uses OS entropy (nondeterministic).
         """
@@ -48,9 +54,10 @@ class PrimitiveSphereSampler(Sampler):
 
     def compute_radius(self, n_samples):
         """
-        Calculates the minimal Radius R to contain n_samples primitive points.
-        :param n_samples: Number of primitive points in the hypersphere.
-        :return: The hypersphere radius.
+        Estimates the radius of a ball holding ``n_samples`` primitive points: the ball volume times the density of
+        primitive points ``1/zeta(d)``, with a 20% safety margin, rounded up.
+        :param n_samples: Number of primitive points the ball should hold.
+        :return: The ball radius.
         """
         # Vol_unit = pi^(d/2) / gamma(d/2 + 1)
         vol_unit_ball = (np.pi ** (self.d / 2.0)) / gamma(self.d / 2.0 + 1.0)
@@ -59,6 +66,14 @@ class PrimitiveSphereSampler(Sampler):
         return np.ceil(R * 1.2)   # make sure to take a big enough buffer
 
     def harvest(self, compute_n_samples: Callable[[int], int] | int, exact: bool = True):
+        """
+        Samples distinct primitive integer points in the ball: uniform points of the continuous ball, jittered by
+        ``U(-0.5, 0.5)`` per coordinate and rounded, kept when non-zero, inside the ball and primitive.
+        :param compute_n_samples: An integer quota, or a callable ``d -> quota`` (no volume scaling: the whole space
+            is sampled).
+        :param exact: Truncate to the quota (the loop already stops at the quota, so this is a no-op in practice).
+        :return: An ``(n_samples, d)`` int64 array of distinct primitive points (empty when the quota is <= 0).
+        """
         n_samples = compute_n_samples if type(compute_n_samples) is int else compute_n_samples(self.d)
         if n_samples <= 0:
             return np.empty((0, self.d), dtype=np.int64)

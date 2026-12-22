@@ -29,6 +29,9 @@ class TimeLimitExceeded(BaseException):
     """Raised inside a :func:`time_limit` block when its limit passes (not an ``Exception``, see the module doc)."""
 
     def __init__(self, seconds: float):
+        """
+        :param seconds: The limit that passed (kept as ``self.seconds``).
+        """
         super().__init__(f"time limit of {seconds:g} s exceeded")
         self.seconds = seconds
 
@@ -37,7 +40,10 @@ _warned_unavailable = False
 
 
 def _warn_unavailable(seconds: float) -> None:
-    """One warning event per process: the limit cannot be enforced here."""
+    """
+    One warning event per process: the limit cannot be enforced here.
+    :param seconds: The limit that is not enforced.
+    """
     global _warned_unavailable
     if _warned_unavailable:
         return
@@ -53,9 +59,11 @@ def _warn_unavailable(seconds: float) -> None:
 
 @contextmanager
 def time_limit(seconds: Optional[float]) -> Iterator[None]:
-    """Raise :class:`TimeLimitExceeded` in the body when it runs longer than *seconds*.
-
+    """
+    Raise :class:`TimeLimitExceeded` in the body when it runs longer than *seconds*.
+    Without ``SIGALRM`` or outside the main thread the body runs unlimited (one warning event per process).
     :param seconds: The limit; ``None`` or ``<= 0`` means no limit.
+    :raises TimeLimitExceeded: When the body is still running after *seconds*.
     """
     if seconds is None or seconds <= 0:
         yield
@@ -74,6 +82,11 @@ def time_limit(seconds: Optional[float]) -> Iterator[None]:
     old_handler = signal.getsignal(signal.SIGALRM)
 
     def _on_alarm(signum, frame):
+        """
+        SIGALRM handler: raise our limit, or pass the signal to the outer handler when its timer was the earlier one.
+        :param signum: The signal number.
+        :param frame: The interrupted frame.
+        """
         if not active[0]:
             return                                    # the body finished; a late tick is not an error
         if outer_first and callable(old_handler):
