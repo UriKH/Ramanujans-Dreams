@@ -95,6 +95,35 @@ _SEED_FIELDS = (
 )
 
 
+#: One R36 self-check: the best-δ row of one (shard, constant, form).
+VerifyTask = namedtuple("VerifyTask", ["jsonl_path", "cmf_name", "record", "constant"])
+
+#: Stored-row fields the self-check needs.
+_VERIFY_FIELDS = (
+    "trajectory_id", "constant", "start_point", "direction", "walk_type", "delta", "identified", "p_vector",
+    "q_vector", "projection_column", "delta_depth", "identify_digits",
+)
+
+
+@releases_task_memory
+def _verify_task(task: "VerifyTask"):
+    """Stage-pool task: walk one identified row deeper and check its form (R36, :func:`verify_row`).
+
+    :return: The patch, or :class:`TaskError`.
+    """
+    from dreamer.post_process.verify_forms import verify_row
+    try:
+        cmf = stage_extra("cmf_lookup", {})[task.cmf_name]
+        start, direction = reconstruct_positions(cmf, task.record)
+        depth = int(task.record["delta_depth"] * post_process_config.VERIFY_DEPTH_FACTOR) + 1
+        handler = TrajectoryAttributesHandler.from_cmf(cmf, direction, start, walk_depth=depth,
+                                                       walk_type=task.record.get("walk_type"))
+        return verify_row(handler, task.record, task.constant, post_process_config.VERIFY_DEPTH_FACTOR,
+                          post_process_config.VERIFY_MARGIN_DIGITS)
+    except Exception as e:  # noqa: BLE001 — one bad row must not abort the stage
+        return TaskError(task.record.get("trajectory_id"), str(e))
+
+
 @releases_task_memory
 def _tier3_task(task: "Tier3Task"):
     """Stage-pool task: compute the stale Tier-3 attributes of one stored row.
@@ -159,6 +188,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         # with no new attributes).  Compute first so graphs see fresh metrics.
         if post_process_config.TIER3_ATTRIBUTES:
             self._compute_attributes_stage()
+        if post_process_config.VERIFY_FORMS:
+            self._verify_forms_stage()
         self._graphing_stage()
 
     def _compute_attributes_stage(self) -> None:
@@ -172,45 +203,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         ).log()
 
 
-        dir_path = sys_config.EXPORT_SEARCH_RESULTS
-        if not os.path.isdir(dir_path):
-            Logger(
-                f"No search results directory at {dir_path}; skipping post-process.",
-                Logger.Levels.warning,
-            ).log()
-            return
-
-        # Restrict to shards that survived analysis (i.e. live in
-        # ``self.priorities``).  Extraction may have produced JSONLs for
-        # shards that didn't pass the identification threshold, but Tier-3
-        # attributes on those are wasted work — we only want to spend the
-        # compute budget on shards downstream stages actually care about.
-        # Duplicate shards (same id under multiple constants) are scanned
-        # once; the JSONL records carry per-constant attributes so all
-        # constants are still covered.
-        shard_paths: List[str] = []
-        seen_ids: set = set()
-        suffix = '.' + Formats.JSONL.value
-        for shards in self.priorities.values():
-            for shard in shards:
-                try:
-                    _, shard_id, _ = derive_cmf_and_shard_ids(shard)
-                except Exception as e:
-                    Logger(
-                        f"Skipping shard with unresolvable id during post-process: {e}",
-                        Logger.Levels.warning,
-                    ).log()
-                    continue
-                if shard_id in seen_ids:
-                    continue
-                seen_ids.add(shard_id)
-                path = os.path.join(dir_path, shard_id + suffix)
-                if not os.path.isfile(path):
-                    # Analyzer didn't write a JSONL for this shard — nothing
-                    # to patch.  Quiet skip (a missing file isn't an error).
-                    continue
-                shard_paths.append(path)
-
+        shard_paths = self._shard_paths()
         if not shard_paths:
             return
 
@@ -254,6 +247,92 @@ class Tier3PostProcessModV1(PostProcessModScheme):
                     ).log()
                     continue
                 write_jsonl_line(res, writer.sink(task.jsonl_path))
+
+    def _shard_paths(self) -> List[str]:
+        """The JSONL files of the shards that survived analysis (each shard once; missing files skipped).
+
+        :return: Paths, possibly empty.
+        """
+        dir_path = sys_config.EXPORT_SEARCH_RESULTS
+        if not os.path.isdir(dir_path):
+            Logger(
+                f"No search results directory at {dir_path}; skipping post-process.",
+                Logger.Levels.warning,
+            ).log()
+            return []
+
+        # Restrict to shards that survived analysis (i.e. live in
+        # ``self.priorities``).  Extraction may have produced JSONLs for
+        # shards that didn't pass the identification threshold, but Tier-3
+        # attributes on those are wasted work — we only want to spend the
+        # compute budget on shards downstream stages actually care about.
+        # Duplicate shards (same id under multiple constants) are scanned
+        # once; the JSONL records carry per-constant attributes so all
+        # constants are still covered.
+        shard_paths: List[str] = []
+        seen_ids: set = set()
+        suffix = '.' + Formats.JSONL.value
+        for shards in self.priorities.values():
+            for shard in shards:
+                try:
+                    _, shard_id, _ = derive_cmf_and_shard_ids(shard)
+                except Exception as e:
+                    Logger(
+                        f"Skipping shard with unresolvable id during post-process: {e}",
+                        Logger.Levels.warning,
+                    ).log()
+                    continue
+                if shard_id in seen_ids:
+                    continue
+                seen_ids.add(shard_id)
+                path = os.path.join(dir_path, shard_id + suffix)
+                if not os.path.isfile(path):
+                    # Analyzer didn't write a JSONL for this shard — nothing
+                    # to patch.  Quiet skip (a missing file isn't an error).
+                    continue
+                shard_paths.append(path)
+
+        return shard_paths
+
+    def _verify_forms_stage(self) -> None:
+        """R36: deep-walk self-check of every distinct identified form (see :mod:`dreamer.post_process.verify_forms`).
+
+        One task per (shard, constant, form), on the form's best-δ row; each result is a patch (``verified`` and its
+        numbers); a failure is also a ``form_verification_failed`` warning event.  Nothing is deleted.
+        """
+        from dreamer.post_process.verify_forms import failure_message, rows_to_verify
+        Logger(Logger.buffer_print(sys_config.LOGGING_BUFFER_SIZE, 'Post-process: form verification', '='),
+               Logger.Levels.message).log()
+        tasks: List[VerifyTask] = []
+        for path in self._shard_paths():
+            merged = load_seen_trajectories(path, omit_values_over=SLIM_VALUE_CHARS)
+            for record in rows_to_verify(merged or {}):
+                if record.get("cmf_id") not in self._cmf_lookup:
+                    continue
+                tasks.append(VerifyTask(path, record.get("cmf_id"), {k: record.get(k) for k in _VERIFY_FIELDS},
+                                        self._constant_sympy(record)))
+        if not tasks:
+            return
+        failed = 0
+        workers = min(total_core_budget(), len(tasks))
+        with StagePool(workers=workers, extra={"cmf_lookup": self._cmf_lookup}) as pool, \
+                BufferedJsonlWriter() as writer:
+            for task, res in zip(tasks, SmartTQDM(pool.imap(_verify_task, tasks), total=len(tasks),
+                                                  desc='Verifying forms: ', **sys_config.TQDM_CONFIG)):
+                if isinstance(res, TaskError):
+                    Logger(f"Form verification error for trajectory {str(task.record.get('trajectory_id'))[:8]}…: "
+                           f"{res.message}", Logger.Levels.warning).log()
+                    continue
+                write_jsonl_line(res, writer.sink(task.jsonl_path))
+                msg = failure_message(task.record, res)
+                if msg is not None:
+                    failed += 1
+                    Logger.event("form_verification_failed", msg, Logger.Levels.warning,
+                                 trajectory_id=task.record.get("trajectory_id"), constant=task.record.get("constant"),
+                                 verify_depth=res.get("verify_depth"), verify_digits=res.get("verify_digits"),
+                                 verify_expected_digits=res.get("verify_expected_digits"))
+        Logger(f"Form verification: {len(tasks) - failed} of {len(tasks)} forms passed.",
+               Logger.Levels.info if not failed else Logger.Levels.warning).log()
 
     def _graphing_stage(self) -> None:
         """Run the configured post-process graphs (no-op when none enabled)."""

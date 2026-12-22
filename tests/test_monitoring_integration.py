@@ -190,9 +190,10 @@ def test_monitored_system_run(monkeypatch, tmp_path):
     # Final progress tree: stages → bar → shard → pool-free inner bar.
     snap = json.load(open(os.path.join(run_dir, "status.json")))
     names = [t["name"] for t in snap["tasks"]]
-    assert names == ["loading", "analysis", "search"]
+    # The tree keeps the latest stages; the post-process stage runs by default (form self-check, R36).
+    assert names[-3:] == ["analysis", "search", "postprocess"]
     assert all(t["status"] == "done" for t in snap["tasks"])
-    bar = snap["tasks"][-1]["children"][0]
+    bar = snap["tasks"][names.index("search")]["children"][0]
     assert bar["name"] == "Searching in shards" and bar["done"] == 2 and bar["total"] == 2
     shard_node = bar["children"][-1]
     assert shard_node["name"] == "shard s1 / log(2)" and shard_node["status"] == "done"
