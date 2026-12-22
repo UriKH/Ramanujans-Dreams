@@ -242,6 +242,24 @@ class TestVanishingEntryFallback:
             tuple(sp.Rational(x) for x in shifted.start_point)
         assert shifted.trajectory_id != orig.trajectory_id
 
+    def test_shifted_start_row_fingerprints_use_the_trajectory_walk_type(self, monkeypatch):
+        """A type-1 trajectory under a type-2 global setting: the shifted-start row's Tier-1 and attribute
+        fingerprints are those of its own walk type (as on the original row), not of the global setting."""
+        from dreamer.utils.storage.trajectory_attributes import computed_fingerprints, tier1_config_fingerprint
+        monkeypatch.setattr(config.search, "DEFAULT_USES_INV_T", False)    # global: type 2
+        k = _handler().traj_size()
+        self._fail_first(monkeypatch, k)
+        h = _handler()                                                     # the trajectory itself: type 1
+        rows = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
+                                     start=h._start_point, direction=h._trajectory, constants=[sp.log(2)],
+                                     extra_metrics=("gcd_slope",))
+        assert len(rows) == 2
+        orig, shifted = rows
+        assert shifted.walk_type == orig.walk_type == 1
+        assert shifted.config_fingerprint == tier1_config_fingerprint(shifted.walk_depth, walk_type=1)
+        assert shifted.config_fingerprint != tier1_config_fingerprint(shifted.walk_depth)
+        assert shifted.extra["fingerprints"] == computed_fingerprints(shifted.extra, shifted.walk_depth, 1)
+
     def test_real_vanishing_ray_tries_everything_then_alerts(self, monkeypatch):
         """Gompertz off-plane ray (−1,0,−1) from (1,1,0) (an entry → 0, the ray converges to a rational): not identified;
         other columns and the shifted start fail too → a warning naming the trajectory ("direction") and the entries."""

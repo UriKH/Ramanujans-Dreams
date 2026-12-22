@@ -508,7 +508,7 @@ def build_trajectory_dtos(
             s_delta, s_p, s_q, s_ided, s_extra = shifted.compute_for_constant(
                 c_sympy, sync_attributes=row_attrs, info=s_info)
             if s_extra:
-                s_extra["fingerprints"] = computed_fingerprints(s_extra, int(shifted.walk_depth()))
+                s_extra["fingerprints"] = computed_fingerprints(s_extra, int(shifted.walk_depth()), walk_type)
             dtos.append(TrajectoryDTO(
                 trajectory_id=derive_trajectory_id(shard_id, cmf_name, shard_encoding_str, s_start, dir_t),
                 cmf_id=cmf_id, shard_id=shard_id, constant=c_name, start_point=s_start, direction=dir_t,
@@ -516,7 +516,7 @@ def build_trajectory_dtos(
                 p_vector=tuple(_pq_to_jsonsafe(x) for x in s_p) if s_p else None,
                 q_vector=tuple(_pq_to_jsonsafe(x) for x in s_q) if s_q else None,
                 walk_type=walk_type, walk_depth=int(shifted.walk_depth()),
-                config_fingerprint=tier1_config_fingerprint(shifted.walk_depth()),
+                config_fingerprint=tier1_config_fingerprint(shifted.walk_depth(), walk_type=walk_type),
                 projection_column=shifted.projection_column(),
                 identify_reason=s_info.get("identify_reason"), delta_depth=s_info.get("delta_depth"),
                 identify_digits=s_info.get("identify_digits"), identify_excess=s_info.get("identify_excess"),
