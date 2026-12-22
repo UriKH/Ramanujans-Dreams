@@ -8,10 +8,13 @@ Coverage:
   - the base log vanishes between the check and the rotation (another run rotated it):
     no error, the other run's archive is kept, a fresh log is started;
   - the chosen archive index is taken meanwhile: the existing archive is not overwritten;
-  - real processes: 8 runs call ``start_run`` at the same moment, none fails, no archive lost.
+  - real processes: 8 runs call ``start_run`` at the same moment, none fails, no archive lost
+    (one attempt; the two deterministic tests above pin the fix).
 """
 
 import multiprocessing as mp
+
+import pytest
 
 from dreamer.configs.logging import logging_config
 from dreamer.utils import logger as logger_mod
@@ -33,17 +36,25 @@ def _reset_logger_runtime_state():
     Logger.print_func = print
 
 
-def _enable(path):
-    logging_config.GENERATE_LOGS = True
-    logging_config.LOG_FILENAME = str(path)
+@pytest.fixture(autouse=True)
+def _fresh_logger_after():
+    """Do not leave a file handler on a temp path for later tests."""
+    yield
+    _reset_logger_runtime_state()
+
+
+def _enable(path, monkeypatch):
+    monkeypatch.setattr(logging_config, "GENERATE_LOGS", True)
+    monkeypatch.setattr(logging_config, "LOG_FILENAME", str(path))
     _reset_logger_runtime_state()
 
 
 def test_base_log_rotated_by_another_run_meanwhile(tmp_path, monkeypatch):
+    """R35: run.log vanishing between the check and the rotation raises nothing and keeps the other archive."""
     import os.path
     log = tmp_path / "run.log"
     (tmp_path / "run.log.1").write_text("previous run\n")      # the other run archived it ...
-    _enable(log)
+    _enable(log, monkeypatch)
     real_exists = os.path.exists
     stale = {"left": 1}
 
@@ -61,9 +72,10 @@ def test_base_log_rotated_by_another_run_meanwhile(tmp_path, monkeypatch):
 
 
 def test_archive_index_taken_meanwhile_is_not_overwritten(tmp_path, monkeypatch):
+    """R35: an archive index taken by another run meanwhile is not overwritten; our log is still archived."""
     log = tmp_path / "run.log"
     log.write_text("previous run\n")
-    _enable(log)
+    _enable(log, monkeypatch)
 
     def other_run_archives_at_1(base):
         (tmp_path / "run.log.1").write_text("other run's archive\n")
@@ -88,19 +100,18 @@ def _start(path, barrier, q):
 
 
 def test_simultaneous_runs_in_one_folder(tmp_path):
+    """R35 end to end: 8 processes call start_run at the same moment; none fails, the previous log survives."""
     ctx = mp.get_context("spawn")
-    for attempt in range(3):
-        log = tmp_path / f"a{attempt}" / "run.log"
-        log.parent.mkdir()
-        log.write_text("previous run\n")
-        n = 8
-        barrier, q = ctx.Barrier(n), ctx.Queue()
-        procs = [ctx.Process(target=_start, args=(str(log), barrier, q)) for _ in range(n)]
-        for p in procs:
-            p.start()
-        results = [q.get(timeout=120) for _ in procs]
-        for p in procs:
-            p.join(30)
-        assert results == ["ok"] * n, results
-        texts = [p.read_text() for p in log.parent.glob("run.log*")]
-        assert sum(t == "previous run\n" for t in texts) >= 1     # the previous log survives
+    log = tmp_path / "run.log"
+    log.write_text("previous run\n")
+    n = 8
+    barrier, q = ctx.Barrier(n), ctx.Queue()
+    procs = [ctx.Process(target=_start, args=(str(log), barrier, q)) for _ in range(n)]
+    for p in procs:
+        p.start()
+    results = [q.get(timeout=120) for _ in procs]
+    for p in procs:
+        p.join(30)
+    assert results == ["ok"] * n, results
+    texts = [p.read_text() for p in log.parent.glob("run.log*")]
+    assert sum(t == "previous run\n" for t in texts) >= 1

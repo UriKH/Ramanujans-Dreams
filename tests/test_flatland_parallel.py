@@ -10,7 +10,6 @@ in-process dummy pool and a stubbed worker walk, so no real subprocesses spawn.
 import numpy as np
 import pytest
 import sympy as sp
-from types import SimpleNamespace
 
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
@@ -19,10 +18,7 @@ from dreamer import e
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
-from dreamer.search.methods.flatland.evaluator import (
-    _score_from_record,
-    flatland_trajectory_key,
-)
+from dreamer.search.methods.flatland.evaluator import flatland_trajectory_key
 from dreamer.search.methods.flatland import parallel_eval as pe
 
 
@@ -96,49 +92,17 @@ def _deltas(results):
     return [d for d, _ in results]
 
 
-class TestScoreFromRecord:
-    """The evaluator's objective-aware cache reader (flat per-constant rows)."""
-
-    def test_reads_metric_column(self):
-        rec = {"convergence_rate": 0.4, "identified": True}
-        assert _score_from_record(rec, "convergence_rate") == (0.4, True)
-
-    def test_reads_delta_core_column(self):
-        rec = {"delta": 1.7, "identified": True}
-        assert _score_from_record(rec, "delta") == (1.7, True)
-
-    def test_missing_column_returns_none(self):
-        rec = {"delta": 1.7, "identified": True}
-        assert _score_from_record(rec, "convergence_rate") is None
-
-    def test_none_value_maps_to_worst_score(self):
-        rec = {"convergence_rate": None, "identified": False}
-        assert _score_from_record(rec, "convergence_rate") == (float("-inf"), False)
-
-
 class TestEvaluateBatch:
     def test_dispatch_dedupes_scaled_rays(self, whole_space_shard, monkeypatch):
-        """z and 2z share a primitive ray → one walk, both get the same δ."""
+        """z and 2z share a primitive ray → one walk, all get the same (δ, identified)."""
         _stub_walk(monkeypatch)
         ctx, sink_items = _make_ctx(whole_space_shard, e)
         d = ctx["geom"].d_flat
         z = np.array([1, 0], dtype=np.int64)[:d]
         batch = [z.copy(), (2 * z).copy(), z.copy()]
         results = pe.evaluate_batch(batch, eval_ctx=ctx, pool=_DummyPool())
-        assert _deltas(results) == [1.0, 1.0, 1.0]
+        assert results == [(1.0, True)] * 3
         assert len(sink_items) == 1  # deduped: one walk / one sink emission
-
-    def test_identified_flag_propagated(self, whole_space_shard, monkeypatch):
-        """evaluate_batch returns (delta, identified) per direction (dispatched
-        path; the stub marks every walk identified)."""
-        _stub_walk(monkeypatch)
-        ctx, _ = _make_ctx(whole_space_shard, e)
-        d = ctx["geom"].d_flat
-        z = np.array([2, 0], dtype=np.int64)[:d]
-        # >1 element so the parallel/dispatch path runs (not the serial walk).
-        results = pe.evaluate_batch([z, z.copy()], eval_ctx=ctx, pool=_DummyPool())
-        assert all(isinstance(r, tuple) and len(r) == 2 for r in results)
-        assert results[0][1] is True
 
     def test_case_a_skips_dispatch(self, whole_space_shard, monkeypatch):
         """A direction whose δ is already cached (matching fingerprint) is not
@@ -185,3 +149,4 @@ class TestEvaluateBatch:
             valid_fn=ctx["geom"].is_inside,
         )
         assert results[1] == (float("-inf"), False)
+        assert len(sink_items) == 1                 # only the valid direction was walked

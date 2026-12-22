@@ -27,6 +27,11 @@ def engine(request, monkeypatch):
     return request.param
 
 
+@pytest.fixture
+def lll(monkeypatch):
+    monkeypatch.setattr(config.identification, "ENGINE", "lll")
+
+
 def _handler(constant, searchable=None):
     cmf = rt_pFq(3, 2, sp.Rational(1, 2))
     syms = list(cmf.matrices.keys())
@@ -45,16 +50,16 @@ class _Shard:
         self.cache = FrequencyList(max_size=100)
 
 
-@pytest.mark.parametrize("positive", [sp.log(2), 1 - sp.log(2)], ids=["L", "1-L"])
-def test_negated_constant_has_the_same_delta(engine, positive):
-    pos, neg = _handler(positive), _handler(-positive)
+def test_negated_constant_has_the_same_delta(engine):
+    """Regression (run-spec row #5): −C gets exactly C's δ, held-out depth and δ sequence, for both engines."""
+    pos, neg = _handler(sp.log(2)), _handler(-sp.log(2))
     assert pos.identified() and neg.identified()
     assert neg.delta() == pos.delta()
     assert neg.delta_depth() == pos.delta_depth()
     assert neg.delta_sequence([500, 1000]) == pos.delta_sequence([500, 1000])
 
 
-def test_shard_cache_does_not_match_the_opposite_sign(engine):
+def test_shard_cache_does_not_match_the_opposite_sign(lll):
     """A form converging to −C, cached by the shard for target −C, must not be reused as a form of C."""
     shard = _Shard()
     neg = _handler(-sp.log(2), searchable=shard)

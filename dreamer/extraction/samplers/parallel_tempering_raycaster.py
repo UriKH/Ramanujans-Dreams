@@ -37,6 +37,8 @@ from dreamer.extraction.samplers.conditioner import HyperSpaceConditioner
 from dreamer.extraction.samplers.raycast_sampler import RaycastPipelineSampler
 from dreamer.extraction.samplers.sampler import Sampler
 from dreamer.extraction.samplers.discrete_raycaster import (
+    _bank_insert,
+    _bank_table_size,
     _gcd_abs,
     _scale_jump,
     NarrowConeError,
@@ -117,6 +119,7 @@ def _pt_mcmc_walk(
 
     harvest = np.zeros((quota, d_orig), dtype=np.int64)
     harvest_unit = np.zeros((quota, d_orig), dtype=np.float64)
+    bank_table = np.full(_bank_table_size(quota), -1, dtype=np.int64)
     harvest_count = 0
     total_proposed = 0
     total_accepted = 0
@@ -303,16 +306,7 @@ def _pt_mcmc_walk(
                         v_int[ii] = np.int64(np.round(v_prop[ii]))
                     g = _gcd_abs(v_int)
                     if g == 1:
-                        is_new = True
-                        if harvest_count > 0:
-                            same = True
-                            for ii in range(d_orig):
-                                if harvest[harvest_count - 1, ii] != v_int[ii]:
-                                    same = False
-                                    break
-                            if same:
-                                is_new = False
-                        if is_new:
+                        if _bank_insert(harvest, bank_table, harvest_count, v_int):
                             for ii in range(d_orig):
                                 harvest[harvest_count, ii] = v_int[ii]
                                 harvest_unit[harvest_count, ii] = v_prop[ii] / norm_prop
@@ -601,9 +595,8 @@ class ParallelTemperingSampler(Sampler):
             ).log()
             return np.empty((0, self.d_orig), dtype=np.int64)
 
-        # 2. Strip the trailing zero rows of the fixed-size buffer and drop any
-        #    non-consecutive duplicates the walk may have re-banked (the kernel only
-        #    dedups against the immediately-previous harvest).
+        # 2. Strip the trailing zero rows of the fixed-size buffer (the kernel banks distinct
+        #    directions only; np.unique also sorts them, the order the norm sort below refines).
         valid_harvest = np.unique(harvest[:count], axis=0)
         n_unique = int(valid_harvest.shape[0])
 

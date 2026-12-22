@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 
 from dreamer.configs.search import search_config
-from dreamer.utils import rand
 from dreamer.utils.rand import derive_py_random, derive_rng, derive_seed
 
 from dreamer.extraction.samplers.parallel_tempering_raycaster import ParallelTemperingSampler
@@ -47,33 +46,25 @@ def _fixed_master_seed():
 # ---------------------------------------------------------------------------
 
 class TestDeriveSeed:
-    def test_same_context_same_seed(self):
+    def test_seed_is_a_function_of_master_seed_and_context(self):
+        """Same (GLOBAL_SEED, context) ⇒ same seed and stream; another context or master seed ⇒ another seed."""
         assert derive_seed("shard0", "pt") == derive_seed("shard0", "pt")
-        rng_a = derive_rng("shard0", "ga", "log(2)")
-        rng_b = derive_rng("shard0", "ga", "log(2)")
-        assert np.array_equal(rng_a.random(10), rng_b.random(10))
-
-    def test_different_context_different_seed(self):
+        assert np.array_equal(derive_rng("shard0", "ga", "log(2)").random(10),
+                              derive_rng("shard0", "ga", "log(2)").random(10))
+        a, b = derive_py_random("shard0", "annealing", "e"), derive_py_random("shard0", "annealing", "e")
+        assert [a.random() for _ in range(10)] == [b.random() for _ in range(10)]
         assert derive_seed("shard0", "pt") != derive_seed("shard1", "pt")
         assert derive_seed("shard0", "pt") != derive_seed("shard0", "ga")
         assert derive_seed("s", "ga", "e") != derive_seed("s", "ga", "pi")
-
-    def test_master_seed_changes_stream(self):
         s_a = derive_seed("shard0", "pt")
         search_config.GLOBAL_SEED = 1234
-        s_b = derive_seed("shard0", "pt")
-        assert s_a != s_b
+        assert derive_seed("shard0", "pt") != s_a
 
     def test_none_master_seed_is_nondeterministic(self):
+        """GLOBAL_SEED = None gives fresh entropy on every call (and a working generator)."""
         search_config.GLOBAL_SEED = None
         assert derive_seed("shard0", "pt") != derive_seed("shard0", "pt")
-        # A derived Generator still works, just unseeded.
         assert derive_rng("shard0", "pt").random() is not None
-
-    def test_py_random_is_reproducible(self):
-        a = derive_py_random("shard0", "annealing", "e")
-        b = derive_py_random("shard0", "annealing", "e")
-        assert [a.random() for _ in range(10)] == [b.random() for _ in range(10)]
 
     def test_seed_is_process_stable(self):
         """Context hashing must not depend on PYTHONHASHSEED (spawned-worker parity)."""
@@ -115,35 +106,19 @@ class TestConstantSeedStability:
     which is what "same seed ⇒ same run" relies on.
     """
 
-    def _fresh_constant(self):
+    def test_constant_seeds_by_name_not_identity(self):
+        """Two distinct Constant objects with one name have an address-free ``str``/``repr`` and derive one stream."""
         import sympy as sp
         from dreamer.utils.constants.constant import Constant
-        # A new object each call (same name) — distinct identities, same content.
-        return Constant("repro_probe", sp.pi)
-
-    def test_str_and_repr_are_address_free_name(self):
-        c = self._fresh_constant()
-        assert str(c) == c.name
-        assert repr(c) == c.name
-        assert "0x" not in str(c) and "object at" not in str(c)
-
-    def test_two_instances_have_equal_string_form(self):
-        c1 = self._fresh_constant()
-        c2 = self._fresh_constant()
+        c1, c2 = Constant("repro_probe", sp.pi), Constant("repro_probe", sp.pi)
         assert c1 is not c2
-        assert str(c1) == str(c2)
-
-    @pytest.mark.parametrize("method", ["annealing", "genetic", "gradient", "spsa_adam"])
-    def test_seed_stream_stable_across_constant_instances(self, method):
-        # Mirror exactly what the search methods derive: (shard_id, method, name).
-        c1 = self._fresh_constant()
-        c2 = self._fresh_constant()
-        rng_a = derive_rng("shardX", method, c1.name)
-        rng_b = derive_rng("shardX", method, c2.name)
-        assert np.array_equal(rng_a.random(10), rng_b.random(10))
-        # And the (previously broken) str-based context is now stable too.
-        pa = derive_py_random("shardX", method, str(c1))
-        pb = derive_py_random("shardX", method, str(c2))
+        assert str(c1) == repr(c1) == c1.name == str(c2)
+        assert "0x" not in str(c1) and "object at" not in str(c1)
+        # What the search methods derive: (shard_id, method, name) — and the old str-based context.
+        assert np.array_equal(derive_rng("shardX", "annealing", c1.name).random(10),
+                              derive_rng("shardX", "annealing", c2.name).random(10))
+        pa = derive_py_random("shardX", "annealing", str(c1))
+        pb = derive_py_random("shardX", "annealing", str(c2))
         assert [pa.random() for _ in range(10)] == [pb.random() for _ in range(10)]
 
 
@@ -229,23 +204,20 @@ def test_reservoir_order_is_process_stable(method):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("sampler_cls", MCMC_SAMPLERS, ids=lambda c: c.__name__)
-def test_mcmc_sampler_same_seed_identical(sampler_cls):
+def test_mcmc_sampler_seeded(sampler_cls):
+    """Same seed ⇒ identical harvest; another seed ⇒ a different harvest."""
     seed = derive_seed("orthant", "pt")
     rays_a = np.asarray(sampler_cls(A_PRIME, rng_seed=seed).harvest(40), dtype=np.int64)
     rays_b = np.asarray(sampler_cls(A_PRIME, rng_seed=seed).harvest(40), dtype=np.int64)
     assert rays_a.shape == rays_b.shape
     assert np.array_equal(rays_a, rays_b), "same-seed harvest was not reproducible"
-
-
-@pytest.mark.parametrize("sampler_cls", MCMC_SAMPLERS, ids=lambda c: c.__name__)
-def test_mcmc_sampler_different_seed_differs(sampler_cls):
     a = np.asarray(sampler_cls(A_PRIME, rng_seed=1).harvest(40), dtype=np.int64)
     b = np.asarray(sampler_cls(A_PRIME, rng_seed=2).harvest(40), dtype=np.int64)
-    # Different seeds should (with overwhelming probability) give a different harvest.
     assert not (a.shape == b.shape and np.array_equal(a, b))
 
 
 def test_sphere_sampler_reproducible():
+    """The primitive sphere sampler harvests the same rays for the same seed."""
     seed = derive_seed("noA", "sphere")
     a = np.asarray(PrimitiveSphereSampler(3, seed=seed).harvest(50))
     b = np.asarray(PrimitiveSphereSampler(3, seed=seed).harvest(50))

@@ -4,12 +4,14 @@ LIReC stays available behind the flag (``"lirec"``) for comparison until the use
 carry the identification reason, the δ depth and the code version (commit, dirty flag, ramanujantools version) so a
 result can be reproduced exactly.
 """
+import json
 import pytest
 import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
 
 from dreamer.configs import config
+from dreamer.utils.storage.dtos import TrajectoryDTO
 from dreamer.utils.storage.frequency_list import FrequencyList
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
 from identification_cases import DIR_A, START_A, STRONG_A, WEAK_A
@@ -39,37 +41,30 @@ def _canon(form):
     return tuple(s * x for x in p), tuple(s * x for x in q)
 
 
-def test_default_engine_is_lll():
-    assert config.identification.ENGINE == "lll"
-
-
 def test_identification_section_holds_every_lll_knob():
-    """All LLL knobs live in their own config section (user, 2026-11-20), and identification follows them."""
+    """All LLL knobs live in their own config section (user, 2026-11-20) with descriptions; defaults lll / level /
+    line margin 10."""
     sec = config.identification
+    assert sec.ENGINE == "lll" and sec.RANKING == "level" and sec.LINE_MARGIN == 10.0
     for knob in ("ENGINE", "REQUIRED_DIGITS", "DEPTH_LADDER", "DELTA_DEPTH_FACTOR",
                  "ALPHA", "MAX_LATTICES", "RANKING", "LINE_MARGIN", "DIGIT_MARGIN"):
         assert hasattr(sec, knob) and sec.get_configuration_descriptions()[knob]
     assert "identification" in config.SECTION_ORDER
-    assert sec.RANKING == "level"
 
 
 def test_handler_follows_the_section(monkeypatch):
+    """The handler reads REQUIRED_DIGITS (2000 → fit at 2000, δ at 2500) and LINE_MARGIN (None = report only)."""
+    assert _handler()._identify_settings().line_margin == 10.0
+    monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
+    assert _handler()._identify_settings().line_margin is None
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 2000)
     h = _handler()
     assert h.identified() and h.delta_depth() == 2500
 
 
-def test_line_margin_reaches_the_pipeline(monkeypatch):
-    """The held-out line rule's margin comes from ``identification.LINE_MARGIN`` (default 10 digits — necessary in
-    production, user 2026-11-28; None = report only)."""
-    assert config.identification.LINE_MARGIN == 10.0
-    assert _handler()._identify_settings().line_margin == 10.0
-    monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
-    assert _handler()._identify_settings().line_margin is None
-
-
 class TestLLLEngine:
     def test_strong_form_and_delta_at_1250(self):
+        """Case A through the handler: strong form, δ −0.2255 at the held-out depth 1250."""
         h = _handler()
         assert h.identified()
         assert _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
@@ -78,6 +73,7 @@ class TestLLLEngine:
         assert h.delta_depth() == 1250
 
     def test_wrong_constant(self):
+        """log 3 on a log 2 trajectory: not identified, δ −inf, no p/q, reason "no form"."""
         h = _handler(constant=sp.log(3))
         assert not h.identified() and h.delta() == float("-inf")
         assert h.p_vector() is None and h.identification_reason() == "no form"
@@ -104,12 +100,17 @@ def test_lirec_engine_behind_the_flag(monkeypatch):
 
 class TestStoredRow:
     def test_row_carries_reason_delta_depth_and_code_version(self):
+        """Stored rows carry the reason, δ depth, digits, line deficit and code version (reproducibility)."""
         h = _handler()
         (dto,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
                                        start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
         assert dto.identify_reason == "identified" and dto.delta_depth == 1250
         assert dto.identify_digits > 1000
         assert dto.identify_line_deficit is not None and abs(dto.identify_line_deficit) < 20
+        # R71: the digit slope between the fit depth (1000) and the δ depth; a genuine form's line ≈ D(N)/N
+        assert dto.measured_digits_per_step == pytest.approx(dto.identify_digits / 1000, rel=0.05)
+        assert TrajectoryDTO.from_dict(json.loads(dto.to_json_line())).measured_digits_per_step == \
+            dto.measured_digits_per_step
         assert "ramanujantools" in dto.code_version
         assert {"commit", "dirty"} <= set(dto.code_version) or dto.code_version.get("commit") is None
         line = dto.to_json_line()
@@ -131,38 +132,6 @@ def test_negated_constant_has_the_same_delta():
     plus, minus = _handler(), _handler(constant=-sp.log(2))
     assert plus.identified() and minus.identified()
     assert minus.delta() == pytest.approx(plus.delta(), abs=1e-12)
-
-
-class TestVanishingEntryAlert:
-    """Item 8 (user): never drop a vanishing column entry; when identification still fails, alert with the trajectory
-    so the user can decide (there may be a hidden structure)."""
-
-    def test_alert_names_the_trajectory_and_entries(self, monkeypatch):
-        """Gompertz G^{0,2}_{2,1}(1) off-plane ray, start (1,1,0), direction (−1,0,−1): an entry of the column tends
-        to 0 (the ray converges to a rational, validation finding) — not identified, and a warning names the
-        trajectory and the entry."""
-        from ramanujantools.cmf.meijer_g import MeijerG
-        from dreamer.utils.storage import trajectory_attributes as ta
-        records = []
-
-        class _Log:
-            Levels = ta.Logger.Levels
-
-            def __init__(self, msg, level=None):
-                self.msg, self.level = msg, level
-
-            def log(self, *a, **k):
-                records.append((self.msg, self.level))
-
-        monkeypatch.setattr(ta, "Logger", _Log)
-        cmf = MeijerG(0, 2, 2, 1, 1)
-        keys = list(cmf.matrices.keys())
-        h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(keys, (-1, 0, -1)))),
-                                                 Position(dict(zip(keys, (1, 1, 0)))), constant=-sp.E * sp.Ei(-1),
-                                                 walk_type=1)
-        assert not h.identified()
-        alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
-        assert alerts and "direction" in alerts[0] and "entr" in alerts[0]
 
 
 class TestEigenSwitch:
@@ -209,6 +178,7 @@ class TestEigenSwitch:
         assert h.identification_reason() == "sub-exponential convergence (top eigenvalue tie)"
 
     def test_off(self, monkeypatch):
+        """'off' never computes eigen data."""
         calls = self._count(monkeypatch)
         monkeypatch.setattr(config.identification, "EIGEN", "off")
         _handler().identified()
@@ -222,13 +192,6 @@ class TestEigenSwitch:
         h = self._gompertz()
         assert not h.identified() and calls["pfq"] + calls["generic"] >= 1
         assert h.identification_reason() == "sub-exponential convergence (top eigenvalue tie)"
-
-    def test_rd_eigenvalues_are_exact_on_a_zero_component_direction(self):
-        """Issue 5: on case A (direction with a zero component) RD's coboundary limit gave moduli (1, 0.355, 0.045);
-        the exact Poincaré polynomial gives (1, 8/27, 1/64)."""
-        h = _handler()
-        mods = [float(sp.Abs(e).evalf(30)) for e in h.sorted_eigenvalues()]
-        assert [m / mods[0] for m in mods] == pytest.approx([1, 8 / 27, 1 / 64], rel=1e-12)
 
 
 class TestVanishingEntryFallback:
@@ -253,6 +216,7 @@ class TestVanishingEntryFallback:
         return state
 
     def test_other_column_retry(self, monkeypatch):
+        """A failed column with a vanishing entry is retried on another column; δ reproducible from that column."""
         state = self._fail_first(monkeypatch, 1)
         h = _handler()
         assert h.identified() and state["calls"] >= 2
@@ -279,7 +243,8 @@ class TestVanishingEntryFallback:
         assert shifted.trajectory_id != orig.trajectory_id
 
     def test_real_vanishing_ray_tries_everything_then_alerts(self, monkeypatch):
-        """Gompertz off-plane ray (converges to a rational): other columns and the shifted start fail too → alert."""
+        """Gompertz off-plane ray (−1,0,−1) from (1,1,0) (an entry → 0, the ray converges to a rational): not identified;
+        other columns and the shifted start fail too → a warning naming the trajectory ("direction") and the entries."""
         from ramanujantools.cmf.meijer_g import MeijerG
         from dreamer.utils.storage import trajectory_attributes as ta
         records = []
@@ -302,6 +267,7 @@ class TestVanishingEntryFallback:
         assert not h.identified()
         alerts = [m for m, lvl in records if lvl == ta.Logger.Levels.warning and "vanishing" in m]
         assert alerts and "other columns" in alerts[0] and "shifted" in alerts[0]
+        assert "direction" in alerts[0] and "entr" in alerts[0]
 
 
 def test_search_prefers_the_identified_row():

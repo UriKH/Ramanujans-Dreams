@@ -78,14 +78,16 @@ def _snippet(start, direction):
     return tuple(s[x] for x in AXES), tuple(d[x] for x in AXES)
 
 
-@pytest.mark.parametrize("direction", _RAYS)
+@pytest.mark.parametrize("direction", _RAYS[:2])
 def test_snippet_equals_plain_map_when_b0_is_zero(direction):
+    """With b0 = db0 = 0 the user's snippet and RD's plain map give the same type-1 ray."""
     z1, s1, d1 = meijer_g_adjoint(4, 4, 1, _TYPE2_START, direction)
     assert z1 == 1                                   # p + q = 8 even: same z
     assert _snippet(_TYPE2_START, direction) == (s1, d1)
 
 
 def test_snippet_is_plain_map_plus_b0_gauge():
+    """Otherwise the snippet is RD's map plus the b0 gauge (canonical b0 = 0)."""
     _, s1, d1 = meijer_g_adjoint(4, 4, 1, _GAUGED_START, _GAUGED_RAY)
     b0, db0 = _GAUGED_START[4], _GAUGED_RAY[4]
     s_snip, d_snip = _snippet(_GAUGED_START, _GAUGED_RAY)

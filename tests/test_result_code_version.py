@@ -29,6 +29,7 @@ def fresh_cache(monkeypatch):
 
 
 def test_workers_write_the_parents_code_version(fresh_cache, monkeypatch):
+    """A spawned pool worker reports the parent's commit, not one it reads from its own dreamer copy."""
     monkeypatch.setattr(run_environment, "code_version", lambda *a: {"commit": "parent-sha", "dirty": False})
     pool_context()  # every package pool is made from this context
     with cf.ProcessPoolExecutor(1, mp_context=mp.get_context("spawn")) as ex:
@@ -38,5 +39,6 @@ def test_workers_write_the_parents_code_version(fresh_cache, monkeypatch):
 
 
 def test_unreadable_git_leaves_commit_out(fresh_cache, monkeypatch):
+    """Without readable git the code version has no ``commit`` key (instead of a wrong one)."""
     monkeypatch.setattr(run_environment, "code_version", lambda *a: {})
     assert "commit" not in run_environment.result_code_version()

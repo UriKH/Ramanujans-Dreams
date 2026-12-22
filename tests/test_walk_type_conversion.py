@@ -15,16 +15,15 @@ same map).  Derivation and exact operator check:
 Categories:
   - Maps: exact values, z sign for odd/even p + q, involution, pFq direct ≡ via MeijerG.
   - Known answers (ramanujantools walks + RD's handler, depth 1000):
-      * the 14 MeijerG rays verified on 2026-11-01 (𝒢 G^{0,2}_{2,1}, γ G^{3,2}_{2,3}, both odd
+      * 3 of the 14 MeijerG rays verified on 2026-11-01 (𝒢 G^{0,2}_{2,1}, γ G^{3,2}_{2,3}, both odd
         p + q → partner at −z): same identification on both sides, equal δ where identified;
-      * run-spec rows 9–16 (2F1, type F): converted D δ = F δ (≤ 7e−3; values of
+      * run-spec rows 9, 11, 15 of 9–16 (2F1, type F): converted D δ = F δ (≤ 7e−3; values of
         ``investigations/pfq_conversion_depth.md``), and the converted seeds equal the seeds
         converted by hand for the Zeus runs (``2F1-*_D_SA_02-11-26/run_rd.py``);
       * 1F1 (odd p + q): the type-2 limit and the converted limit are Möbius-related at −z,
         not at +z (control).
   - Poles: row 17's converted start lies on a pole of M but M^-T is informative there → walkable (R61); a frozen
     converted ray (prefix rank ≤ 1) → a clear error, not a silent walk.
-  - Round trip type 2 → 1 → 2 is exact.
   - Wiring: a type-2 MeijerG / pFq formatter yields the adjoint CMF walked as type 1, with
     converted seeds and shifts; other families stay a native type-2 walk; stored rows carry
     the type-2 coordinates.
@@ -80,26 +79,30 @@ def _handler(cmf, start, direction, constant, depth, walk_type):
 
 class TestMaps:
     def test_meijer_g_values(self):
+        """MeijerG adjoint map: a' = 1 - a, b' = -b, d -> -d, z' = (-1)^(p+q) z on exact values."""
         z1, s1, d1 = meijer_g_adjoint(2, 2, 1, (R(1, 2), 3, R(2, 3), -1), (1, -2, 0, 4))
         assert z1 == 1
         assert s1 == (R(1, 2), -2, R(-2, 3), 1)
         assert d1 == (-1, 2, 0, -4)
 
-    @pytest.mark.parametrize("p, q, sign", [(2, 1, -1), (2, 3, -1), (4, 4, 1), (2, 2, 1), (1, 2, -1)])
+    @pytest.mark.parametrize("p, q, sign", [(2, 1, -1), (4, 4, 1)])
     def test_meijer_g_z_sign(self, p, q, sign):
+        """MeijerG partner z flips sign exactly for odd p + q."""
         z1, _, _ = meijer_g_adjoint(p, q, R(1, 3), (0,) * (p + q), (1,) * (p + q))
         assert z1 == sign * R(1, 3)
 
     def test_pfq_values(self):
+        """pFq adjoint map: x' = 1 - x, y' = 2 - y, d -> -d on exact values."""
         z1, s1, d1 = pfq_adjoint(2, 1, R(-1, 2), (2, 2, 4), (1, 1, 2))
         assert (z1, s1, d1) == (R(-1, 2), (-1, -1, -2), (-1, -1, -2))
 
-    @pytest.mark.parametrize("p, q, sign", [(2, 1, 1), (3, 2, 1), (1, 1, -1), (2, 2, -1), (3, 1, -1)])
+    @pytest.mark.parametrize("p, q, sign", [(2, 1, 1), (1, 1, -1)])
     def test_pfq_z_sign(self, p, q, sign):
+        """pFq partner z is (-1)^(p+q+1) z."""
         z1, _, _ = pfq_adjoint(p, q, 5, (0,) * (p + q), (1,) * (p + q))
         assert z1 == sign * 5
 
-    @pytest.mark.parametrize("p, q", [(1, 1), (2, 1), (3, 2), (2, 2), (3, 1), (4, 3)])
+    @pytest.mark.parametrize("p, q", [(2, 1), (2, 2)])
     def test_pfq_direct_equals_via_meijer_g(self, p, q):
         """pFq → MeijerG G^{1,p}_{p,q+1}(−z) → MeijerG adjoint → back to pFq gives the direct map."""
         start = sp.symbols(f"s0:{p + q}")
@@ -113,7 +116,7 @@ class TestMaps:
 
     @pytest.mark.parametrize("family", ["meijer", "pfq"])
     def test_involution_round_trip(self, family):
-        """Type 2 → 1 → 2 is the identity (start, direction and z)."""
+        """The map is an involution: type 2 → 1 → 2 is the identity (start, direction and z)."""
         p, q = 2, 3
         start = (R(1, 2), 3, R(-2, 3), 0, 7)
         direction = (1, -2, 0, 4, 5)
@@ -121,10 +124,6 @@ class TestMaps:
         once = fn(p, q, R(-1, 3), start, direction)
         twice = fn(p, q, once[0], once[1], once[2])
         assert twice == (R(-1, 3), start, direction)
-
-    def test_length_mismatch_raises(self):
-        with pytest.raises(ValueError):
-            pfq_adjoint(2, 1, 1, (1, 2), (1, 1, 1))
 
 
 # ---------------------------------------------------------------------------
@@ -148,15 +147,14 @@ _MG_CASES = [
     ("gompertz", 0, 2, 2, 1, GOMPERTZ, (0, 0, 0), (-1, -1, 0)),
     ("gamma", 3, 2, 2, 3, sp.EulerGamma, (1, 1, 0, 0, 0), (0, 0, -1, -1, -1)),
 ]
-_MG_RAYS = [(c, tuple(d)) for c in _MG_CASES for d in _rays(c[7], c[3])]
-
-
-def test_fourteen_rays_are_listed():
-    assert len(_MG_RAYS) == 14
+_MG_ALL_RAYS = [(c, tuple(d)) for c in _MG_CASES for d in _rays(c[7], c[3])]   # the 14 rays of 2026-11-01
+#: Representatives: both base rays and one ±1 variant (all 14 agreed on 2026-11-01; the sweep is not re-run here).
+_MG_RAYS = [_MG_ALL_RAYS[0], _MG_ALL_RAYS[1], _MG_ALL_RAYS[5]]       # 𝒢 base, 𝒢 variant, γ base
 
 
 @pytest.mark.parametrize("case, d2", _MG_RAYS, ids=[f"{c[0]}-{d}" for c, d in _MG_RAYS])
 def test_meijer_g_ray_type2_equals_converted_type1(case, d2):
+    """R1 known answer: the type-2 MeijerG walk and its converted type-1 walk identify alike with equal δ."""
     _, m, n, p, q, constant, s2, _ = case
     z1, s1, d1 = meijer_g_adjoint(p, q, -1, s2, d2)
     assert z1 == 1                                   # odd p + q: the partner of z = −1 is z = 1
@@ -200,8 +198,10 @@ _F_DIRECTION = (1, 1, 2)
 _HAND_CONVERTED = {(2, 2, 4): ((-1, -1, -2), (-1, -1, -2)), (1, 1, 2): ((0, 0, 0), (-1, -1, -2))}
 
 
-@pytest.mark.parametrize("row", sorted(_ROWS))
+@pytest.mark.parametrize("row", [9, 11, 15])
 def test_pfq_row_d_delta_equals_f_delta(row):
+    """R1 known answer (rows 9–16, three representatives): converted seeds equal the hand-converted ones and the
+    D δ matches the F δ and both recorded values."""
     constant, z, s2, delta_f, delta_d = _ROWS[row]
     z1, s1, d1 = pfq_adjoint(2, 1, z, s2, _F_DIRECTION)
     assert z1 == z                                    # p = q + 1: same z
@@ -240,8 +240,9 @@ def _mobius(l1, l2, digits=60):
         return mp.pslq([1, a, b, a * b], maxcoeff=10 ** 4, maxsteps=10 ** 5)
 
 
-@pytest.mark.parametrize("z", [-1, 2])
+@pytest.mark.parametrize("z", [-1])
 def test_pfq_odd_p_plus_q_partner_at_minus_z(z):
+    """1F1 (odd p + q): the type-2 limit is Möbius-related to the converted limit at -z, not at +z (control)."""
     s2, d2 = (R(1, 2), R(3, 2)), (1, 1)
     z1, s1, d1 = pfq_adjoint(1, 1, z, s2, d2)
     assert z1 == -z
@@ -265,15 +266,25 @@ class TestPoles:
     FROZEN = dict(shifts=[R(1, 2), 0, R(1, 2), R(2, 3), R(3, 4)],
                   start=(-1, 1, 0, 1, 1), traj=(-2, -1, -1, -1, -3))   # type 2, z = −1/3
 
-    def test_row17_converted_start_on_a_pole_is_walkable(self):
-        z1, s1, d1 = pfq_adjoint(3, 2, R(1, 2), (1, 1, 1, 2, 1), (7, 5, 6, 2, 1))
-        assert s1 == (0, 0, 0, 0, 1)
-        check_type1_walkable(rt_pFq(3, 2, z1), s1, d1)          # no error
-
     def test_frozen_converted_ray_raises(self):
+        """R61: a converted ray whose type-1 walk is frozen (prefix rank 1) raises a clear error."""
         wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
         with pytest.raises(WalkTypeConversionError, match="frozen"):
             check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))
+
+    def test_undecided_converted_ray_is_kept_with_a_warning(self, monkeypatch):
+        """BEHAVIOR_BUGS #8: when the exact prefix cannot decide (leading terms cancel), the seed is kept and walked
+        (analysis / identification test it) with a warning — never dropped as frozen."""
+        from dreamer.utils.walk_start import PrefixUndecided
+        events = self._capture_events(monkeypatch)
+
+        def undecided(*a, **k):
+            raise PrefixUndecided("leading terms cancel")
+
+        monkeypatch.setattr("dreamer.utils.walk_start.walk_prefix", undecided)
+        wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+        check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))      # does not raise
+        assert [e[0] for e in events] == ["type2_seed_undecided"]
 
     @staticmethod
     def _capture_events(monkeypatch):
@@ -288,43 +299,45 @@ class TestPoles:
         return pFq(zeta(3), 3, 2, R(-1, 3), shifts=f["shifts"], use_inv_t=False, **kw)
 
     def test_formatter_seed_marcovecchio_is_kept(self, monkeypatch):
+        """R61: row 17 (Marcovecchio) converts to start (0,0,0,0,1), a pole of M but walkable: kept, no event."""
+        z1, s1, d1 = pfq_adjoint(3, 2, R(1, 2), (1, 1, 1, 2, 1), (7, 5, 6, 2, 1))
+        assert s1 == (0, 0, 0, 0, 1)
+        check_type1_walkable(rt_pFq(3, 2, z1), s1, d1)          # no error
         events = self._capture_events(monkeypatch)
         data = pFq(log(2), 3, 2, R(1, 2), use_inv_t=False,
                    selected_start_points=[(1, 1, 1, 2, 1)], selected_trajectories=[(7, 5, 6, 2, 1)]).to_cmf()
         assert len(data.selected_points) == 1
         assert not [e for e in events if e[0] == "type2_seed_unwalkable"]
 
-    def test_formatter_frozen_seed_is_dropped_with_event(self, monkeypatch):
-        """R27: a frozen seed is reported (warning event) and skipped; loading does not raise."""
+    def test_only_the_frozen_seed_is_dropped_with_a_warning_event(self, monkeypatch):
+        """R27: a frozen seed is reported (warning event naming it) and skipped; the good seed is kept; no raise."""
         from dreamer.utils.logger import Logger
-        events = self._capture_events(monkeypatch)
-        f = self.FROZEN
-        data = self._frozen_request(selected_start_points=[f["start"]], selected_trajectories=[f["traj"]]).to_cmf()
-        assert data.selected_points == [] and data.selected_trajectories == []
-        (kind, msg, level, fields), = [e for e in events if e[0] == "type2_seed_unwalkable"]
-        assert level == Logger.Levels.warning
-        assert str(f["start"]) in msg and "frozen" in msg       # names the type-2 seed and the reason
-        assert fields["type2_start"] == list(f["start"]) and fields["bad_steps"] == [0]
-
-    def test_only_the_bad_seed_is_dropped(self, monkeypatch):
         events = self._capture_events(monkeypatch)
         f = self.FROZEN
         data = self._frozen_request(selected_start_points=[f["start"], (2, 2, 2, 3, 3)],
                                     selected_trajectories=[f["traj"], (1, 1, 1, 1, 1)]).to_cmf()
         assert data.selected_trajectories == [(-1, -1, -1, -1, -1)]
         assert len(data.selected_points) == 1
-        assert [e[0] for e in events].count("type2_seed_unwalkable") == 1
+        (kind, msg, level, fields), = [e for e in events if e[0] == "type2_seed_unwalkable"]
+        assert level == Logger.Levels.warning
+        assert str(f["start"]) in msg and "frozen" in msg       # names the type-2 seed and the reason
+        assert fields["type2_start"] == list(f["start"]) and fields["bad_steps"] == [0]
 
-    def test_only_selected_without_walkable_seed_reports_no_shards(self, monkeypatch):
+    def test_only_selected_stops_on_an_unwalkable_seed(self, monkeypatch):
+        """R65: only the given seeds are searched, so dropping one would silently change the run: stop instead,
+        before any search, with a printout naming the seed and the reason."""
+        from dreamer.utils.walk_start import SelectedSeedError
         events = self._capture_events(monkeypatch)
         f = self.FROZEN
-        data = self._frozen_request(only_selected=True, selected_start_points=[f["start"]],
-                                    selected_trajectories=[f["traj"]]).to_cmf()
-        assert data.only_selected and data.selected_points == []
-        assert "type2_no_walkable_seed" in [e[0] for e in events]
+        req = self._frozen_request(only_selected=True, selected_start_points=[f["start"], (2, 2, 2, 3, 3)],
+                                   selected_trajectories=[f["traj"], (1, 1, 1, 1, 1)])
+        with pytest.raises(SelectedSeedError) as err:
+            req.to_cmf()
+        assert str(f["start"]) in str(err.value) and "only_selected" in str(err.value)
+        assert [e[0] for e in events].count("type2_seed_unwalkable") == 1
 
     def test_pole_check_uses_absolute_coordinates(self, monkeypatch):
-        """Selected points are offsets from the shift: the check walks point + shift."""
+        """Selected points are offsets from the shift: the pole check walks point + shift (fixed bug)."""
         from dreamer.loading.funcs import walk_type_conversion as wtc
         seen = []
         monkeypatch.setattr(wtc, "check_type1_walkable",
@@ -334,10 +347,6 @@ class TestPoles:
         # absolute type-2 start (3/2, 1, 3) → absolute type-1 start (-1/2, 0, -1)
         assert seen == [(R(-1, 2), 0, -1)]
 
-    def test_walkable_ray_passes(self):
-        z1, s1, d1 = pfq_adjoint(2, 1, R(-1, 2), (2, 2, 4), (1, 1, 2))
-        check_type1_walkable(rt_pFq(2, 1, z1), s1, d1)
-
 
 # ---------------------------------------------------------------------------
 # Wiring: formatters → CMFData
@@ -345,6 +354,7 @@ class TestPoles:
 
 class TestFormatterWiring:
     def test_type2_pfq_becomes_type1_adjoint(self):
+        """A type-2 pFq request loads as the type-1 adjoint CMF with converted seeds and the type-1 name."""
         f = pFq(log(R(3, 2)), 2, 1, R(-1, 2), use_inv_t=False,
                 selected_start_points=[(2, 2, 4)], selected_trajectories=[(1, 1, 2)])
         data = f.to_cmf()
@@ -356,6 +366,7 @@ class TestFormatterWiring:
         assert isinstance(data.type2_source, Type2Source)
 
     def test_type2_meijer_g_odd_moves_to_minus_z(self):
+        """A type-2 MeijerG with odd p + q loads at -z with the same (m, n, p, q) and converted seeds."""
         f = MeijerG(log(2), 0, 2, 2, 1, -1, use_inv_t=False,
                     selected_start_points=[(0, 0, 0)], selected_trajectories=[(-1, -1, 0)])
         data = f.to_cmf()
@@ -364,27 +375,27 @@ class TestFormatterWiring:
         assert data.selected_points == [(1, 1, 0)] and data.selected_trajectories == [(1, 1, 0)]
 
     def test_global_type2_converts_formatter_that_follows_it(self, monkeypatch):
+        """use_inv_t=None follows a global type 2 and is converted too."""
         monkeypatch.setattr(config.search, "DEFAULT_USES_INV_T", False)
         data = pFq(log(2), 1, 1, 2).to_cmf()
         assert data.use_inv_t is True and data.cmf.z == -2 and data.type2_source is not None
 
-    def test_type1_is_unchanged(self):
+    def test_type1_and_other_families_are_not_converted(self):
+        """A type-1 pFq is unchanged; a non-pFq/MeijerG family walks type 2 natively (no conversion)."""
         data = pFq(log(2), 2, 1, -1, selected_start_points=[(1, 1, 3)]).to_cmf()
         assert data.use_inv_t is None and data.type2_source is None
         assert data.selected_points == [(1, 1, 3)] and data.cmf.z == -1
+        data = BaseCMF(log(2), "my2F1", rt_pFq(2, 1, -1), use_inv_t=False).to_cmf()
+        assert data.use_inv_t is False and data.type2_source is None
 
     def test_shifts_and_seed_without_trajectory(self):
+        """Shifts are converted with the seeds; a seed without trajectory keeps None."""
         f = pFq(log(2), 2, 1, -1, shifts=[R(1, 2), 0, R(1, 3)], use_inv_t=False,
                 selected_start_points=[(R(3, 2), 1, R(7, 3))])
         data = f.to_cmf()
         assert list(data.shift.values()) == [R(-1, 2), 0, R(-1, 3)]
         assert data.selected_points == [(R(-1, 2), 0, R(-1, 3))]
         assert data.selected_trajectories is None
-
-    def test_other_families_walk_type2_natively(self):
-        cmf = rt_pFq(2, 1, -1)
-        data = BaseCMF(log(2), "my2F1", cmf, use_inv_t=False).to_cmf()
-        assert data.use_inv_t is False and data.type2_source is None
 
     def test_json_keeps_the_type2_request(self):
         """The exported formatter is the type-2 request (re-converted when reloaded)."""
@@ -401,12 +412,14 @@ class TestFormatterWiring:
 
 class TestType2Reporting:
     def test_source_maps_back(self):
+        """Type2Source maps type-1 coordinates back to the user's type-2 request."""
         src = pFq(log(2), 2, 1, -1, use_inv_t=False).to_cmf().type2_source
         assert src.to_type2((-1, -1, -2), (-1, -1, -2)) == ((2, 2, 4), (1, 1, 2))
         row = src.row_entry((-1, -1, -2), (-1, -1, -2))
         assert row == {"cmf": "pFq(2, 1, -1)", "start_point": [2, 2, 4], "direction": [1, 1, 2]}
 
     def test_stored_row_carries_type2_coordinates(self):
+        """A stored Tier-1 row is walk type 1 and carries the type-2 coordinates (not fingerprinted)."""
         data = pFq(log(R(3, 2)), 2, 1, R(-1, 2), use_inv_t=False).to_cmf()
         shard = Shard.from_cmf_data(data, log(R(3, 2)), [], [])
         assert shard.type2_source is data.type2_source

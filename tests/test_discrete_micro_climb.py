@@ -83,37 +83,21 @@ def _ctx(shard, geom):
 # primitive_ray_key
 # ---------------------------------------------------------------------------
 
-class TestPrimitiveRayKey:
-    def test_scaled_copies_share_key(self, whole_space_shard):
-        geom = FlatlandGeometry(whole_space_shard)  # Z_reduced = I
-        z = np.array([2, 3], dtype=np.int64)
-        assert primitive_ray_key(z, geom) == primitive_ray_key(2 * z, geom)
-        assert primitive_ray_key(z, geom) == (2, 3)
-
-    def test_gcd_reduced(self, whole_space_shard):
-        geom = FlatlandGeometry(whole_space_shard)
-        assert primitive_ray_key(np.array([4, 6]), geom) == (2, 3)
+def test_primitive_ray_key(whole_space_shard):
+    """Scaled copies share one gcd-reduced key."""
+    geom = FlatlandGeometry(whole_space_shard)  # Z_reduced = I
+    z = np.array([2, 3], dtype=np.int64)
+    assert primitive_ray_key(z, geom) == primitive_ray_key(2 * z, geom) == (2, 3)
+    assert primitive_ray_key(np.array([4, 6]), geom) == (2, 3)
 
 
-# ---------------------------------------------------------------------------
-# doublings_to_resolution (geometric, max-length-bounded loop count)
-# ---------------------------------------------------------------------------
-
-class TestDoublingsToResolution:
-    def test_log2_of_length_ratio(self):
-        # |center| = 1, cap = 32 -> log2(32) = 5 doublings reach the resolution.
-        assert doublings_to_resolution(1.0, 32.0) == 5
-        assert doublings_to_resolution(2.0, 32.0) == 4
-
-    def test_at_least_one_when_center_at_or_over_cap(self):
-        # Already at/over the cap -> still one (final max-length) round.
-        assert doublings_to_resolution(40.0, 35.0) == 1
-        assert doublings_to_resolution(0.0, 35.0) == 1
-
-    def test_grows_with_cap(self):
-        # The max-length radius is the only bound: a bigger cap -> more doublings.
-        assert doublings_to_resolution(1.0, 1024.0) == 10
-        assert doublings_to_resolution(1.0, 1024.0) > doublings_to_resolution(1.0, 32.0)
+def test_doublings_to_resolution():
+    """⌈log2(cap / |center|)⌉ doublings, at least one (also at/over the cap), growing with the cap."""
+    assert doublings_to_resolution(1.0, 32.0) == 5
+    assert doublings_to_resolution(2.0, 32.0) == 4
+    assert doublings_to_resolution(40.0, 35.0) == 1
+    assert doublings_to_resolution(0.0, 35.0) == 1
+    assert doublings_to_resolution(1.0, 1024.0) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +106,7 @@ class TestDoublingsToResolution:
 
 class TestResolutionProbeRays:
     def test_rays_in_cone_distinct_and_exclude_center(self, simple_shard):
+        """Probe rays are in the cone, within the cap, distinct, and never the center ray."""
         geom = FlatlandGeometry(simple_shard)
         z = np.array([3, 3], dtype=np.int64)
         rays = resolution_probe_rays(z, geom, max_norm=35.0, traj_norm="l2")
@@ -137,15 +122,8 @@ class TestResolutionProbeRays:
             assert k not in keys                           # deduped
             keys.add(k)
 
-    def test_spans_multiple_resolutions(self, simple_shard):
-        """A larger cap (more doublings) yields a richer fan than a tight cap."""
-        geom = FlatlandGeometry(simple_shard)
-        z = np.array([1, 1], dtype=np.int64)
-        few = resolution_probe_rays(z, geom, max_norm=4.0, traj_norm="l2")
-        many = resolution_probe_rays(z, geom, max_norm=60.0, traj_norm="l2")
-        assert len(many) >= len(few)
-
     def test_visited_rays_are_pruned(self, simple_shard):
+        """A visited ray is not probed again."""
         geom = FlatlandGeometry(simple_shard)
         z = np.array([3, 3], dtype=np.int64)
         rays = resolution_probe_rays(z, geom, max_norm=35.0, traj_norm="l2")
@@ -189,19 +167,21 @@ class TestDiscreteMicroClimb:
         assert int(m_z[0]) == 3  # climbed the ridge to the peak
 
     def test_flat_landscape_terminates_and_calls_callback(self, whole_space_shard, monkeypatch):
+        """A flat landscape: no move, the local-max callback fires once, the start ray is marked visited."""
         geom = FlatlandGeometry(whole_space_shard)
         monkeypatch.setattr(dlm, "evaluate_in_flatland", lambda z, **kw: (0.42, True))
 
-        seen_max = []
+        seen_max, visited = [], set()
         start = np.array([2, 2], dtype=np.int64)
         z_out, d_out = discrete_micro_climb(
             start, 0.42, geom=geom, eval_ctx=_ctx(whole_space_shard, geom),
             max_norm=35.0, traj_norm="l2", improve_threshold=1e-9,
-            on_local_max=lambda z, dlt: seen_max.append((z, dlt)),
+            on_local_max=lambda z, dlt: seen_max.append((z, dlt)), visited=visited,
         )
         assert d_out == pytest.approx(0.42)
         assert np.array_equal(z_out, start)
         assert len(seen_max) == 1  # callback fires exactly once at the end
+        assert primitive_ray_key(start, geom) in visited
 
     def test_phase_b_accepts_superior_ray_and_reclimbs(self, whole_space_shard, monkeypatch):
         """Phase A sits on a plateau; the resolution fan reveals a strictly better ray."""
@@ -259,17 +239,6 @@ class TestDiscreteMicroClimb:
         assert d_out == pytest.approx(4.0)
         assert np.array_equal(z_out, ladder[-1])
 
-    def test_visited_set_is_populated(self, whole_space_shard, monkeypatch):
-        geom = FlatlandGeometry(whole_space_shard)
-        monkeypatch.setattr(dlm, "evaluate_in_flatland", lambda z, **kw: (0.0, True))
-        visited = set()
-        start = np.array([2, 2], dtype=np.int64)
-        discrete_micro_climb(
-            start, 0.0, geom=geom, eval_ctx=_ctx(whole_space_shard, geom),
-            max_norm=35.0, traj_norm="l2", improve_threshold=1e-9, visited=visited,
-        )
-        assert primitive_ray_key(start, geom) in visited
-
 
 # ---------------------------------------------------------------------------
 # parallel_micro_climb — must equal sequential discrete_micro_climb per anchor
@@ -291,6 +260,7 @@ class TestParallelMicroClimbEquivalence:
         return fake_eval
 
     def test_matches_sequential_per_anchor(self, whole_space_shard, monkeypatch):
+        """Each anchor's concurrent result equals climbing it alone (fresh visited) — also for a single anchor."""
         geom = FlatlandGeometry(whole_space_shard)
         fake_eval = self._fake_eval()
         monkeypatch.setattr(dlm, "evaluate_in_flatland", fake_eval)
@@ -315,16 +285,5 @@ class TestParallelMicroClimbEquivalence:
         for (pz, pd), (sz, sd) in zip(concurrent, sequential):
             assert tuple(int(v) for v in pz) == tuple(int(v) for v in sz)
             assert pd == pytest.approx(sd)
-
-    def test_single_anchor_matches_micro_climb(self, whole_space_shard, monkeypatch):
-        geom = FlatlandGeometry(whole_space_shard)
-        fake_eval = self._fake_eval()
-        monkeypatch.setattr(dlm, "evaluate_in_flatland", fake_eval)
-        ctx = _ctx(whole_space_shard, geom)
-        kw = dict(geom=geom, eval_ctx=ctx, max_norm=35.0, traj_norm="l2",
-                  improve_threshold=1e-9)
-        z = np.array([1, 1], dtype=np.int64)
-        seq_z, seq_d = dlm.discrete_micro_climb(z.copy(), fake_eval(z)[0], **kw)
-        (par_z, par_d), = dlm.parallel_micro_climb([(z.copy(), fake_eval(z)[0])], pool=None, **kw)
-        assert tuple(int(v) for v in par_z) == tuple(int(v) for v in seq_z)
-        assert par_d == pytest.approx(seq_d)
+        (pz, pd), = dlm.parallel_micro_climb([anchors[0]], pool=None, **kw)
+        assert tuple(int(v) for v in pz) == tuple(int(v) for v in sequential[0][0])

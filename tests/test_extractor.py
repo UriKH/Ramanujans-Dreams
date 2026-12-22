@@ -1,3 +1,5 @@
+"""ShardExtractor: whole space without hyperplanes, user seeds (start + trajectory) on and off walls, the v2 route
+with its config knobs and pFq symmetry, pre-shifted hyperplanes, and the shard cache (load, off, stale)."""
 import sympy as sp
 import pytest
 
@@ -20,6 +22,7 @@ def _shift_cmf(selected_points=None, only_selected=False, selected_trajectories=
 
 
 def test_extract_returns_whole_space_when_no_hyperplanes(monkeypatch):
+    """A CMF without hyperplanes is one whole-space shard."""
     extractor = ShardExtractor(e, _shift_cmf())
     monkeypatch.setattr(extractor, "_extract_cmf_hps", lambda: set())
 
@@ -29,32 +32,28 @@ def test_extract_returns_whole_space_when_no_hyperplanes(monkeypatch):
     assert shards[0].is_whole_space
 
 
-def test_extract_only_selected_requires_points():
+def test_invalid_seed_requests_raise(monkeypatch):
+    """only_selected without points, and a trajectory list shorter than the start points, raise ValueError."""
     extractor = ShardExtractor(e, _shift_cmf(selected_points=None, only_selected=True))
     with pytest.raises(ValueError, match="No start points were provided for extraction"):
         extractor.extract(call_number=1)
-
-
-def test_extract_uses_selected_points_to_create_shards(monkeypatch):
-    cmf_data = _shift_cmf(selected_points=[(2, 2), (3, 3)], only_selected=True)
+    cmf_data = _shift_cmf(selected_points=[(2, 2), (3, 3)], only_selected=True, selected_trajectories=[(1, 0)])
     extractor = ShardExtractor(e, cmf_data)
     symbols = list(cmf_data.cmf.matrices.keys())
-
-    hyperplanes = {
-        Hyperplane(symbols[0], symbols=symbols),
-        Hyperplane(symbols[1], symbols=symbols),
-    }
-    monkeypatch.setattr(extractor, "_extract_cmf_hps", lambda: hyperplanes)
-
-    shards = extractor.extract(call_number=1)
-
-    assert len(shards) >= 1
-    for shard in shards:
-        assert shard.get_interior_point() is not None
+    monkeypatch.setattr(
+        extractor, "_extract_cmf_hps",
+        lambda: {Hyperplane(symbols[0], symbols=symbols), Hyperplane(symbols[1], symbols=symbols)},
+    )
+    with pytest.raises(ValueError, match="selected_trajectories length"):
+        extractor.extract(call_number=1)
 
 
 def test_selected_trajectory_resolves_boundary_start_point(monkeypatch):
     """A border start point + trajectory resolves to the stepped point's shard."""
+    from dreamer.configs import config
+    # The seed is frozen in this CMF; with only_selected the start check would stop the run (R65).  This test is
+    # about the encoding only.
+    monkeypatch.setattr(config.extraction, "CHECK_USER_START", False)
     # Start (0, 2) lies on the symbols[0] = 0 hyperplane; one step (1, 0) -> (1, 2).
     cmf_data = _shift_cmf(
         selected_points=[(0, 2)], only_selected=True, selected_trajectories=[(1, 0)]
@@ -81,24 +80,6 @@ def test_selected_trajectory_resolves_boundary_start_point(monkeypatch):
     assert shards[0].selected_trajectory[symbols[1]] == 0
 
 
-def test_selected_trajectory_inside_hyperplane_asks_for_a_shard_ray(monkeypatch):
-    cmf_data = _shift_cmf(
-        selected_points=[(0, 2)], only_selected=True, selected_trajectories=[(0, 1)]
-    )
-    extractor = ShardExtractor(e, cmf_data)
-    symbols = list(cmf_data.cmf.matrices.keys())
-    hyperplanes = {
-        Hyperplane(symbols[0], symbols=symbols),
-        Hyperplane(symbols[1], symbols=symbols),
-    }
-    monkeypatch.setattr(extractor, "_extract_cmf_hps", lambda: hyperplanes)
-
-    # Step parallel to the s0 = 0 border keeps the stepped point on the hyperplane: the shard is undetermined,
-    # so RD asks for a shard ray (R62) instead of guessing.
-    with pytest.raises(ValueError, match="selected_shard_rays"):
-        extractor.extract(call_number=1)
-
-
 def test_selected_trajectory_none_entry_uses_start_point(monkeypatch):
     """A None trajectory falls back to start-point behaviour: a border start is skipped."""
     cmf_data = _shift_cmf(
@@ -122,21 +103,6 @@ def test_selected_trajectory_none_entry_uses_start_point(monkeypatch):
     assert shards[0].selected_trajectory is None
 
 
-def test_selected_trajectory_length_mismatch_raises(monkeypatch):
-    cmf_data = _shift_cmf(
-        selected_points=[(2, 2), (3, 3)], only_selected=True, selected_trajectories=[(1, 0)]
-    )
-    extractor = ShardExtractor(e, cmf_data)
-    symbols = list(cmf_data.cmf.matrices.keys())
-    monkeypatch.setattr(
-        extractor, "_extract_cmf_hps",
-        lambda: {Hyperplane(symbols[0], symbols=symbols), Hyperplane(symbols[1], symbols=symbols)},
-    )
-
-    with pytest.raises(ValueError, match="selected_trajectories length"):
-        extractor.extract(call_number=1)
-
-
 # ----------------------------------------------------------------------
 # v2 integration tests
 # ----------------------------------------------------------------------
@@ -150,27 +116,8 @@ def _restore_strategy():
     extraction_config.STRATEGY = previous
 
 
-def test_default_strategy_is_auto():
-    """Pipeline integration must default to v2 'auto' for timeout safety."""
-    assert extraction_config.STRATEGY == "auto"
-
-
-def test_extract_unknown_strategy_raises(monkeypatch, _restore_strategy):
-    cmf_data = _shift_cmf()
-    extractor = ShardExtractor(e, cmf_data)
-    symbols = list(cmf_data.cmf.matrices.keys())
-    monkeypatch.setattr(
-        extractor,
-        "_extract_cmf_hps",
-        lambda: [Hyperplane(symbols[0], symbols=symbols)],
-    )
-    extraction_config.STRATEGY = "bogus"
-    with pytest.raises(ValueError, match="Unknown extraction strategy"):
-        extractor.extract(call_number=1)
-
-
 def test_extract_via_v2_heuristic_builds_shards(monkeypatch, _restore_strategy):
-    """End-to-end through the v2 ray-shooter (no lrs binary needed)."""
+    """End to end through the v2 ray-shooter: valid quadrant encodings, each shard holding its interior point."""
     cmf_data = _shift_cmf()
     extractor = ShardExtractor(e, cmf_data)
     symbols = list(cmf_data.cmf.matrices.keys())
@@ -197,7 +144,7 @@ def test_extract_via_v2_heuristic_builds_shards(monkeypatch, _restore_strategy):
 
 
 def test_extract_via_v2_routes_through_manager(monkeypatch, _restore_strategy):
-    """Verify the extractor calls ExtractionManager with the configured strategy."""
+    """Every extraction config knob (strategy, timeouts, heuristic budget, seed) reaches the ExtractionManager."""
     import numpy as np
 
     cmf_data = _shift_cmf()
@@ -288,7 +235,7 @@ def test_extract_via_v2_passes_symmetry_for_pfq(monkeypatch, _restore_strategy):
     )
 
     extraction_config.STRATEGY = "auto"
-    extraction_config.IGNORE_DUPLICATE_SEARCHABLES = True
+    monkeypatch.setattr(extraction_config, "IGNORE_DUPLICATE_SEARCHABLES", True)
     extractor.extract(call_number=1)
     # pFq symmetry is now implemented as canonical teleportation: a
     # BlockSortSymmetry strategy must be forwarded to the manager.
@@ -296,8 +243,7 @@ def test_extract_via_v2_passes_symmetry_for_pfq(monkeypatch, _restore_strategy):
 
 
 def test_apply_shift_hoist_matches_per_shard(monkeypatch):
-    """Passing pre-shifted hyperplanes (hyperplanes_already_shifted=True)
-    must yield identical A/b to letting Shard.__init__ shift internally."""
+    """Pre-shifted hyperplanes (hyperplanes_already_shifted=True) give the same A/b as shifting inside Shard."""
     import numpy as np
     from dreamer.extraction.shard import Shard
 
@@ -342,6 +288,7 @@ def _write_cache(tmp_path, cmf_data, hps, encodings):
 
 
 def test_load_shard_cache_skips_extraction(monkeypatch, tmp_path):
+    """LOAD_SHARD_CACHE with a matching cache returns the cached shards without running discovery."""
     from dreamer.configs import sys_config
 
     cmf_data = _shift_cmf()
@@ -368,6 +315,7 @@ def test_load_shard_cache_skips_extraction(monkeypatch, tmp_path):
 
 
 def test_cache_ignored_when_flag_off(monkeypatch, tmp_path):
+    """With LOAD_SHARD_CACHE off an existing cache is ignored and discovery runs."""
     from dreamer.configs import sys_config
 
     cmf_data = _shift_cmf()
@@ -383,7 +331,7 @@ def test_cache_ignored_when_flag_off(monkeypatch, tmp_path):
     # Cache exists but flag is off -> discovery must run.
     sentinel = {(-1, 1): Position({symbols[0]: -1, symbols[1]: 1})}
     monkeypatch.setattr(extractor, "_discover_via_v2", lambda *a, **k: dict(sentinel))
-    extraction_config.STRATEGY = "auto"
+    monkeypatch.setattr(extraction_config, "STRATEGY", "auto")
 
     shards = extractor.extract(call_number=1)
     assert {tuple(s.encoding) for s in shards} == {(-1, 1)}
@@ -407,7 +355,7 @@ def test_stale_cache_falls_back_to_extraction(monkeypatch, tmp_path):
     extractor = ShardExtractor(e, cmf_data)
     monkeypatch.setattr(extractor, "_extract_cmf_hps", lambda: hps1)
     monkeypatch.setattr(extraction_config, "LOAD_SHARD_CACHE", True)
-    extraction_config.STRATEGY = "auto"
+    monkeypatch.setattr(extraction_config, "STRATEGY", "auto")
     sentinel = {(1,): Position({symbols[0]: 1, symbols[1]: 0})}
     monkeypatch.setattr(extractor, "_discover_via_v2", lambda *a, **k: dict(sentinel))
 

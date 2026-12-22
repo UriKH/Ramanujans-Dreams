@@ -11,6 +11,7 @@ FORK = "github.com/UriKH/ramanujantools"
 
 
 def test_pyproject_pins_the_fork_master():
+    """pyproject.toml pins exactly one ramanujantools dependency: the fork's master."""
     data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     deps = [d for d in data["project"]["dependencies"] if d.replace(" ", "").startswith("ramanujantools@")]
     assert len(deps) == 1

@@ -46,6 +46,7 @@ rests on"); the docstrings below say the same for their own rule.
 
 Pure: everything comes from the ``source`` (depths → exact columns) and the constant; no RD handler state.
 """
+import dataclasses
 import enum
 import functools
 import math
@@ -160,6 +161,23 @@ class Identification:
     #: its digits at N, ``delta_depth_factor``·D(N) − D(held-out) (largest member for a joint target); ≈ 0 for a genuine
     #: form, negative for faster-than-linear growth.
     line_deficit: Optional[float] = None
+
+    @property
+    def digits_per_step(self) -> Optional[float]:
+        """
+        Measured correct digits per step of the identified form (R71): the slope of its digit line between the fit and
+        the held-out depth, (D(held) − D(N)) / (held − N).  A genuine form's digits grow as s·n + b, so the slope is s
+        with the offset b cancelled (D(N)/N would mix in b/N); compare it with the eigenvalue prediction
+        ``approximated_digits_per_step``.
+        :return: The slope, or None when there is no form or the two depths coincide.
+        """
+        if self.form is None and self.joint_form is None:
+            return None
+        if None in (self.digits_fit, self.digits_delta, self.fit_depth, self.delta_depth):
+            return None
+        if self.delta_depth == self.fit_depth:
+            return None
+        return (self.digits_delta - self.digits_fit) / (self.delta_depth - self.fit_depth)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -784,6 +802,22 @@ def line_tolerance(settings: "IdentifySettings", form: Form) -> Optional[float]:
     return settings.line_margin + (settings.delta_depth_factor - 1) * math.log10(max(H, 1))
 
 
+def held_settings(settings: "IdentifySettings", depth: int) -> "IdentifySettings":
+    """
+    The settings for the held-out comparisons at fit depth N, with ``delta_depth_factor`` set to the ratio of the depth
+    actually walked, round(factor·N)/N.  The line rule compares D(held) with factor·D(N); when factor·N is not an
+    integer the walked depth is up to half a step off, which is a false deficit of half a step's digits (6F5 ζ(5) at
+    N = 250: 27 digits, rejected).
+    :param settings: Pipeline settings.
+    :param depth: The fit depth N.
+    :return: ``settings`` with the exact held-out ratio (the same object when factor·N is an integer).
+    """
+    d_depth = round(settings.delta_depth_factor * depth)
+    if d_depth == settings.delta_depth_factor * depth:
+        return settings
+    return dataclasses.replace(settings, delta_depth_factor=d_depth / depth)
+
+
 def line_deficit(digits_fit: float, digits_held: float, factor: float) -> float:
     """
     Digits a form misses at the held-out depth against the line through the origin and its digits at the fit depth N:
@@ -1120,6 +1154,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     if len(members) != 1:
         raise ValueError("choose_best_delta: scalar targets only")
     d_depth = round(settings.delta_depth_factor * depth)
+    settings = held_settings(settings, depth)
     depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
     ics = {d: columns[d] for d in depths}
     ic, ic_held = ics[depth], columns[d_depth]
@@ -1434,7 +1469,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
                 return Identification(Reason.WALK_FAILED, lattices=lattices)
             n_lll = search.lattices
             ic_held = IntegerColumn.from_rationals(held)
-            choice = _choose_by_level(search, ics, ic_held, depth, d_depth, settings,
+            hs = held_settings(settings, depth)
+            choice = _choose_by_level(search, ics, ic_held, depth, d_depth, hs,
                                       eigen.unit_levels if eigen is not None else ())
             lattices += search.lattices - n_lll
             if choice is None:
@@ -1459,7 +1495,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=best.joint, fit_depth=depth,
                                   delta_depth=d_depth, from_cache=best.joint in [c.joint for c in cached],
                                   lattices=lattices, dependences=deps, vanishing_entries=vanishing, note=note,
-                                  **_reported_fields(best, ic, ic_held, h.digits, members, settings))
+                                  **_reported_fields(best, ic, ic_held, h.digits, members, hs))
         held_ranking = settings.ranking in ("held_out_digits", "delta")
         fit_key = (lambda c: c.excess) if settings.ranking in ("excess", "level") else (lambda c: c.digits)
         ranked = sorted(search.seen.values(), key=fit_key, reverse=True)
@@ -1492,7 +1528,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         ic_held = IntegerColumn.from_rationals(held)
         passed = []
         for c in converging:
-            res = _held_out(ic_held, c, members, settings, d_depth)
+            res = _held_out(ic_held, c, members, held_settings(settings, depth), d_depth)
             if res is not None:
                 passed.append((res, c))
                 if not held_ranking:

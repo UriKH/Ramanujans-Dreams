@@ -1,3 +1,4 @@
+"""ShardSamplingOrchestrator: turns sampler output into trajectories of the shard."""
 import numpy as np
 import sympy as sp
 import pytest
@@ -30,16 +31,13 @@ def _position(symbols, values):
     return Position({sym: sp.sympify(v) for sym, v in zip(symbols, values)})
 
 
-def test_shard_does_not_expose_sample_trajectories_method(cmf_2d, symbols):
-    shard = Shard(cmf_2d, e, [], [], _position(symbols, [0, 0]))
-    assert not hasattr(shard, "sample_trajectories")
-
-
 def test_shard_sampler_translates_pipeline_output(monkeypatch, cmf_2d, symbols):
+    """Sampler rows become integer Positions per symbol; the quota callable gets the dimension; exact is forwarded."""
     requested = [None]
+    seen_exact = []
 
     def _fake_harvest(self, compute_n_samples, exact=False):
-        assert exact is False
+        seen_exact.append(exact)
         requested[0] = compute_n_samples(self.d_orig)
         return np.array([[1.9, -2.2], [3.0, 4.0]])
 
@@ -61,9 +59,12 @@ def test_shard_sampler_translates_pipeline_output(monkeypatch, cmf_2d, symbols):
         Position({symbols[0]: sp.Integer(1), symbols[1]: sp.Integer(-2)}),
         Position({symbols[0]: sp.Integer(3), symbols[1]: sp.Integer(4)}),
     }
+    sampler.sample_trajectories(lambda d: d, exact=True)
+    assert seen_exact == [False, True]
 
 
 def test_whole_space_shard_uses_zero_constraint_matrix(monkeypatch, cmf_2d, symbols):
+    """A whole-space shard samples with the sphere sampler in the CMF's dimension."""
     observed_dim = [None]
 
     def _fake_harvest(self, _compute_n_samples, exact=False):
@@ -78,23 +79,3 @@ def test_whole_space_shard_uses_zero_constraint_matrix(monkeypatch, cmf_2d, symb
 
     assert observed_dim[0] == 2
     assert len(trajectories) == 1
-
-
-def test_shard_sampler_forwards_exact_flag(monkeypatch, cmf_2d, symbols):
-    observed_exact = [None]
-
-    def _fake_harvest(self, _compute_n_samples, exact=False):
-        observed_exact[0] = exact
-        return np.array([[1, 0]])
-
-    monkeypatch.setattr(RaycastPipelineSampler, "harvest", _fake_harvest)
-
-    s0 = symbols[0]
-    hps = [Hyperplane(s0, symbols)]
-    shard = Shard(cmf_2d, e, hps, [1], _position(symbols, [0, 0]), _position(symbols, [1, 0]))
-
-    # Pin raycast (the monkeypatched engine) so the test is independent of the default.
-    _ = ShardSamplingOrchestrator(shard, sampling_method="raycast").sample_trajectories(
-        lambda d: d, exact=True
-    )
-    assert observed_exact[0] is True

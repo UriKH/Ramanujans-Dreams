@@ -61,8 +61,6 @@ METRIC_EXTRACTORS: Dict[str, MetricExtractor] = {
     "convergence_rate": _flat_float("convergence_rate"),
     "approximated_digits_per_step": _flat_float("approximated_digits_per_step"),
     "digits_approximation": _flat_float("digits_approximation"),
-    "digits_computed": _flat_float("digits_computed"),
-    "avg_computed_digits_per_step": _flat_float("avg_computed_digits_per_step"),
     "spectral_gap": _flat_float("spectral_gap"),
     "gcd_slope": _flat_float("gcd_slope"),
     "precision_at": _flat_float("precision_at"),

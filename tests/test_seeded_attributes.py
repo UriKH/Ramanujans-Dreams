@@ -5,14 +5,12 @@ projection column — not the walk.  ``attributes_patch`` rebuilds the handler a
 the row's depth and **seeds** those values instead of recomputing them.  These
 tests pin that this is both *correct* and *cheaper*:
 
-  - Known answer: every default Tier-2 attribute (and the walk-based
-    ``digits_computed``) computed from the seeded row equals the value computed
+  - Known answer: every default Tier-2 attribute computed from the seeded row equals the value computed
     on the fresh handler that produced the row (eigenvalues: identical strings;
     floats: within 1e-9 relative).
   - LIReC is **never** called on the seeded path (``db.identify`` is replaced
     by a function that fails the test).
-  - Eigenvalue-only attributes do not walk at all; the full-depth walk happens
-    only for attributes that genuinely need it.
+  - Eigenvalue-only attributes do not walk at all; gcd_slope walks only short prefixes.
   - Predicates read the seeded ``identified`` (a non-identified row gets no
     gated attribute); patches carry per-attribute fingerprints; the JSONL loader
     deep-merges fingerprint dicts across patch rows.
@@ -43,8 +41,7 @@ TIER2 = (
     ("spectral_gap", "if_identified"), ("delta_prediction", "if_identified"),
     ("gcd_slope", "if_identified"), ("error_formula_ratio", "if_identified"),
     ("approximated_digits_per_step", "if_identified"), ("digits_approximation", "if_identified"),
-    ("convergence_rate", "if_identified"), ("digits_computed", "if_identified"),
-    ("avg_computed_digits_per_step", "if_identified"),
+    ("convergence_rate", "if_identified"),
 )
 
 
@@ -134,6 +131,7 @@ def _close(a, b):
 @pytest.mark.timeout(600)
 class TestSeededEqualsFresh:
     def test_all_default_tier2_attributes_match_without_lirec(self, shard, monkeypatch):
+        """Every default Tier-2 attribute from a seeded row equals the fresh value (≥ 2 identified rays), LIReC unused."""
         checked = 0
         for direction in _directions(shard):
             row, reference = _fresh_row_and_values(shard, direction)
@@ -150,6 +148,7 @@ class TestSeededEqualsFresh:
         assert checked >= 2, "too few identified trajectories — test is vacuous"
 
     def test_patch_carries_fingerprints(self, shard):
+        """A seeded patch carries its id, constant and exactly the computed attributes' fingerprints."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         patch = attributes_patch(_seeded_handler(shard, row), LOG2, row, (("gcd_slope", "if_identified"),))
         assert patch["fingerprints"] == {"gcd_slope": attribute_fingerprint("gcd_slope", row["walk_depth"])}
@@ -159,6 +158,7 @@ class TestSeededEqualsFresh:
 @pytest.mark.timeout(600)
 class TestSeededCost:
     def test_eigenvalue_only_attributes_do_not_walk(self, shard, monkeypatch):
+        """Eigenvalue-only attributes from a seeded row do not walk at all."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         h = _seeded_handler(shard, row)
         walked = []
@@ -173,7 +173,8 @@ class TestSeededCost:
         patch = attributes_patch(h, LOG2, row, (("eigenvalues", "if_identified"), ("spectral_gap", "if_identified")))
         assert "eigenvalues" in patch and walked == []
 
-    def test_full_walk_only_for_walk_attributes(self, shard, monkeypatch):
+    def test_gcd_slope_walks_only_short_prefixes(self, shard, monkeypatch):
+        """gcd_slope uses only short walks, never the stored row's full depth."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         h = _seeded_handler(shard, row)
         walked = []
@@ -186,13 +187,12 @@ class TestSeededCost:
         monkeypatch.setattr(TrajectoryAttributesHandler, "_walked_matrix", spy)
         _no_lirec(monkeypatch)
         attributes_patch(h, LOG2, row, (("gcd_slope", "if_identified"),))
-        assert all(d < row["walk_depth"] for d in walked)       # short walks only
-        attributes_patch(h, LOG2, row, (("digits_computed", "if_identified"),))
-        assert row["walk_depth"] in walked                      # now the full walk
+        assert all(d < row["walk_depth"] for d in walked)       # never the full depth
 
 
 class TestSeedSemantics:
     def test_unidentified_row_gets_no_gated_attributes(self, shard, monkeypatch):
+        """A seeded unidentified row gets no ``if_identified`` attribute (the seeded flag is honoured)."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         row = dict(row, identified=False, delta=float("-inf"), p_vector=None, q_vector=None)
         _no_lirec(monkeypatch)
@@ -200,6 +200,7 @@ class TestSeedSemantics:
         assert set(patch) == {"trajectory_id", "constant"}
 
     def test_loader_deep_merges_fingerprints(self, tmp_path):
+        """Fingerprint dicts of patch rows deep-merge (later wins per attribute) in the JSONL loader."""
         path = tmp_path / "s.jsonl"
         rows = [
             {"trajectory_id": "t", "constant": "c", "delta": 1.0, "fingerprints": {"a": "1"}, "a": 1},

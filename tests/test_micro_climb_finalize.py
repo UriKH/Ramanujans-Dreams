@@ -80,34 +80,22 @@ def _seen(*recs):
 
 class TestBestRecordsForConstant:
     def test_selects_ties_within_two_decimals(self):
+        """The best rows are those tied with the maximum at two decimals; unidentified rows and other constants are
+        ignored; no rows → (−∞, [])."""
         seen = _seen(
             _rec("a", (3, 1), 0.204),   # max
             _rec("b", (1, 3), 0.196),   # ties at 0.20
             _rec("c", (1, 1), 0.101),   # 0.10 — not tied
+            _rec("d", (2, 1), 0.5, identified=False),     # not identified
+            _rec("f", (1, 2), 0.4, const="pi"),           # other constant
         )
         max_delta, best = _best_records_for_constant(seen, "e", "delta")
         assert max_delta == pytest.approx(0.204)
-        ids = {r["trajectory_id"] for r in best}
-        assert ids == {"a", "b"}
+        assert {r["trajectory_id"] for r in best} == {"a", "b"}
+        assert _best_records_for_constant({}, "e", "delta") == (float("-inf"), [])
 
-    def test_ignores_unidentified_and_other_constants(self):
-        seen = _seen(
-            _rec("a", (3, 1), 0.5, identified=False),     # not identified
-            _rec("b", (1, 3), 0.4, const="pi"),           # other constant
-            _rec("c", (1, 1), 0.3),                       # the only valid one
-        )
-        max_delta, best = _best_records_for_constant(seen, "e", "delta")
-        assert max_delta == pytest.approx(0.3)
-        assert [r["trajectory_id"] for r in best] == ["c"]
-
-    def test_empty_when_no_records(self):
-        max_delta, best = _best_records_for_constant({}, "e", "delta")
-        assert best == []
-        assert max_delta == float("-inf")
-
-    def test_ranks_by_objective_column_when_objective_active(self):
-        """Under a non-δ objective, ranking follows the convergence_rate column —
-        the record with the worse δ but better convergence_rate wins."""
+    def test_ranks_by_active_objective(self):
+        """Under convergence_rate the row with the worse δ but better rate wins; under δ the higher δ wins."""
         seen = _seen(
             _rec("a", (3, 1), 0.9, convergence_rate=0.10),
             _rec("b", (1, 3), 0.2, convergence_rate=0.50),
@@ -115,11 +103,8 @@ class TestBestRecordsForConstant:
         max_score, best = _best_records_for_constant(seen, "e", "convergence_rate")
         assert max_score == pytest.approx(0.50)
         assert [r["trajectory_id"] for r in best] == ["b"]
-
-    def test_ranks_by_delta_under_delta_objective(self):
-        seen = _seen(_rec("a", (1, 1), 0.7), _rec("b", (2, 1), 0.3))
         max_score, best = _best_records_for_constant(seen, "e", "delta")
-        assert max_score == pytest.approx(0.7)
+        assert max_score == pytest.approx(0.9)
         assert [r["trajectory_id"] for r in best] == ["a"]
 
 
@@ -129,6 +114,7 @@ class TestBestRecordsForConstant:
 
 class TestFinalize:
     def test_noop_when_disabled(self, whole_space_shard, monkeypatch, tmp_path):
+        """ENABLE_MICRO_HILL_CLIMB = False: finalization returns at once, reading and climbing nothing."""
         monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", False, raising=False)
 
         def boom(*a, **k):
@@ -147,6 +133,7 @@ class TestFinalize:
     def test_climbs_distinct_best_trajectories_with_dedup(
         self, whole_space_shard, symbols, monkeypatch, tmp_path
     ):
+        """Each distinct tied-best ray is climbed exactly once; duplicates of a ray and non-best rows are not."""
         geom = FlatlandGeometry(whole_space_shard)  # Z_reduced = I -> z == direction
         monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True, raising=False)
         monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", [], raising=False)

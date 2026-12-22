@@ -8,7 +8,8 @@ trajectories and checks the cache.  It used to run serially in the main process
   - the parallel run writes exactly the serial run's rows, in the same order, and
     returns the same shard ranking (fresh and fully-cached reruns alike);
   - a rerun of fully-cached shards computes no walks;
-  - a single shard (or a 1-core budget) still plans in-process, without a pool.
+  - a single shard (or a 1-core budget) still plans in-process, without a pool;
+  - a shard whose planning fails is skipped and summarised with a start point that reruns it.
 
 Pool tests use a real 2-process pool; config callables must be module-level so
 they pickle into spawned workers.
@@ -61,6 +62,10 @@ def env(monkeypatch):
     monkeypatch.setattr(config.analysis, "IDENTIFY_THRESHOLD", -1)
     monkeypatch.setattr(sys_config, "EXPORT_CMFS", None)
     monkeypatch.setattr(sys_config, "REUSE_POLICY", "strict")
+    # Real walks and identifications at fit depth 200 (not the production ladder): these tests compare the parallel
+    # and serial paths, not δ values.
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
 
 def _workers(monkeypatch, n):
@@ -112,19 +117,12 @@ class _ImapSpy:
         return [n for n, _ in self.calls]
 
 
-@pytest.mark.timeout(600)
 class TestParallelPlanning:
-    def test_planning_runs_on_the_pool(self, shards, env, tmp_path, monkeypatch):
-        """Several shards + a 2-worker pool ⇒ one planning task per shard goes through the pool."""
-        _workers(monkeypatch, 2)
-        spy = _ImapSpy(monkeypatch)
-        _analyse(shards, tmp_path, monkeypatch)
-        plan_calls = [(n, k) for n, k in spy.calls if n != "run_tier1_task"]
-        assert plan_calls == [("_plan_shard_task", N_SHARDS)], spy.calls
-        assert any(n == "run_tier1_task" for n in spy.names()), "no walks were computed"
-
-    def test_parallel_matches_serial(self, shards, env, tmp_path, monkeypatch):
-        """Same rows, same file order, same ranking — fresh run and fully-cached rerun."""
+    def test_parallel_matches_serial(self, shards, env, tmp_path, monkeypatch, caplog):
+        """With a 2-worker pool the planning runs as one pool task per shard and writes the serial run's rows, in the
+        same order, with the same ranking — fresh and on a fully-cached rerun (which computes no walks)."""
+        import logging
+        caplog.set_level(logging.INFO)
         serial_dir, par_dir = tmp_path / "serial", tmp_path / "parallel"
 
         _workers(monkeypatch, 1)
@@ -134,7 +132,11 @@ class TestParallelPlanning:
         assert serial[LOG2.name], "no shard ranked — test is vacuous"
 
         _workers(monkeypatch, 2)
+        spy = _ImapSpy(monkeypatch)
         parallel = _analyse(shards, par_dir, monkeypatch)
+        plan_calls = [(n, k) for n, k in spy.calls if n != "run_tier1_task"]
+        assert plan_calls == [("_plan_shard_task", N_SHARDS)], spy.calls
+        assert any(n == "run_tier1_task" for n in spy.names()), "no walks were computed"
         assert _files(par_dir, shards) == serial_files
         assert parallel == serial
 
@@ -145,6 +147,7 @@ class TestParallelPlanning:
         assert _files(par_dir, shards) == serial_files
         assert rerun == serial
         assert "run_tier1_task" not in spy.names(), "a cached rerun must compute no walks"
+        assert _skip_summaries(caplog) == []          # nothing skipped ⇒ no skipped-shards summary
 
     def test_partially_cached_matches_serial(self, shards, env, tmp_path, monkeypatch):
         """Cached rows of one shard + fresh walks of the others merge like the serial path."""
@@ -189,14 +192,12 @@ def _skip_summaries(caplog):
     return [r for r in caplog.records if getattr(r, "event", None) == "analysis_shards_skipped"]
 
 
-@pytest.mark.timeout(600)
 class TestSkippedShards:
-    @pytest.mark.parametrize("workers", [1, 2])
-    def test_failing_shard_is_skipped_and_summarised(self, shards, env, tmp_path, monkeypatch, caplog, workers):
-        """The stage finishes; the other shards are analysed; one summary names the
-        skipped shard with the start point to rerun it alone (relative to the shift)."""
+    def test_failing_shard_is_skipped_and_summarised(self, shards, env, tmp_path, monkeypatch, caplog):
+        """A shard whose planning fails in a pool worker is skipped; the other shards are analysed; one summary names
+        the skipped shard with the start point to rerun it alone (relative to the shift)."""
         import logging
-        _workers(monkeypatch, workers)
+        _workers(monkeypatch, 2)
         bad = _broken(shards[1])
         mixed = [shards[0], bad, shards[2]]
         caplog.set_level(logging.INFO)
@@ -221,13 +222,6 @@ class TestSkippedShards:
         assert entry["selected_start_point"] == expected_rel
         assert entry["start_point"] == [str(interior[s]) for s in bad.symbols]
         assert bad_id in rec.getMessage() and "only_selected=True" in rec.getMessage()
-
-    def test_no_summary_when_nothing_skipped(self, shards, env, tmp_path, monkeypatch, caplog):
-        import logging
-        _workers(monkeypatch, 1)
-        caplog.set_level(logging.INFO)
-        _analyse(shards[:2], tmp_path, monkeypatch)
-        assert _skip_summaries(caplog) == []
 
     def test_summary_start_point_reruns_the_same_shard(self, env, tmp_path, monkeypatch, caplog):
         """The printed recipe works on a *shifted* CMF: ``selected_start_points=[<summary

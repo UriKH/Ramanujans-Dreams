@@ -125,7 +125,7 @@ class AnalyzerModV1(AnalyzerModScheme):
            queue — and the JSONL — is identical.
         2. **Compute**: all queued walks — across *all* shards — stream through
            one :class:`~dreamer.utils.stage_pool.StagePool` (the planning pool when
-           there was one; ``chunksize`` 1, dynamic load balancing).  The main process is the single writer: it
+           there was one; one task at a time, dynamic load balancing).  The main process is the single writer: it
            appends each returned row through a buffered writer and folds it into
            the shard's statistics.
         3. **Finish** (main process): per-shard summaries, found-constants

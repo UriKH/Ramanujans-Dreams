@@ -39,20 +39,16 @@ def shard_dir(tmp_path):
     return tmp_path
 
 
-def test_delta_objective_reports_delta(shard_dir, monkeypatch):
+def test_summary_reports_and_ranks_by_active_objective(shard_dir, monkeypatch):
+    """Under δ the summary reports the best δ (row A, 0.9); under convergence_rate it reports and ranks by it
+    (row B, 0.5, direction [1, 3])."""
     monkeypatch.setattr(config.system, "OPTIMIZATION_OBJECTIVE", "delta")
     md = build_summary_markdown(search_results_root=str(shard_dir))
-    assert "Best δ" in md
-    assert "Optimisation objective: `delta`" in md
-    # δ-best is 0.9 (rec A).
+    assert "Best δ" in md and "Optimisation objective: `delta`" in md
     assert "0.9000" in md
 
-
-def test_convergence_rate_objective_reports_and_ranks_by_it(shard_dir, monkeypatch):
     monkeypatch.setattr(config.system, "OPTIMIZATION_OBJECTIVE", "convergence_rate")
     md = build_summary_markdown(search_results_root=str(shard_dir))
-    assert "Best convergence_rate" in md
-    assert "Optimisation objective: `convergence_rate`" in md
-    # The best trajectory is now rec B (conv_rate 0.50), not the higher-δ rec A.
+    assert "Best convergence_rate" in md and "Optimisation objective: `convergence_rate`" in md
     assert "0.5000" in md
     assert "`[1, 3]`" in md  # rec B's direction is surfaced as the best trajectory

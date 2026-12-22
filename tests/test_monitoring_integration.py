@@ -62,32 +62,30 @@ def _slow_in_worker(x):
     return x
 
 
-class TestDisabled:
-    def test_nothing_starts(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config.monitor, "ENABLED", False)
-        assert monitoring.start_run("r1") is None
-        assert not monitoring.active() and not runmon.active()
-        assert not os.path.exists(config.monitor.RUN_DIR)
-        with monitoring.stage("search") as node:
-            node.advance()
-        assert monitoring.worker_run_dir() is None
-
-    def test_watchdog_falls_back_to_thread(self, monkeypatch):
-        monkeypatch.setattr(config.monitor, "ENABLED", False)
-        records = []
-        h = logging.Handler()
-        h.emit = records.append
-        sys_logger.addHandler(h)
-        try:
-            with Logger.watchdog("legacy path", 0.1, repeat=False):
-                time.sleep(0.3)
-        finally:
-            sys_logger.removeHandler(h)
-        assert any("legacy path" in r.getMessage() for r in records)
+def test_disabled_monitor_starts_nothing(monkeypatch):
+    """monitor.ENABLED=False: no run dir, no thread, no-op nodes; the watchdog falls back to its own thread."""
+    monkeypatch.setattr(config.monitor, "ENABLED", False)
+    assert monitoring.start_run("r1") is None
+    assert not monitoring.active() and not runmon.active()
+    assert not os.path.exists(config.monitor.RUN_DIR)
+    with monitoring.stage("search") as node:
+        node.advance()
+    assert monitoring.worker_run_dir() is None
+    records = []
+    h = logging.Handler()
+    h.emit = records.append
+    sys_logger.addHandler(h)
+    try:
+        with Logger.watchdog("legacy path", 0.1, repeat=False):
+            _wait(lambda: any("legacy path" in r.getMessage() for r in records), 3.0)
+    finally:
+        sys_logger.removeHandler(h)
+    assert any("legacy path" in r.getMessage() for r in records)
 
 
 class TestRunLifecycle:
     def test_start_events_levels_and_end(self, monkeypatch):
+        """run_start/run_end bracket the log; lines from EVENT_LOG_LEVEL up and Logger.event fields are recorded."""
         monkeypatch.setattr(config.monitor, "EVENT_LOG_LEVEL", "INFO")
         d = monitoring.start_run("abc123", {"constants": ["log(2)"]})
         assert d is not None and os.path.basename(d).endswith("-abc123")
@@ -108,6 +106,7 @@ class TestRunLifecycle:
         assert "cores=" in evs[0]["f"]["meta"]["allocation"]
 
     def test_allocation_is_the_baseline(self, monkeypatch):
+        """The run's core/memory allocation is the monitor's utilization baseline."""
         monkeypatch.setattr(config.system, "TOTAL_CORES", 3)
         monkeypatch.setattr(config.system, "MEMORY_LIMIT_MB", 2048)
         d = monitoring.start_run("alloc")
@@ -119,6 +118,7 @@ class TestRunLifecycle:
             monitoring.end_run()
 
     def test_monitor_alerts_echo_once(self, monkeypatch):
+        """A walltime grace alert is echoed to the project log once and not re-published as an event."""
         monkeypatch.setenv("RUNMON_WALLTIME_END", str(time.time() + 100))
         records = []
         h = logging.Handler()
@@ -154,6 +154,7 @@ class _PipelineSearcher:
 
 @pytest.mark.timeout(300)
 def test_monitored_system_run(monkeypatch, tmp_path):
+    """A monitored System.run: stage nodes, pools, merged worker events/watchdogs, nested progress, clean worker files."""
     from dreamer.configs.logging import logging_config
     monkeypatch.setattr(logging_config, "GENERATE_LOGS", False)
     searchables_dir = tmp_path / "searchables"
@@ -189,9 +190,10 @@ def test_monitored_system_run(monkeypatch, tmp_path):
     # Final progress tree: stages → bar → shard → pool-free inner bar.
     snap = json.load(open(os.path.join(run_dir, "status.json")))
     names = [t["name"] for t in snap["tasks"]]
-    assert names == ["loading", "analysis", "search"]
+    # The tree keeps the latest stages; the post-process stage runs by default (form self-check, R36).
+    assert names[-3:] == ["analysis", "search", "postprocess"]
     assert all(t["status"] == "done" for t in snap["tasks"])
-    bar = snap["tasks"][-1]["children"][0]
+    bar = snap["tasks"][names.index("search")]["children"][0]
     assert bar["name"] == "Searching in shards" and bar["done"] == 2 and bar["total"] == 2
     shard_node = bar["children"][-1]
     assert shard_node["name"] == "shard s1 / log(2)" and shard_node["status"] == "done"
@@ -200,6 +202,7 @@ def test_monitored_system_run(monkeypatch, tmp_path):
 
 
 def test_run_end_reason_on_error(monkeypatch):
+    """A run that raises ends with reason ``error: <type>: <msg>`` at WARNING."""
     with pytest.raises(ValueError):
         with monitoring.monitored_run("boom") as d:
             raise ValueError("bad shard")
@@ -209,6 +212,7 @@ def test_run_end_reason_on_error(monkeypatch):
 
 
 def test_pool_monitor_info_in_snapshot():
+    """A live pool's monitor_info is in the snapshot and disappears when the pool closes."""
     monitoring.start_run("pools")
     try:
         with ResilientPool(2, name="probe pool") as pool:

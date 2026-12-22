@@ -13,8 +13,6 @@ User decisions (2026-12-06): Meijer-G equal to the default implementation wherev
 branch decays, the true leading coefficients μ ("Exact μ"); Meijer-G also in identification.EIGEN = 'auto'; a warning
 event for other CMFs whose step matrices are larger than 6, and a knob for their default method.
 """
-import os
-
 import mpmath as mp
 import pytest
 import sympy as sp
@@ -26,19 +24,15 @@ from dreamer.utils.identification import eigen
 from dreamer.utils.logger import Logger
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 
-SLOW = pytest.mark.skipif(not os.environ.get("RD_RUN_SLOW"), reason="slow (G^{5,2}_{5,5}, ~30 s); set RD_RUN_SLOW=1")
 N_SYM = sp.Symbol("n")
 
 GOMPERTZ = MeijerG(0, 2, 2, 1, 1)
-G4244 = MeijerG(4, 2, 4, 4, 1)
-# L(2, χ₋₃) − ⅔ζ(2) seed of the paper's Table 2 (record-search run L2chi-2_3zeta2_G4244), walk type 1
-G4244_START = (-1, 0, 2, sp.Rational(8, 3), 0, 0, 0, sp.Rational(2, 3))
-G4244_DIR = (-10, -9, 14, 6, 0, 1, 2, -2)
-G55 = MeijerG(5, 2, 5, 5, 1)
-G55_START = (1, 1, 0, 0, 2, 0, 0, 0, 0, 0)
-G55_SEED_DIR = (11, 12, -16, -17, 10, 0, 1, 2, -1, -2)   # ζ(3), Table 2
-G55_DECAY_DIR = (5, 4, -5, -9, 2, 2, 1, -2, -3, 0)       # every branch of M^{-T} decays (λ ≈ μ/n)
-
+# G^{3,2}_{3,3}: a non-pFq Meijer-G with 3×3 steps that builds in < 0.1 s.  It replaces the paper's G^{4,2}_{4,4}
+# L(2, χ₋₃) seed (trajectory-matrix build ≈ 90 s) and the G^{5,2}_{5,5} ζ(3) rays (opt-in, ≈ 30 s) for the same checks.
+G3 = MeijerG(3, 2, 3, 3, 1)
+G3_START = (1, 1, 0, 2, 1, 1)
+G3_DIR = (2, 1, -2, 1, 1, -1)          # both walk types: default not degenerate (top slope 0)
+G3_DECAY_DIR = (3, 2, -2, -1, 2, 1)    # walk type 2: every branch decays (λ ≈ μ/n), the default returns zeros
 
 def position(cmf, values):
     """
@@ -104,12 +98,13 @@ def large_n_leading(cmf, start, direction, walk_type, n1=10 ** 30, n2=10 ** 40, 
 
 
 class TestApplicability:
-    @pytest.mark.timeout(600)   # the G^{4,2}_{4,4} type-1 trajectory matrix is a symbolic build (~90 s), not the eigenvalues (< 1 s)
-    def test_meijer_g_has_an_exact_polynomial(self):
-        """Meijer-G now gets the exact Poincaré polynomial (was None: pFq only)."""
+    def test_meijer_g_has_an_exact_polynomial_and_feeds_identification(self):
+        """Meijer-G gets the exact Poincaré polynomial (was None: pFq only) and identification.EIGEN = 'auto' uses it."""
         for wt in (1, 2):
             assert eigen.poincare_polynomial(GOMPERTZ, (1, 1, 0), (1, 0, 1), wt) is not None
-            assert eigen.poincare_polynomial(G4244, G4244_START, G4244_DIR, wt) is not None
+            assert eigen.poincare_polynomial(G3, G3_START, G3_DIR, wt) is not None
+        assert str(config.identification.EIGEN) == "auto"
+        assert handler(G3, G3_START, G3_DIR, 1)._eigen_info() is not None
 
     def test_other_cmfs_keep_the_gate(self):
         """A generic CMF (not pFq / Meijer-G) still gets None from the gated entry point."""
@@ -117,39 +112,22 @@ class TestApplicability:
         generic = CMF(matrices=dict(f.matrices), validate=False)
         assert eigen.poincare_polynomial(generic, (1, 1, 2), (1, 1, 2), 1) is None
 
-    @pytest.mark.timeout(600)   # the G^{4,2}_{4,4} type-1 trajectory matrix is a symbolic build (~90 s), not the eigenvalues (< 1 s)
-    def test_identification_uses_meijer_g_eigen_data(self):
-        """identification.EIGEN = 'auto' now covers Meijer-G (user: "Attribute + identification")."""
-        h = handler(G4244, G4244_START, G4244_DIR, 1)
-        assert str(config.identification.EIGEN) == "auto"
-        assert h._eigen_info() is not None
-
 
 class TestEqualsDefault:
-    """Where ramanujantools' default is not degenerate, the exact eigenvalues are the same numbers."""
-
-    @pytest.mark.parametrize("start,direction", [((1, 1, 0), (1, 0, 1)), ((1, 1, 0), (2, 1, 1)), ((2, 1, 1), (1, 1, 2)),
-                                                 ((1, 1, 0), (1, 1, 0))])
-    @pytest.mark.parametrize("walk_type", [1, 2])
-    def test_gompertz_rays(self, start, direction, walk_type):
-        h = handler(GOMPERTZ, start, direction, walk_type)
-        d = default_nonzero(h)
-        if not d:
-            pytest.skip("default degenerate (every branch decays) — covered by TestDecaying")
-        assert_same(h.sorted_eigenvalues(), d)
-
-    @pytest.mark.parametrize("walk_type", [1, 2])
-    def test_g4244_seed(self, walk_type):
-        h = handler(G4244, G4244_START, G4244_DIR, walk_type)
-        d = default_nonzero(h)
-        assert d, "this ray is not degenerate for the default method"
-        assert_same(h.sorted_eigenvalues(), d)
-
-    @SLOW
-    def test_g55_seed(self):
-        """ζ(3) Table 2 ray: default 20 s, exact 5 ms — same four eigenvalues (1.38836e23, −1, 5.6e-27 ± 1.3e-26 i)."""
-        h = handler(G55, G55_START, G55_SEED_DIR, 1)
-        assert_same(h.sorted_eigenvalues(), default_nonzero(h))
+    def test_same_eigenvalues_as_the_default_where_it_is_not_degenerate(self):
+        """Exact eigenvalues equal ramanujantools' default on Gompertz rays and a G^{3,2}_{3,3} ray, both walk types."""
+        cases = [(GOMPERTZ, (1, 1, 0), (1, 0, 1)), (GOMPERTZ, (1, 1, 0), (2, 1, 1)), (GOMPERTZ, (2, 1, 1), (1, 1, 2)),
+                 (G3, G3_START, G3_DIR)]
+        compared = 0
+        for cmf, start, direction in cases:
+            for wt in (1, 2):
+                h = handler(cmf, start, direction, wt)
+                d = default_nonzero(h)
+                if d:                                   # degenerate defaults: TestDecaying
+                    assert_same(h.sorted_eigenvalues(), d)
+                    compared += 1
+        assert compared >= 4
+        assert default_nonzero(handler(G3, G3_START, G3_DIR, 1)) and default_nonzero(handler(G3, G3_START, G3_DIR, 2))
 
 
 class TestDecaying:
@@ -161,24 +139,29 @@ class TestDecaying:
         assert all(sp.N(e, 30) == 0 for e in h.trajectory_matrix_typed.sorted_eigenvals())
         assert_same(h.sorted_eigenvalues(), [1, 1])
 
-    @SLOW
-    def test_g55_decaying_ray(self):
-        h = handler(G55, G55_START, G55_DECAY_DIR, 1)
-        assert all(sp.N(e, 30) == 0 for e in h.trajectory_matrix_typed.sorted_eigenvals())
-        s, mu = large_n_leading(G55, G55_START, G55_DECAY_DIR, 1)
+    def test_decaying_ray_matches_large_n_leading_coefficients(self):
+        """G^{3,2}_{3,3} ray, walk type 2: the default gives only zeros; the exact μ equals the leading coefficient of
+        M(10^40)'s eigenvalues / n^s (s = −1), an independent mpmath route."""
+        h = handler(G3, G3_START, G3_DECAY_DIR, 2)
+        assert not default_nonzero(h)
+        s, mu = large_n_leading(G3, G3_START, G3_DECAY_DIR, 2)
         assert s == -1
         got = as_complex(h.sorted_eigenvalues())
-        assert abs(got[0] - mu[0]) <= 1e-8 * abs(mu[0])   # μ(n) = μ + O(1/n), n = 1e40
+        assert len(got) == len(mu)
+        for g, m in zip(got, mu):
+            assert abs(g - m) <= 1e-8 * abs(mu[0])   # μ(n) = μ + O(1/n), n = 1e40
 
 
 class TestIndependentReference:
-    """The exact eigenvalues equal the leading coefficients read off M(10^30) (no ramanujantools, no RD code)."""
+    """The exact eigenvalues equal the leading coefficients read off M(10^30), M(10^40) (no ramanujantools, no RD code)."""
 
-    @pytest.mark.parametrize("walk_type", [1, 2])
-    def test_g4244_seed(self, walk_type):
-        s, mu = large_n_leading(G4244, G4244_START, G4244_DIR, walk_type)
-        got = as_complex(handler(G4244, G4244_START, G4244_DIR, walk_type).sorted_eigenvalues())
-        assert abs(got[0] - mu[0]) <= 1e-8 * abs(mu[0])   # μ(n) = μ + O(1/n), n = 1e40
+    def test_non_degenerate_ray_both_walk_types(self):
+        for wt in (1, 2):
+            s, mu = large_n_leading(G3, G3_START, G3_DIR, wt)
+            got = as_complex(handler(G3, G3_START, G3_DIR, wt).sorted_eigenvalues())
+            assert len(got) == len(mu), wt
+            for g, m in zip(got, mu):
+                assert abs(g - m) <= 1e-8 * abs(mu[0]), wt
 
 
 class TestOtherCMFs:
@@ -203,24 +186,22 @@ class TestOtherCMFs:
         return calls
 
     def test_small_generic_uses_default_without_warning(self, monkeypatch):
+        """Up to size 6 a generic CMF keeps ramanujantools' default method, silently."""
         g = self._generic(2, 1)
         calls, records = self._sentinel(monkeypatch), self._capture(monkeypatch)
         h = handler(g, (1, 1, 2), (1, 0, 0), 2)
         assert h.sorted_eigenvalues() == [7] and calls
         assert not [m for m, lv in records if lv == Logger.Levels.warning]
 
-    def test_large_generic_warns_and_skips(self, monkeypatch):
-        g = self._generic(7, 6)                                    # 7×7 step matrices
+    def test_large_generic_warns_and_skips_unless_the_knob_is_on(self, monkeypatch):
+        """7×7 steps: a warning naming the size and the knob, no eigenvalues; the knob enables the default method."""
+        g = self._generic(7, 6)
         calls, records = self._sentinel(monkeypatch), self._capture(monkeypatch)
         monkeypatch.setattr(config.identification, "EIGEN_DEFAULT_FOR_LARGE", False)
         h = handler(g, (1,) * 7 + (2,) * 6, (1,) + (0,) * 12, 2)
         assert h.sorted_eigenvalues() == [] and not calls
         warns = [m for m, lv in records if lv == Logger.Levels.warning]
         assert warns and "7" in warns[0] and "EIGEN_DEFAULT_FOR_LARGE" in warns[0]
-
-    def test_large_generic_knob_enables_default(self, monkeypatch):
-        g = self._generic(7, 6)
-        calls = self._sentinel(monkeypatch)
         monkeypatch.setattr(config.identification, "EIGEN_DEFAULT_FOR_LARGE", True)
         h = handler(g, (1,) * 7 + (2,) * 6, (1,) + (0,) * 12, 2)
         assert h.sorted_eigenvalues() == [7] and calls

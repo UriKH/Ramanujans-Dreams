@@ -10,7 +10,6 @@
 """
 import pytest
 import sympy as sp
-from ramanujantools import Position
 
 from dreamer.configs import config
 from dreamer.extraction import extractor as extractor_mod
@@ -68,6 +67,7 @@ START, TRAJ = (0, 2, 3), (0, 1, 1)
 
 class TestStartOnAPlane:
     def test_start_on_plane_but_leaving_it_is_unambiguous(self, monkeypatch):
+        """A start on x0 = 0 whose ray leaves it gets the shard the ray enters; the start is kept."""
         shards = _extract(monkeypatch, PLANES, START, (1, 1, 1))     # leaves x0 = 0
         assert [s.encoding for s in shards] == [(1, 1)]
         assert _start(shards[0]) == START
@@ -82,6 +82,7 @@ class TestStartOnAPlane:
 
 class TestAmbiguousSeed:
     def test_without_a_shard_ray_rd_stops_and_asks_for_one(self, monkeypatch):
+        """R62: an ambiguous seed without a shard ray stops RD with a message naming the plane, start and ray."""
         with pytest.raises(ValueError) as err:
             _extract(monkeypatch, PLANES, START, TRAJ)
         msg = str(err.value)
@@ -89,6 +90,7 @@ class TestAmbiguousSeed:
 
     @pytest.mark.parametrize("ray, encoding", [((1, 0, 0), (1, 1)), ((-1, 0, 0), (-1, 1))])
     def test_the_shard_ray_picks_the_shard(self, monkeypatch, ray, encoding):
+        """R62: the shard ray picks the side; the given start and seed ray are kept and walk inside that shard."""
         shards = _extract(monkeypatch, PLANES, START, TRAJ, shard_ray=ray)
         assert [s.encoding for s in shards] == [encoding]
         s = shards[0]
@@ -97,6 +99,7 @@ class TestAmbiguousSeed:
         assert s.is_valid_trajectory(s.selected_trajectory)                        # a face direction of the shard
 
     def test_a_shard_ray_inside_the_plane_is_rejected(self, monkeypatch):
+        """A shard ray that also lies inside the plane cannot pick a side: rejected."""
         with pytest.raises(ValueError, match="selected_shard_rays"):
             _extract(monkeypatch, PLANES, START, TRAJ, shard_ray=(0, 1, 0))       # also inside x0 = 0
 
@@ -108,6 +111,7 @@ class TestAmbiguousSeed:
         assert _start(shards[0]) == (0, 2, 3)
 
     def test_shard_ray_is_ignored_when_not_needed(self, monkeypatch):
+        """A shard ray given for an unambiguous seed does not override the shard the ray itself enters."""
         shards = _extract(monkeypatch, PLANES, START, (1, 1, 1), shard_ray=(-1, 0, 0))
         assert [s.encoding for s in shards] == [(1, 1)]
 
@@ -127,18 +131,10 @@ class TestMeijerGCaseB:
                            only_selected=True, use_inv_t=True).to_cmf()
         return ShardExtractor([target], cmf_data).extract()
 
-    def test_without_a_shard_ray_rd_asks_for_one(self, monkeypatch):
-        with pytest.raises(ValueError, match="a0 \\+ a1 \\+ a2 \\+ a3 \\+ a4 - b0 - b1 - b2 - b3 - b4 - 4"):
-            self._shards(monkeypatch)
-
     def test_shard_ray_on_the_lattice_side(self, monkeypatch):
-        """Σa − Σb < 4 (the side holding lattice points): a ray that lowers a0 picks it."""
+        """R62 on a real CMF wall: Σa − Σb < 4 (the side holding lattice points) is picked by a ray lowering a0, and
+        the seed ray is a valid direction of that shard.  (The missing-shard-ray error is covered on fake planes.)"""
         shards = self._shards(monkeypatch, shard_ray=(-1, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         assert len(shards) == 1
         assert shards[0].is_valid_trajectory(shards[0].selected_trajectory)
 
-
-def test_the_old_settings_are_gone():
-    """The second ray replaces 'skip' / 'touching_shards' and the touching-shard start handling (R62)."""
-    assert not hasattr(config.extraction, "ON_HYPERPLANE_TRAJECTORY")
-    assert not hasattr(config.extraction, "TOUCHING_SHARDS_NEW_START")

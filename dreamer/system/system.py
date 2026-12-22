@@ -58,8 +58,10 @@ class System:
         :param analyzers: Optional list of AnalyzerModScheme types used for prioritization + preparation before search.
             If omitted, priorities are loaded from sys_config.EXPORT_ANALYSIS_PRIORITIES.
         :param searcher: A SearcherModScheme type used to deepen the search done by the analyzers
-        :param post_processor: Optional ``PostProcessModScheme`` type that runs after Search to
-            compute expensive Tier-3 attributes.  When omitted, no post-process stage runs.
+        :param post_processor: Optional ``PostProcessModScheme`` type that runs after Search (Tier-3 attributes,
+            the form self-check, graphs).  When omitted, the default ``Tier3PostProcessModV1`` runs, so the
+            deep-walk self-check of identified forms (``post_process.VERIFY_FORMS``, R36) is on by default; its other
+            parts do nothing unless configured.
         """
         if not isinstance(function_sources, list):
             raise ValueError('Inspiration Functions must be contained in a list')
@@ -68,6 +70,9 @@ class System:
         self.extractor = extractor
         self.analyzers = analyzers or []
         self.searcher = searcher
+        if post_processor is None:
+            from dreamer.post_process import Tier3PostProcessModV1
+            post_processor = Tier3PostProcessModV1
         self.post_processor = post_processor
         self._analysis_constants: List[Constant] = []
         self._analysis_relevant_cmf_names: Dict[str, Optional[Set[str]]] = {}
@@ -272,9 +277,8 @@ class System:
         # =======================================================
         # POST-PROCESS STAGE - expensive Tier-3 attributes
         # =======================================================
-        # Only runs when both a post-processor is wired and TIER3_ATTRIBUTES
-        # is non-empty.  The module itself short-circuits on the config check,
-        # but we also skip the call when no post-processor was supplied.
+        # The default post-processor runs the form self-check (VERIFY_FORMS, R36, on by
+        # default); Tier-3 attributes and graphs run only when configured.
         if self.post_processor is not None:
             with monitoring.stage("postprocess"):
                 self.post_processor(filtered_priorities).execute()

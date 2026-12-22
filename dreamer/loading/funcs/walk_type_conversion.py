@@ -175,7 +175,7 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     :raises WalkTypeConversionError: When the type-1 walk of the ray is frozen or cannot be built.
     """
     from ramanujantools import Position
-    from dreamer.utils.walk_start import bad_steps, walk_prefix
+    from dreamer.utils import walk_start
 
     axes = list(cmf.matrices.keys())
     m = cmf.trajectory_matrix(
@@ -184,7 +184,7 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     )
     where = f"{context}: " if context else ""
     ray = f"type-1 start {tuple(start)}, direction {tuple(direction)} in {cmf!r}"
-    steps, singular = bad_steps(m, 1)
+    steps, singular = walk_start.bad_steps(m, 1)
     if singular:
         raise WalkTypeConversionError(
             f"{where}the converted {ray} is singular at every step (det M(n) ≡ 0); it cannot be walked as type 1.",
@@ -193,7 +193,14 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     if not steps:
         return
     try:
-        _, f = walk_prefix(m, 1)
+        _, f = walk_start.walk_prefix(m, 1)
+    except walk_start.PrefixUndecided as e:
+        from dreamer.utils.logger import Logger
+        Logger.event(
+            "type2_seed_undecided",
+            f"{where}the converted {ray}: {e}. The seed is kept and walked; analysis and identification test it.",
+            Logger.Levels.warning, bad_steps=steps)
+        return
     except ValueError as e:
         raise WalkTypeConversionError(f"{where}the converted {ray}: {e}.", steps) from None
     if f.rank() < 2:
@@ -285,13 +292,15 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
     A seed whose type-1 walk would hit a pole or a singular step is not fatal: it is
     reported with a warning event (``type2_seed_unwalkable``: screen + run monitor) and
     removed, and the run continues with the other seeds and shards of the CMF.  If the
-    CMF is ``only_selected`` and no seed is left, it yields no shards
-    (``type2_no_walkable_seed`` event).  Selected points are offsets from the shift, so
-    the walk is checked from ``point + shift``.
+    CMF is ``only_selected`` (only the given seeds are searched), the run stops instead,
+    before any search (R65).  Selected points are offsets from the shift, so the walk is
+    checked from ``point + shift``.
 
     :return: ``data`` with the walkable seeds only.
+    :raises SelectedSeedError: When a seed is unwalkable and the CMF is ``only_selected``.
     """
     from dreamer.utils.logger import Logger
+    from dreamer.utils.walk_start import ONLY_SELECTED_HINT, SelectedSeedError
 
     keep_points, keep_trajectories, keep_rays = [], [], []
     rays = new_shard_rays if new_shard_rays is not None else [None] * len(new_points)
@@ -302,6 +311,10 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
                 check_type1_walkable(data.cmf, absolute, t1,
                                      context=f"type-2 seed {tuple(pt2)} / {tuple(t2)} of {src.cmf_label()}")
             except WalkTypeConversionError as err:
+                if data.only_selected:
+                    Logger.event("type2_seed_unwalkable", str(err), level=Logger.Levels.warning, cmf=src.cmf_label(),
+                                 type2_start=[_jsonable(v) for v in pt2], type2_direction=[_jsonable(v) for v in t2])
+                    raise SelectedSeedError(f"{err}\n{ONLY_SELECTED_HINT}") from err
                 Logger.event(
                     "type2_seed_unwalkable", f"{err} This seed is skipped; the run continues without it.",
                     level=Logger.Levels.warning, cmf=src.cmf_label(),
@@ -313,13 +326,6 @@ def _drop_unwalkable_seeds(data, src: Type2Source, points, trajectories, new_poi
         keep_points.append(pt1)
         keep_trajectories.append(t1)
         keep_rays.append(ray)
-    if data.only_selected and not keep_points:
-        Logger.event(
-            "type2_no_walkable_seed",
-            f"{src.cmf_label()}: only_selected=True and none of its type-2 seeds is walkable as type 1; "
-            f"this CMF yields no shards.",
-            level=Logger.Levels.warning, cmf=src.cmf_label(),
-        )
     return dataclasses.replace(data, selected_points=keep_points, selected_trajectories=keep_trajectories,
                                selected_shard_rays=keep_rays if new_shard_rays is not None else None)
 

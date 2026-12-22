@@ -5,7 +5,6 @@ import os
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from dreamer.configs import config
 from dreamer.graphing.bumpiness import (
@@ -22,24 +21,14 @@ from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 # (A) Total variation
 # ---------------------------------------------------------------------------
 
-class TestTotalVariation:
-    def test_hand_value(self):
-        assert total_variation([1, 2, 1, 3]) == 4.0  # 1 + 1 + 2
-
-    def test_drops_non_finite(self):
-        assert total_variation([0, float("-inf"), 0, 5]) == 5.0
-
-    def test_too_short_is_nan(self):
-        assert math.isnan(total_variation([1]))
-        assert math.isnan(total_variation([]))
-
-    def test_median(self):
-        med, n = median_total_variation([[1, 2, 1], [0, 0, 0, 5]])  # TVs 2, 5
-        assert med == 3.5 and n == 2
-
-    def test_median_empty(self):
-        med, n = median_total_variation([[1], []])
-        assert math.isnan(med) and n == 0
+def test_total_variation():
+    """TV = Σ|Δδ| over finite values (1+1+2 = 4), NaN when too short; the median over sequences counts usable ones."""
+    assert total_variation([1, 2, 1, 3]) == 4.0
+    assert total_variation([0, float("-inf"), 0, 5]) == 5.0
+    assert math.isnan(total_variation([1])) and math.isnan(total_variation([]))
+    assert median_total_variation([[1, 2, 1], [0, 0, 0, 5]]) == (3.5, 2)  # TVs 2, 5
+    med, n = median_total_variation([[1], []])
+    assert math.isnan(med) and n == 0
 
 
 # ---------------------------------------------------------------------------
@@ -47,11 +36,8 @@ class TestTotalVariation:
 # ---------------------------------------------------------------------------
 
 class TestSemivariogram:
-    def test_angular_distance(self):
-        assert abs(angular_distance([1, 0], [0, 1]) - math.pi / 2) < 1e-9
-        assert angular_distance([0, 0], [1, 1]) is None
-
     def test_smooth_vs_needle_relative_nugget(self):
+        """A δ field smooth in angle has a small relative nugget (< 0.2); pure noise a large one (> 0.6)."""
         n = 80
         angles = np.linspace(0, 1.0, n)
         dirs = [[math.cos(a), math.sin(a)] for a in angles]
@@ -61,19 +47,19 @@ class TestSemivariogram:
         vs = empirical_semivariogram(dirs, smooth, rng=np.random.default_rng(1))
         vn = empirical_semivariogram(dirs, needle, rng=np.random.default_rng(1))
 
-        # Smooth field: little variance at short lag → small relative nugget.
         assert vs["relative_nugget"] < 0.2
-        # Needle field: short-lag variance ≈ total variance → large nugget.
         assert vn["relative_nugget"] > 0.6
         assert vs["relative_nugget"] < vn["relative_nugget"]
 
-    def test_degenerate_inputs(self):
+    def test_edges_and_reproducibility(self):
+        """Angular distance (π/2 for orthogonal, None for a zero vector); degenerate inputs give NaN; subsampled pairs
+        are reproducible for a seeded rng."""
+        assert abs(angular_distance([1, 0], [0, 1]) - math.pi / 2) < 1e-9
+        assert angular_distance([0, 0], [1, 1]) is None
         v = empirical_semivariogram([], [])
         assert v["n_points"] == 0 and math.isnan(v["relative_nugget"])
         v1 = empirical_semivariogram([[1, 0]], [0.5])
         assert v1["n_points"] == 1 and math.isnan(v1["nugget"])
-
-    def test_subsampling_is_reproducible(self):
         n = 60
         dirs = [[math.cos(i), math.sin(i)] for i in np.linspace(0, 2, n)]
         deltas = list(np.random.default_rng(2).normal(size=n))
@@ -126,6 +112,7 @@ class TestGrapherIO:
             monkeypatch.setattr(config.graph, k, v)
 
     def test_histograms_and_bumpiness_written(self, tmp_path, monkeypatch):
+        """Per-shard and whole-CMF δ histograms and the bumpiness table (CSV + MD with its columns) are written."""
         self._setup(tmp_path, monkeypatch,
                     PLOT_DELTA_HISTOGRAMS=True, WRITE_BUMPINESS_TABLE=True,
                     PLOT_BEST_DELTA_SEQUENCE=False)
@@ -157,6 +144,7 @@ class TestGrapherIO:
         assert cmf in content
 
     def test_disabled_is_noop(self, tmp_path, monkeypatch):
+        """With every graph disabled nothing is written (no output directory)."""
         self._setup(tmp_path, monkeypatch,
                     PLOT_DELTA_HISTOGRAMS=False, WRITE_BUMPINESS_TABLE=False,
                     PLOT_BEST_DELTA_SEQUENCE=False)

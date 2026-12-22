@@ -77,6 +77,58 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 #     return filtered
 
 
+def has_no_real_zeros(f: sp.Expr, symbols: List[sp.Symbol]) -> bool:
+    """True when the polynomial *f* provably has no zero in R^n, so it is neither a shard wall nor a pole.
+
+    Decided exactly (rational arithmetic) for quadratics: f = x^T A x + b^T x + c has no real zero iff, for f or -f,
+    A is positive semidefinite, A x = -b/2 is solvable (otherwise f is unbounded along a null direction of A) and the
+    minimum f(x*) is > 0. Every other case (constants, linear factors, real zeros, degree > 2) returns False, so the
+    caller keeps its previous behaviour: the test is only ever used to skip a factor, never to add one.
+
+    Example: Eskandari's Catalan CMF E(k, m) has 20k^2 + 72k + 65 (discriminant -16) in its determinant.
+    """
+    f = sp.expand(f)
+    xs = [x for x in symbols if f.has(x)]
+    if not xs:
+        return False
+    poly = sp.Poly(f, *xs)
+    if poly.total_degree() != 2:
+        return False
+    hess = sp.hessian(f, xs)                       # = 2A
+    grad0 = sp.Matrix([sp.diff(f, x).subs({y: 0 for y in xs}) for x in xs])   # = b
+    for sign in (1, -1):
+        h = sign * hess
+        if not h.is_positive_semidefinite:
+            continue
+        try:
+            sol, params = h.gauss_jordan_solve(-sign * grad0)      # stationary point: 2A x = -b
+        except ValueError:                                         # inconsistent: unbounded, so f has a zero
+            return False
+        point = {x: v for x, v in zip(xs, sol.subs({t: 0 for t in params}))}
+        return bool(sign * f.subs(point) > 0)
+    return False
+
+
+def _real_zero_factors(expr: sp.Expr, symbols: List[sp.Symbol]) -> List[sp.Expr]:
+    """The factors of *expr* (irreducible over Q) that can vanish at a real point.
+
+    Factors that provably never vanish on R^n (``has_no_real_zeros``) are dropped: over C they split into linear
+    factors with non-real coefficients, which are not hyperplanes of the real lattice (R51). The remaining factors are
+    returned unchanged, so their walls are extracted exactly as before.
+    """
+    numer = sp.fraction(sp.cancel(sp.together(expr)))[0]
+    if not numer.free_symbols:
+        return []
+    factors = [f for f, _ in sp.factor_list(numer)[1] if f.free_symbols]
+    kept = [f for f in factors if not has_no_real_zeros(f, symbols)]
+    if len(kept) < len(factors):
+        Logger(
+            f'Extraction: skipped {len(factors) - len(kept)} factor(s) with no real zeros (no wall, no pole): '
+            f'{[str(f) for f in factors if f not in kept]}', Logger.Levels.debug
+        ).log()
+    return kept
+
+
 def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
     """Compute and return the canonically-ordered hyperplanes of *cmf_data*.
 
@@ -101,21 +153,22 @@ def extract_cmf_hyperplanes(cmf_data: CMFData) -> List[Hyperplane]:
             det = meijer_g_determinant(cmf.m, cmf.n, cmf.p, cmf.q, cmf.z, s)
         else:
             det = cmf.matrices[s].det()
-        zeros = sp.solve(det)
-        zeros = [Hyperplane(lhs - rhs, symbols) for sol in zeros for lhs, rhs in sol.items()]
-        hps.update(zeros)
+        for factor in _real_zero_factors(det, symbols):
+            zeros = sp.solve(factor, dict=True)
+            hps.update(Hyperplane(lhs - rhs, symbols) for sol in zeros for lhs, rhs in sol.items())
 
         poles: Set[Hyperplane] = set()
         for v in cmf.matrices[s].iter_values():
             if (den := v.as_numer_denom()[1]) == 1:
                 continue
-            solutions = {
-                (sym, sol)
-                for sym in den.free_symbols
-                for sol in sp.solve(sp.simplify(den), sym)
-            }
-            for lhs, rhs in solutions:
-                poles.add(Hyperplane(lhs - rhs, symbols))
+            for factor in _real_zero_factors(sp.simplify(den), symbols):
+                solutions = {
+                    (sym, sol)
+                    for sym in factor.free_symbols
+                    for sol in sp.solve(factor, sym)
+                }
+                for lhs, rhs in solutions:
+                    poles.add(Hyperplane(lhs - rhs, symbols))
         hps.update(poles)
 
     filtered = [hp for hp in hps if hp.apply_shift(shift).is_in_integer_shift()]
@@ -510,15 +563,15 @@ class ShardExtractor(ExtractionScheme):
         return tuple(enc)
 
     #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
-    WALK_PROBE_SECONDS = 60
+    WALK_PROBE_SECONDS = 120
 
     def _start_check(self, start: Position, traj: Position):
-        """Exact first-step check of the ray ``start + n·traj`` (R59), see :mod:`dreamer.utils.walk_start`.
+        """Exact first-step check of the ray ``start + n·traj`` (R59, R64), see :mod:`dreamer.utils.walk_start`.
 
-        Builds the trajectory matrix once (the same handler the analysis and search stages use) and reports the rank
-        of the walk's exact first factor and whether RD's walk runs from this start today.  ``None`` when the check
-        could not run (matrix build over :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then
-        keep what they had.
+        Builds the trajectory matrix once and returns the exact rank of what the walk can read from the start
+        (``start_rank``: the walk's first factors through its bad steps, as limits along the ray).  No walk of a fixed
+        number of steps is involved (R64).  ``None`` when the check could not run (matrix build or rank over
+        :attr:`WALK_PROBE_SECONDS`, unsubstituted parameters, ...): callers then report nothing.
 
         :return: A :class:`~dreamer.utils.walk_start.StartCheck`, or ``None``.
         """
@@ -530,65 +583,85 @@ class ShardExtractor(ExtractionScheme):
         try:
             with time_limit(self.WALK_PROBE_SECONDS):
                 handler = TrajectoryAttributesHandler.from_cmf(self.cmf_data.cmf, traj, start, walk_type=walk_type)
-                rank = start_rank(handler._traj, walk_type)
-                return StartCheck(rank=rank, rd_walks=handler._walked_matrix(4) is not None)
+                return StartCheck(rank=start_rank(handler._traj, walk_type))
         except BaseException as e:  # noqa: BLE001 — a check that cannot run (time limit, ...) must not break extraction
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
             return None
 
     def _check_user_start(self, point_dict, traj: Position) -> None:
-        """Warn when the user's own start + seed ray cannot be walked; the user's start is never moved (R59).
+        """Warn when the user's own start + seed ray is frozen; the user's start is never moved (R59).
 
-        ``user_start_frozen``: the walk's first factor has rank ≤ 1 — every depth gives the same rational point.
-        ``user_start_unwalkable``: the start is informative (rank ≥ 2) but RD's walk still fails on it, even with
-        the exact prefix through its bad steps (R61; e.g. a bad step beyond the prefix limit).  Nothing is reported
-        when the check cannot run.
+        ``user_start_frozen``: the walk keeps rank ≤ 1 through its first steps — every depth gives the same rational
+        point.  When the check cannot run, only an ``only_selected`` run gets a ``start_check_unfinished`` warning.
+
+        :raises SelectedSeedError: When the start is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
             return
         start = Position(point_dict)
         got = self._start_check(start, traj)
-        if got is None or got.usable:
+        if got is None:
+            self._report_unfinished_check(start, traj)
             return
-        fields = dict(start=str(start), direction=str(traj), rank=got.rank, rd_walks=got.rd_walks)
-        if got.frozen:
-            Logger.event(
-                'user_start_frozen',
-                f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the first factor of the walk '
-                f'has rank {got.rank} at the start, so every depth gives the same rational point. The start is not '
-                f'moved (a given start is kept as is); choose another start or trajectory, or a step along it.',
-                Logger.Levels.warning, **fields)
-        else:
-            Logger.event(
-                'user_start_unwalkable',
-                f'The given start {dict(start)} with trajectory {dict(traj)} is informative (first factor of rank '
-                f'{got.rank}), but RD\'s walk fails on it even through the exact prefix of its bad steps (R61). '
-                f'The start is not moved; its walks fail.',
-                Logger.Levels.warning, **fields)
+        if got.usable:
+            return
+        msg = (f'The given start {dict(start)} with trajectory {dict(traj)} is frozen: the walk keeps rank {got.rank} '
+               f'through its first steps, so every depth gives the same rational point. The start is not moved (a '
+               f'given start is kept as is); choose another start or trajectory, or a step along it.')
+        Logger.event('user_start_frozen', msg, Logger.Levels.warning, start=str(start), direction=str(traj),
+                     rank=got.rank)
+        self._stop_if_only_selected(msg)
+
+    def _stop_if_only_selected(self, msg: str) -> None:
+        """Stop the run when only the given seeds are searched and one of them cannot be walked (R65).
+
+        :param msg: What is wrong with the seed (the warning event's text).
+        :raises SelectedSeedError: When the CMF is ``only_selected``.
+        """
+        from dreamer.utils.walk_start import ONLY_SELECTED_HINT, SelectedSeedError
+        if self.cmf_data.only_selected:
+            raise SelectedSeedError(f'{msg}\n{ONLY_SELECTED_HINT}')
+
+    def _report_unfinished_check(self, start: Position, ray: Position) -> None:
+        """Warn, in an ``only_selected`` run, that a seed's start check could not finish; the run goes on (R65).
+
+        Without ``only_selected`` nothing is reported (the other shards are searched anyway).
+        """
+        if not self.cmf_data.only_selected:
+            return
+        Logger.event(
+            'start_check_unfinished',
+            f'The start check of the given start {dict(start)} with ray {dict(ray)} could not finish (time limit of '
+            f'{self.WALK_PROBE_SECONDS} s, the matrix could not be built, or its exact limit at a pole cannot be '
+            f'decided), so RD cannot tell whether this seed is '
+            f'frozen. The run goes on with it; check the seed if its results look constant.',
+            Logger.Levels.warning, start=str(start), direction=str(ray))
 
     def _check_shard_side(self, point_dict, shard_ray: Position) -> None:
-        """Warn when the shard a user's shard ray picks cannot be walked into from the given start (R62 + R59).
+        """Warn when the shard a user's shard ray picks is frozen from the given start (R62 + R59).
 
-        Checks the walk along the shard ray from the given start (exact first-step check, :meth:`_start_check`).
-        Frozen (rank ≤ 1), or informative but RD's walk fails: a ``shard_side_frozen`` warning event.  The start is
-        not moved; walks of that shard from the given start will be frozen or fail.
+        Exact rank of the walk along the shard ray from the given start (:meth:`_start_check`, R64: rank only).
+        Rank ≤ 1: a ``shard_side_frozen`` warning event.  The start is not moved; walks of that shard from the given
+        start will be frozen.
+
+        :raises SelectedSeedError: When the side is frozen and the CMF is ``only_selected`` (R65).
         """
         if not config.extraction.CHECK_USER_START:
             return
         start = Position(point_dict)
         got = self._start_check(start, shard_ray)
-        if got is None or got.usable:
+        if got is None:
+            self._report_unfinished_check(start, shard_ray)
             return
-        why = (f'frozen (first factor of rank {got.rank})' if got.frozen
-               else f'informative (rank {got.rank}) but RD\'s walk fails on it')
-        Logger.event(
-            'shard_side_frozen',
-            f'The shard picked by the shard ray {dict(shard_ray)} cannot be walked into from the given start '
-            f'{dict(start)}: the walk along the shard ray is {why}. The start is not moved; walks of this shard '
-            f'from it will be frozen or fail — choose another start, or another side.',
-            Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray), rank=got.rank, rd_walks=got.rd_walks,
-        )
+        if got.usable:
+            return
+        msg = (f'The shard picked by the shard ray {dict(shard_ray)} is frozen from the given start {dict(start)}: '
+               f'the walk along the shard ray keeps rank {got.rank}. The start is not moved; walks of this shard from '
+               f'it will be frozen — choose another start, or another side.')
+        Logger.event('shard_side_frozen', msg, Logger.Levels.warning, start=str(start), shard_ray=str(shard_ray),
+                     rank=got.rank)
+        self._stop_if_only_selected(msg)
 
     def _load_cached_encodings(
         self, hps: List[Hyperplane], symbols: List[sp.Symbol]

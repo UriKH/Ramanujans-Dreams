@@ -7,8 +7,6 @@ arguments, so whatever happens after the warning (an error, an empty result) is 
 import warnings
 from types import SimpleNamespace
 
-import pytest
-
 from dreamer.analysis.analysis_methods.serial_scan_analyzer import Analyzer
 from dreamer.search.methods.genetic import GeneticSearchMethod
 from dreamer.search.methods.hedgehog_scan import SerialSearcher
@@ -31,7 +29,7 @@ def _deprecation_warnings(call):
     return [w for w in caught if issubclass(w.category, DeprecationWarning)]
 
 
-@pytest.mark.parametrize("name, call", [
+LEGACY_ENTRY_POINTS = [
     ("Searchable.calc_delta",
      lambda: Searchable.calc_delta(SimpleNamespace(dim=2), None, None, None, None, 1.0)),
     ("Searchable.compute_trajectory_data",
@@ -40,13 +38,21 @@ def _deprecation_warnings(call):
     ("GeneticSearchMethod", lambda: GeneticSearchMethod(None, None)),
     ("GeneticSearchMod", lambda: GeneticSearchMod([])),
     ("analysis_methods.serial_scan_analyzer.Analyzer", lambda: Analyzer(None, [])),
-])
-def test_legacy_entry_point_warns(name, call):
-    found = _deprecation_warnings(call)
-    assert any(str(w.message).startswith(f"{name} is deprecated") for w in found), [str(w.message) for w in found]
+]
+
+
+def test_legacy_entry_points_warn():
+    """Every legacy δ entry point emits ``"<name> is deprecated"`` (all checked, every silent one listed)."""
+    silent = []
+    for name, call in LEGACY_ENTRY_POINTS:
+        found = _deprecation_warnings(call)
+        if not any(str(w.message).startswith(f"{name} is deprecated") for w in found):
+            silent.append((name, [str(w.message) for w in found]))
+    assert not silent, silent
 
 
 def test_warning_points_at_the_caller():
+    """The warning is attributed to the caller's file (stacklevel), so users see where they call legacy code."""
     found = _deprecation_warnings(lambda: Analyzer(None, []))
     assert found and found[0].filename == __file__
 

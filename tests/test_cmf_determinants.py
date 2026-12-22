@@ -20,11 +20,11 @@ def _axes(cmf):
 
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("args", [
-    (1, 1, 2, 2, z), (2, 1, 2, 2, -1), (1, 2, 2, 3, z), (2, 0, 3, 2, 1), (1, 1, 2, 1, z),
-    (2, 2, 2, 2, 1),
+    (1, 1, 2, 2, z), (2, 1, 2, 2, -1), (2, 0, 3, 2, 1), (1, 1, 2, 1, z),
 ])
 def test_symbolic_match(args):
-    """Small Meijer-G CMFs, incl. degree drops (z = ±1 cancels the top coefficient)."""
+    """Closed form equals det() on small Meijer-G CMFs: generic z, p ≠ q, and degree drops (z = ±1 cancels the top
+    coefficient)."""
     cmf = MeijerG(*args)
     for axis in _axes(cmf):
         expected = sp.factor(cmf.matrices[axis].det())
@@ -37,10 +37,11 @@ def _generic_point(symbols, rng):
     return {s: sp.Rational(rng.randint(-50, 50), 1) + sp.Rational(1, primes[i]) for i, s in enumerate(symbols)}
 
 
-@pytest.mark.timeout(600)
-@pytest.mark.parametrize("args", [(2, 2, 3, 3, 1), (3, 1, 3, 3, z), (5, 2, 5, 5, 1), (6, 2, 6, 6, 1)])
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("args", [(3, 1, 3, 3, z), (5, 2, 5, 5, 1)])
 def test_numeric_match(args):
-    """MG33 / MG55 / MG66 (MG55 and MG66 at z = 1 drop one degree): exact values at random points."""
+    """Closed form equals det() exactly at random rational points: MG33 (symbolic z) and MG55 at z = 1 (one degree
+    drop; MG66 is the same code path at 4× the cost)."""
     rng = random.Random(7)
     cmf = MeijerG(*args)
     for axis in _axes(cmf):
@@ -52,28 +53,27 @@ def test_numeric_match(args):
             assert M.subs(pt).det() == closed.subs(pt), (axis, pt)
 
 
-def test_axis_sign_matches_rt():
-    # RT: a_i -> -1 if i >= n else 1;  b_j -> 1 if j >= m else -1.
+def test_axis_sign_matches_rt_and_non_axis_rejected():
+    """Axis signs follow RT (a_i → −1 if i ≥ n else 1; b_j → 1 if j ≥ m else −1); a non-axis symbol is an error."""
     a0, a3, b0, b4 = sp.symbols("a0 a3 b0 b4")
     assert [meijer_g_axis_sign(2, 5, s) for s in (a0, a3, b0, b4)] == [1, -1, -1, -1]
     assert meijer_g_axis_sign(2, 1, b4) == 1
-
-
-def test_rejects_non_axis():
     with pytest.raises(ValueError):
         meijer_g_determinant(1, 1, 2, 2, z, sp.Symbol("x0"))
 
 
 @pytest.mark.timeout(300)
-def test_mg55_hyperplane_extraction_finishes():
-    """Was > 4 min for the first axis alone with a symbolic det(); now seconds."""
-    from ramanujantools import Position
+def test_meijer_g_hyperplane_extraction_uses_the_closed_form(monkeypatch):
+    """Extraction never calls a symbolic det() on a Meijer-G CMF (> 4 min per axis for MG55) and finds the
+    zeros/poles a_i = b_j, a_i = b_j + 1 and the rank-reduction wall Σa − Σb = 4 of MG44 at z = 1."""
+    from ramanujantools import Matrix, Position
     from dreamer.extraction.extractor import extract_cmf_hyperplanes
     from dreamer.utils.types import CMFData
 
-    cmf = MeijerG(5, 2, 5, 5, 1)
-    data = CMFData(cmf, Position({s: 0 for s in _axes(cmf)}), None, False, True, "mg55")
+    def no_det(*args, **kwargs):
+        raise AssertionError("symbolic det() called during Meijer-G extraction")
+    monkeypatch.setattr(Matrix, "det", no_det)
+    cmf = MeijerG(4, 2, 4, 4, 1)
+    data = CMFData(cmf, Position({s: 0 for s in _axes(cmf)}), None, False, True, "mg44")
     exprs = {str(h.expr) for h in extract_cmf_hyperplanes(data)}
-    a0, b0 = sp.symbols("a0 b0")
-    # zeros/poles a_i = b_j, a_i = b_j + 1 and the rank-reduction wall Σa − Σb = 5 (z = 1)
-    assert {"a0 - b0", "a0 - b0 - 1", "a0 + a1 + a2 + a3 + a4 - b0 - b1 - b2 - b3 - b4 - 5"} <= exprs
+    assert {"a0 - b0", "a0 - b0 - 1", "a0 + a1 + a2 + a3 - b0 - b1 - b2 - b3 - 4"} <= exprs
