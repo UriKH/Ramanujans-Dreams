@@ -18,7 +18,7 @@ trajectory is walked to `VERIFY_DEPTH_FACTOR` (2) × its δ depth `d`. The form
 must (1) still hold the digits the identification stored, at `d`, and (2) stay
 on its digit line at `2d`: at least `2·D(d) − (VERIFY_MARGIN_DIGITS + log10 H)`
 digits, `H` its largest coefficient. The verdict is appended to the row
-(`verified`, `verify_depth`, `verify_digits`, `verify_expected_digits`,
+(`verified`, `verify_depth`, `verify_digits`, `verify_digits_at_delta_depth`, `verify_expected_digits`,
 `verify_delta`); a failure is also a `form_verification_failed` warning event.
 Nothing is deleted, and a form already checked is not checked again. Cost: one
 deeper walk per distinct form. Switch off with

@@ -1,0 +1,382 @@
+\chapter{Sampling trajectories in a shard}\label{ch:sampling}
+
+% Chapter-local macros (prefix \sm).
+\newcommand{\smA}{A}                       % shard constraint matrix
+\newcommand{\smZ}{Z}                       % flatland basis
+\newcommand{\smB}{B}                       % flatland inequality matrix
+\newcommand{\smcone}{\mathcal{K}}          % recession cone
+\newcommand{\smdf}{d_{\mathrm{flat}}}      % flatland dimension
+
+The analysis and search stages need \emph{directions} $\vd$ to walk from a shard's start point
+(\cref{ch:cmf_walks}). This chapter explains which directions are valid (\cref{sec:sm-cone}), how many are drawn
+(\cref{sec:sm-count}), the change of basis that all cone samplers share (\cref{sec:sm-flatland}), the samplers
+themselves (\cref{sec:sm-samplers}), and the optional linear constraints on directions (\cref{sec:sm-constraints}).
+The samplers live in the extraction package, but extraction itself only locates shards. The analysis stage and the
+search methods call the samplers.
+
+%=====================================================================================================================
+\section{Directions in a cone}\label{sec:sm-cone}
+
+A shard is an open convex cell $\{\vx : \smA(\vx-\boldsymbol\sigma) < \mathbf{b}\}$ of the arrangement of the CMF's
+singular hyperplanes, in coordinates shifted by the CMF's shift $\boldsymbol\sigma$ (\cref{ch:shards_extraction}).
+Each walk starts at the shard's start point $\vs$, its interior point or the user's selected start. A ray
+$\vs+t\vd$, $t\ge0$, stays in the shard for all $t$ exactly when $\vd$ lies in the \emph{recession cone}
+\begin{equation}
+  \smcone=\{\vd\in\R^D:\ \smA\vd\le0\}.
+\end{equation}
+This holds because $\smA(\vs+t\vd-\boldsymbol\sigma)=\smA(\vs-\boldsymbol\sigma)+t\smA\vd$, and the first term is
+strictly below $\mathbf{b}$.
+
+\begin{definition}[Valid trajectory direction]
+$\vd\in\Z^D$ is valid for a shard if $\vd\neq0$ and $\smA\vd\le0$. The test uses a float tolerance $10^{-9}$. The
+samplers return only \emph{primitive} directions, $\gcd(d_1,\dots,d_D)=1$.
+\end{definition}
+
+\paragraph{Why the closed cone.} A direction with $(\smA\vd)_i=0$ runs parallel to facet~$i$. From a strictly interior
+start it stays inside the open shard forever, so it is a valid trajectory, and many good rays are of this kind. The
+zero vector satisfies $\smA\vd\le0$ but does not move, so it is excluded explicitly.
+
+\paragraph{Why primitive.} By path independence, the walk of $k\vd$ to depth $N$ equals the walk of $\vd$ to depth
+$kN$ (\cref{sec:cw-walk}). A non-primitive direction therefore adds nothing but depth.
+
+A \emph{whole-space} shard (a CMF without hyperplanes) has no matrix $\smA$; every non-zero direction is valid.
+\impl{dreamer/extraction/shard.py::Shard.is_valid_trajectory}
+
+%=====================================================================================================================
+\section{How many trajectories}\label{sec:sm-count}
+
+The number of directions is set by \code{NUM_TRAJECTORIES_FROM_DIM}. The analysis stage
+(\code{analysis.NUM_TRAJECTORIES_FROM_DIM}) and the search methods (\code{search.NUM_TRAJECTORIES_FROM_DIM}) each
+have their own copy, and both default to $n(d)=10^{d}$. The argument $d$ is the dimension of the space the sampler
+walks in: $\smdf$ (\cref{sec:sm-flatland}) for cone samplers, and $D$ for a whole-space shard.
+
+A shard is one of many cells, so it receives a share of the directions proportional to the solid angle of its cone.
+For a callable request the cone samplers target
+\begin{equation}\label{eq:sm-quota}
+  \text{quota}=\max\bigl(\lfloor 1.05\,n(\smdf)\,f\rfloor,\,5\bigr),\qquad
+  f=\frac{\operatorname{vol}_{\smdf-1}(\smcone\cap S^{\smdf-1})}{\operatorname{vol}_{\smdf-1}(S^{\smdf-1})},
+\end{equation}
+unless \code{exact=True}, in which case the quota is $n(\smdf)$ itself. The factor $1.05$ is a safety margin, and
+the floor~5 keeps a very thin cone from being skipped. An integer request $k$ is taken as $\lfloor1.05k\rfloor$ by the
+parallel-tempering sampler and literally by the other samplers. A whole-space shard gets $n(D)$ directions.
+
+\paragraph{The solid-angle fraction $f$.} $f$ is estimated by a Gaussian dart throw. Draw
+$\mathbf{g}\sim\mathcal N(0,I_{\smdf})$, normalise it, and count the hits $\smB\mathbf{g}\le10^{-9}$. RD throws
+$\min(500\,000,\max(10\,000,10^{\smdf}))$ darts and floors $f$ at $10^{-7}$. The generator is seeded, so the quota is
+reproducible. Because the Gaussian is rotation invariant, the hit rate is exactly the solid-angle fraction. The check
+script \code{math_checks/03_sampling/check_ch03.py} gives $0.1242$ for the 3D orthant ($1/8$) and $0.1660$ for
+$x_0\ge x_1\ge x_2$ ($1/6$).
+
+\paragraph{Consequences.} The analysis default samples about $1.05\cdot10^{\smdf}f$ directions per shard. A CMF with
+many thin shards gets only a few directions per shard (as few as~5), while one fat shard gets most of the budget. For
+example, the $G^{4,2}_{4,4}$ run of R58 had about 5 directions per shard (140 shards).
+\impl{dreamer/extraction/samplers/raycast_sampler.py::RaycastPipelineSampler._estimate_cone_fraction}
+\impl{dreamer/configs/search.py::traj_from_dim}
+
+%=====================================================================================================================
+\section{Flatland: conditioning the cone}\label{sec:sm-flatland}
+
+The cone samplers do not walk in $\Z^D$. A shard's cone can be lower-dimensional (for example a slab between two
+parallel walls, where $\smA\vd\le0$ forces an equality), and the constraints of \cref{sec:sm-constraints} add
+equalities on purpose. A $\pm1$ lattice step in $\Z^D$ almost never keeps an equality. The negative-control sampler
+\code{raw_space_raycaster.py} does exactly that and has an acceptance rate near zero. All cone samplers therefore
+first change the basis to a reduced lattice of the cone's span, the \emph{flatland}.
+
+\begin{algorithm}[ht]
+\caption{\code{HyperSpaceConditioner.process} (conditioning)}\label{alg:sm-condition}
+\begin{algorithmic}[1]
+\Require constraint matrix $\smA\in\R^{m\times D}$ (rows = walls $\mathbf{a}_i\cdot\vd\le0$)
+\For{each row $i$} \Comment{implicit equalities}
+  \State solve $\max\ \mathbf{a}_i\cdot\vd$ s.t.\ $\smA\vd\le0$, $\vd\in[-1,1]^D$ (LP, HiGHS)
+  \State row $i$ is an equality ($E$) if the optimum is $<10^{-7}$, else an inequality ($B_0$)
+\EndFor
+\State $\smZ_0\gets$ basis of the lattice $\ker E\cap\Z^D$: the rows of $U$ in the row Hermite normal form
+  $U[E^{\mathsf T}\mid I_D]=H$ whose $E^{\mathsf T}$ part vanishes (python-flint; $\smZ_0=I$ when $E$ is empty)
+\State reduce the columns of $\smZ_0$ with LLL~\cite{lll1982}; while the orthogonality defect
+  $\prod_k\|\mathbf{z}_k\|/\sqrt{\det \smZ^{\mathsf T}\smZ}>5$, apply BKZ~\cite{c03:schnorr1994} with block size
+  $\beta=4,6,\dots,\beta_{\max}$, keeping the best basis $\smZ$ (unimodular $U$: $\smZ=\smZ_0U^{\mathsf T}$)
+\State $\smB\gets B_0\,\smZ$ \Comment{integer when $B_0$ is}
+\Ensure $\smZ\in\Z^{D\times\smdf}$, $\smB\in\R^{m'\times\smdf}$; directions are $\vd=\smZ\mathbf{z}$, $\mathbf{z}\in\Z^{\smdf}$
+\end{algorithmic}
+\end{algorithm}
+
+Every $\mathbf{z}$ gives a $\vd$ that satisfies the equalities, and $\smB\mathbf{z}\le0\iff B_0\vd\le0$. The
+inequality test in flatland is therefore exactly the test in the original space; \code{check_ch03.py} checks
+$E\smZ=0$ and $\smB=B_0\smZ$ on a 4D example with $\smdf=3$. LLL/BKZ make the basis close to orthogonal, so short
+$\mathbf z$ map to short $\vd$, and $\pm1$ moves in flatland are moves of similar length in the original space.
+$\beta_{\max}=25$ for the lattice walkers and 10 for the raycast pipeline.
+
+\paragraph{Why the Hermite normal form: every lattice direction is reachable.} The flatland must be a basis of the
+\emph{whole} lattice $\ker E\cap\Z^D$ (index~1, a \emph{saturated} lattice); a basis of a sublattice silently skips
+directions. The rows of $E$ are first made integer (each row is rationalised with sympy's \code{nsimplify} and
+multiplied by the lcm of its denominators, which does not change $\ker E$). The row Hermite normal form of the
+$D\times(m+D)$ matrix $[E^{\mathsf T}\mid I_D]$ gives $U[E^{\mathsf T}\mid I_D]=[UE^{\mathsf T}\mid U]=H$ with $U$
+unimodular and $UE^{\mathsf T}$ in echelon form, its $r=\operatorname{rank}E$ non-zero rows first.
+\begin{proposition}
+The last $D-r$ rows of $U$ (those with $(UE^{\mathsf T})_k=0$) form a basis of $\ker E\cap\Z^D$.
+\end{proposition}
+\begin{proof}[Proof sketch]
+Each such row $\mathbf u_k$ satisfies $\mathbf u_kE^{\mathsf T}=0$, so it lies in $\ker E\cap\Z^D$, and the rows of a
+unimodular matrix are linearly independent. Conversely, let $\mathbf v\in\ker E\cap\Z^D$. Since $U$ is unimodular,
+$\mathbf v^{\mathsf T}=\mathbf c^{\mathsf T}U$ with $\mathbf c=U^{-\mathsf T}\mathbf v\in\Z^D$. Then
+$0=\mathbf v^{\mathsf T}E^{\mathsf T}=\mathbf c^{\mathsf T}(UE^{\mathsf T})$, and the $r$ non-zero rows of the echelon
+matrix $UE^{\mathsf T}$ are linearly independent, so $c_k=0$ for each of them. Hence $\mathbf v$ is an integer
+combination of the zero rows.
+\end{proof}
+LLL and BKZ then change the basis by a unimodular matrix, so the reduced $\smZ$ spans the same lattice, and every
+primitive valid direction is $\smZ\mathbf z$ for exactly one $\mathbf z\in\Z^{\smdf}$. The cost is one HNF of a
+$D\times(m+D)$ integer matrix per shard.
+
+The earlier construction (until PR~\#49) scaled sympy's rational null-space vectors by the lcm of their denominators.
+That gives the full lattice only when the reduced row echelon form of $E$ is integer. For $E=(3,1,1)$ it gave
+$\{(-1,3,0),(-1,0,3)\}$, of index~3, which never reaches $(0,1,-1)$; the HNF gives $\{(1,0,-3),(0,1,-1)\}$.
+\code{check_ch03_postmerge.py} checks this example, 40 random integer $E$ with $D=4$ (every integer kernel point in
+a box is an integer combination of $\smZ_0$, and the gcd of the maximal minors of $\smZ_0$ is~1), and that the full
+conditioner keeps the lattice.
+\impl{dreamer/extraction/samplers/conditioner.py::HyperSpaceConditioner.process}
+
+%=====================================================================================================================
+\section{Samplers}\label{sec:sm-samplers}
+
+\code{ShardSamplingOrchestrator} picks one sampler per shard:
+\begin{itemize}
+\item a whole-space shard without constraints uses the \emph{sphere sampler};
+\item every other shard uses the engine named by \code{analysis.SAMPLING_METHOD} (analysis stage) or
+  \code{search.SAMPLING_METHOD} (search). Both default to \code{"pt"}, parallel tempering. The analysis default was
+  set and documented by R49.
+\end{itemize}
+Every sampler is seeded with \code{derive_seed(shard_id, method)}, derived from \code{search.GLOBAL_SEED} (default 42).
+The same seed and shard give the same directions in any process. All randomness runs in one process; the only
+parallel kernel, the raycaster's ray march, draws no random numbers. The orchestrator removes duplicate directions
+while keeping the sampler's order (deterministic), and returns them as \code{Position}s.
+\impl{dreamer/extraction/sampling_orchestrators/shard_sampler_orchestrator.py::ShardSamplingOrchestrator}
+
+\subsection{Parallel tempering (default, \code{"pt"})}
+
+The goal is not a uniform sample. The goal is the \emph{shortest} primitive directions of the cone, spread over its
+angles. Short directions have cheaper trajectory matrices and walks (\cref{sec:cw-walk}), and the search methods start
+from them. The sampler is a heuristic built from Metropolis moves~\cite{c03:metropolis1953} and replica
+exchange~\cite{c03:swendsen1986,c03:hukushima1996}. Its gravity weight adapts during the walk and its repulsion depends
+on the history, so it does not sample a fixed stationary distribution, and no such claim is made.
+
+\paragraph{State and energy.} There are $R=4$ replicas with inverse temperatures $\boldsymbol\beta=(1,0.1,0.01,0)$.
+Replica $i$ holds a flatland point $\mathbf{z}_i$, with $\vd_i=\smZ\mathbf{z}_i$. Its energy is
+\begin{equation}
+  E_i(\mathbf z)=\beta_i\bigl(\lambda\,\|\smZ\mathbf z\|_2+\gamma\,s(\mathbf z)\bigr),\qquad
+  s(\mathbf z)=\max\Bigl(0,\ \max_{\mathbf h\in H'}\frac{\smZ\mathbf z\cdot\mathbf h}{\|\smZ\mathbf z\|\,\|\mathbf h\|}\Bigr),
+\end{equation}
+where $H'$ is a random subset of at most 50 already harvested directions. The two terms are:
+\begin{itemize}
+\item \emph{Gravity} $\lambda\|\vd\|$ pulls the walk to short directions. It is linear in the norm, so the pull is the
+  same at every depth.
+\item \emph{Repulsion} $\gamma s$ pushes the walk away from directions it already holds, which spreads the angles. The
+  weight is $\gamma=1$.
+\end{itemize}
+Replica~0 ($\beta=1$) is the cold \emph{harvester}. Replica~3 ($\beta=0$) feels no energy and explores the cone freely,
+bounded only by the walls and the flatland box.
+
+\begin{algorithm}[ht]
+\caption{Parallel-tempering harvest (\code{_pt_mcmc_walk}), one shard}\label{alg:sm-pt}
+\begin{algorithmic}[1]
+\Require $\smZ,\smB$, quota, $R_u=$\code{search.MAX_TRAJECTORY_LENGTH} $(=60)$
+\State seed $\mathbf z_0$: Chebyshev MILP $\max r$ s.t.\ $\smB_k\mathbf z+\|\smB_k\|r\le0$, $\mathbf z\in\Z^{\smdf}$,
+  $\|\mathbf z\|_\infty\le L$ for $L=20,100,500,2000,5000$; accept when $r>10^{-6}$ and $\smB\mathbf z_0<-10^{-6}$; all replicas start there
+\State $\lambda\gets0.5$, harvest limit $h\gets\min(50,R_u)$, budget $T=\max(500,\,2000+400\cdot\text{quota})$
+\For{$t=1,\dots,T$ while fewer than quota harvested}
+  \For{each replica $i$}
+    \State propose $\mathbf z'$: $\pm\mathbf{e}_a$ (prob.\ 0.60), $\pm\mathbf{e}_a\pm\mathbf{e}_b$ (0.25), $\pm k\,\mathbf{e}_a$ with
+      $k\in[2,k_i]$ (0.10), or a box jump $\mathbf z+\{-2,\dots,2\}^{\smdf}$ (0.05)
+    \State reject if $\|\mathbf z'\|_\infty>10^4$, if $\smB\mathbf z'>10^{-6}$ in some row, or if $\smZ\mathbf z'=0$
+    \State accept with probability $\min\bigl(1,e^{E_i(\mathbf z_i)-E_i(\mathbf z')}\bigr)$; adapt the stride
+      $k_i\in[2,50]$ (up on an accepted scale jump, down on a rejected one)
+    \If{$i=0$, accepted, burn-in done, $\|\smZ\mathbf z'\|\le h$ and $\gcd(\smZ\mathbf z')=1$}
+      \State harvest $\smZ\mathbf z'$ unless it is already banked (hash-table look-up)
+    \EndIf
+  \EndFor
+  \State every $\max(20,\lfloor T/100\rfloor)$ steps: swap neighbours $i,i+1$ with probability
+    $\min\bigl(1,e^{(\beta_i-\beta_{i+1})(\lambda\|\vd_i\|-\lambda\|\vd_{i+1}\|)}\bigr)$
+  \State every $w=500$ steps (two-phase controller):
+  \Statex \hspace{\algorithmicindent} if replica 0 is outside $\|\vd\|\le R_u$ or in burn-in: $\lambda\gets0.5$ \Comment{funnel}
+  \Statex \hspace{\algorithmicindent} else: if the window harvested nothing, $h\gets\min(R_u,1.5h)$;
+    $\lambda\gets\lambda\exp\bigl(0.5\log\frac{y/w+10^{-5}}{0.01}\bigr)$ ($y$ = harvests in the window)
+  \Statex \hspace{\algorithmicindent} clamp $\lambda$ to $[0.05,0.5]$
+\EndFor
+\Ensure the unique harvested directions, sorted by $\|\vd\|_2$, at most quota of them
+\end{algorithmic}
+\end{algorithm}
+
+Burn-in means that replica~0 must have spent 2000 steps inside $\|\vd\|\le R_u$ before it may bank anything, so the
+first transient hits are not recorded. The harvest radius $h$ starts tight at 50 and grows only when a whole window
+banks nothing. A fat cone therefore stays at the shortest directions, while a needle-shaped cone widens $h$ until it
+reaches its lattice points. The controller compares the yield per step with the target $0.01$ through a logarithm, so
+it reacts even at tiny yields. The proposal mixture is symmetric (a move and its reverse are equally likely), so the
+Metropolis rule needs no Hastings correction. The swap rule is the standard replica-exchange acceptance, computed on
+gravity only.
+
+\paragraph{Why this design.} The alternatives were measured on 2026-06-09, on 15 of the 60 shards of
+$_3F_2(\frac12)$ (quota 200, radius 80):
+\begin{itemize}
+\item \emph{Single chain} (\code{"discrete"}): mean yield 182.7, mean norm 25.0.
+\item \emph{Parallel tempering}: yield 157.2, mean norm 12.2, the shortest.
+\item \emph{Harmonic gravity} $\lambda(\|\vd\|/R)^2$: yield 123.9, mean norm 45.8, and no harvest at all in 3 of the 15
+  shards. Its pull vanishes near the origin, so repulsion wins there. Its code was removed.
+\end{itemize}
+Parallel tempering was chosen for its short directions. The step budget per quota was then doubled from 200 to 400 to
+fill the quota. (These yields were measured before the bank check above, when repeated directions still
+took quota slots.) Oversampling the quota by 10\% and keeping the shortest was tried and lowered the yield, so it was not
+adopted. Rounding continuous rays (the \code{"raycast"} engine below) wastes rays in thin cones, because the nearest
+lattice point of a ray can lie outside the cone; the lattice walk is exact by construction. The ground truth of those
+shards was $1.7\cdot10^4$ to $7.3\cdot10^5$ primitive points of norm $\le30$, so the samplers compete on quality, not
+coverage.
+
+\paragraph{Failure modes.}
+\begin{itemize}
+\item No interior integer seed in the largest box: the cone is too narrow, the sampler returns nothing, and the shard
+  has no sampled directions.
+\item The step budget runs out: a sparse cone gives a partial harvest, logged at debug level.
+\end{itemize}
+
+\paragraph{Each direction is banked once.} The kernel stops after banking quota points, so a direction banked twice
+would take a quota slot and the result would come back short. Both MCMC kernels (this one and \code{"discrete"})
+therefore check a candidate against the whole bank before banking it. The bank check is an open-addressing hash table
+with linear probing: the slots hold bank-row indices, the table length is the smallest power of two $\ge2\cdot$quota
+(load at most $\frac12$), and the key is the FNV-1a hash of the integer vector $\vd$. Look-up and insertion cost
+$O(D)$ expected time, so the bank check costs $O(\text{quota}\cdot D)$ in total.
+\impl{dreamer/extraction/samplers/discrete_raycaster.py::_bank_insert}
+
+Before PR~\#47 the kernels de-duplicated only against the previous banked direction and removed the repeats
+afterwards. On the 3D orthant (quota 127) the parallel-tempering kernel banked 127 points of which 105 were distinct; it
+now banks 127 distinct points (\code{math_checks/03_sampling/pt_duplicates.py}). PR~\#47 used a linear scan of the
+bank, which is quadratic in the quota, and PR~\#59 replaced it with the hash table. Timing of the sampler on the
+positive orthant in 5D (norms $\le200$, quota $=1.05\times$ asked; \code{finalize/pr47_perf/RESULTS.md}):
+\begin{center}\small
+\begin{tabular}{rlll}
+\toprule
+asked & last-bank check (before \#47) & linear scan (\#47) & hash table (\#59)\\
+\midrule
+1\,000   & 956 returned, 0.01\,s    & 1\,050, 0.01\,s   & 1\,050, 0.01\,s\\
+10\,000  & 8\,576 returned, 0.06\,s  & 10\,500, 0.14\,s  & 10\,500, 0.07\,s\\
+100\,000 & 52\,074 returned, 0.57\,s & 105\,000, 11.08\,s & 105\,000, 1.42\,s\\
+\bottomrule
+\end{tabular}
+\end{center}
+Per returned direction the hash table costs $13.5\,\mu$s against $11\,\mu$s before; the extra time is the larger
+number of directions it returns.
+\impl{dreamer/extraction/samplers/parallel_tempering_raycaster.py::ParallelTemperingSampler.harvest}
+
+\paragraph{Parameters.} The kernel parameters are constructor arguments with the defaults above (\code{beta_ladder},
+\code{initial_lambda}, \code{gamma}, \code{target_yield_ratio}, \code{learning_rate}, \code{min_gravity_floor},
+\code{monitor_window}, \code{repulsion_subset}, \code{burn_in_steps}, \code{initial_harvest_limit},
+\code{harvest_expansion_factor}, \code{max_steps_per_quota}, \code{flatland_box}). They are not config knobs. The
+orchestrator sets only \code{max_useful_norm} $=$ \code{search.MAX_TRAJECTORY_LENGTH} (default 60, an $L_2$ norm in
+the original space) and the seed.
+
+\subsection{Single chain (\code{"discrete"})}
+\code{DiscreteMCMCSampler} uses the same conditioning, seed, proposal, energy and controller with one chain at
+$\beta=1$. It has no burn-in and no adaptive radius: it banks any primitive point of norm $\le R_u$, with a budget of
+$\max(500,200\cdot\text{quota})$ steps. An integer quota is taken literally. It uses the same hash-table bank check. It fills the quota more often but returns
+longer directions (see above).
+\impl{dreamer/extraction/samplers/discrete_raycaster.py::DiscreteMCMCSampler.harvest}
+
+\subsection{Guide rays and ray casting (\code{"raycast"})}
+\code{RaycastPipelineSampler} is the older engine. It proceeds in three steps:
+\begin{enumerate}
+\item \textbf{Guide rays.} Draw unit vectors in the cone: from an LP Chebyshev centre in $[-1,1]^{\smdf}$, run 16 serial
+  chains of hit-and-run~\cite{c03:smith1984} (the default \code{'mcmc'}) or of a random-walk Metropolis on the sphere
+  (\code{'mhs'}). Each chain has 1000 burn-in steps and 200 steps between recorded rays. After each hit-and-run move the
+  point is projected back to the unit sphere, and chords are capped at $\pm100$. The rays are therefore only roughly
+  uniform on $\smcone\cap S^{\smdf-1}$.
+\item \textbf{Ray casting.} March along each ray, $\mathbf p=t\mathbf r$ for $t=1,1.1,\dots,R_{\max}$. Round to the
+  nearest lattice point, and keep it if it is in the cone, non-zero and primitive. A ray keeps at most one point when
+  $\smdf\ge4$, else at most $\lfloor1.5\,\text{quota}^{1/\smdf}\rfloor$.
+\item \textbf{Radius.} $R_{\max}$ solves $f\cdot\operatorname{vol}(B_{R})=\text{quota}$, that is
+  $R_{\max}=\bigl(\text{quota}\,\Gamma(\smdf/2+1)/(f\pi^{\smdf/2})\bigr)^{1/\smdf}$, times $1.05$. Each round shoots
+  $3\cdot$quota guide rays. If too few points are found, the radius grows by
+  $\operatorname{clip}\bigl((\text{quota}/\text{found})^{1/\smdf},1.1,3\bigr)$ (the volume scaling law), up to
+  \code{search.MAX_SEARCH_RADIUS} $=10^4$. The result keeps the directions with original norm
+  $\le$ \code{search.MAX_TRAJECTORY_LENGTH}, takes the shortest quota of them, and shuffles them.
+\end{enumerate}
+A diagnostic then compares the median and mean nearest-neighbour angles with half the ideal spacing,
+$90^\circ(f/n)^{1/(\smdf-1)}$, and logs a warning on clustering. $R_{\max}$ ignores the density $1/\zeta(\smdf)$ of
+primitive points and the covolume of $\smZ$, which the expansion loop absorbs.
+\impl{dreamer/extraction/samplers/raycast_sampler.py::RaycastPipelineSampler.harvest}
+
+\subsection{Sphere sampler (whole space)}
+For a whole-space shard without constraints, \code{PrimitiveSphereSampler} draws $n$ primitive points in the ball of
+radius
+\begin{equation}
+  R=\Bigl\lceil1.2\Bigl(\frac{n\,\zeta(D)}{V_D}\Bigr)^{1/D}\Bigr\rceil,\qquad V_D=\frac{\pi^{D/2}}{\Gamma(D/2+1)},
+\end{equation}
+because primitive points have density $1/\zeta(D)$ for $D\ge2$~\cite{c03:hardywright}. The ball then holds about
+$1.2^D n$ of them. Candidates are uniform points of the ball (a Gaussian direction and radius $Ru^{1/D}$) plus uniform
+noise in $[-\frac12,\frac12]^D$, rounded. The sampler keeps the non-zero primitive candidates with norm $\le R$ until it
+has $n$ distinct points. For $D=3$ and $n=1000$: $R=8$, and the ball holds about 1784 primitive points.
+\impl{dreamer/extraction/samplers/sphere_sampler.py::PrimitiveSphereSampler.harvest}
+
+\paragraph{Not used by the pipeline.} \code{chrr_sampler.py}, an obsolete box sampler kept for Windows, and
+\code{raw_space_raycaster.py}, the negative control of \cref{sec:sm-flatland}, are not reachable from
+\code{SAMPLING_METHOD}; only tests and benchmarks use them.
+
+%=====================================================================================================================
+\section{Linear constraints on directions}\label{sec:sm-constraints}
+
+\code{extraction.TRAJECTORY_CONSTRAINTS} (default \code{None}) fixes the direction of every trajectory in part. For
+example, \code{\{"x0": 12, "y1": 28\}} means ``12 steps in $x_0$ for every 28 in $y_1$''. Trajectories may be scaled
+later, so only the scale-invariant content is enforced: the reduced ratio and the signs. The set of allowed directions
+is then a homogeneous sub-cone of $\smcone$. Let $S$ be the constrained coordinates with values $c_i$, and let $a$ be
+the first of them with $c_a\neq0$ (the anchor):
+\begin{align}
+  \text{ratio:}\quad & \frac{c_a d_b-c_b d_a}{\gcd(|c_a|,|c_b|)}=0 && b\in S,\ c_b\neq0,\ b\neq a,\\
+  \text{sign:}\quad & \sign(c_i)\,d_i>0 && i\in S,\ c_i\neq0,\\
+  \text{zero:}\quad & d_i=0 && i\in S,\ c_i=0.
+\end{align}
+
+\paragraph{How it is applied.} Each equality is appended to $\smA$ as a pair of rows $\pm\mathbf r$, and each sign as
+a row $-\sign(c_i)\mathbf{e}_i$. The conditioner (\cref{alg:sm-condition}) then detects the equalities, and every sampler
+walks in the sub-cone with no change to its kernel. The closed cone admits $d_i=0$, so the strict part of the sign
+condition is applied after the harvest (\code{fixed_sign_mask}). A whole-space shard with constraints is sampled from
+the constraint rows alone, with a cone sampler. The search methods condition their flatland the same way
+(\code{search/methods/flatland/geometry.py}). At extraction a shard is dropped when its cone admits no such direction.
+The test is an LP: maximise $t$ subject to $\smA\vd\le0$, the constraint rows and $\|\vd\|_\infty\le1$, with
+$\sign(c_i)d_i\ge t$, and the shard is kept if $t>10^{-7}$. If every constraint is a zero, there is no sign to put a
+margin on. The test then asks for any non-zero direction of the \emph{closed} cone on the constraint subspace: for each
+$j$ and each sign it maximises $\pm d_j$ subject to $\smA\vd\le0$, the constraint rows and $\|\vd\|_\infty\le1$
+($2D$ LPs), and keeps the shard as soon as one optimum exceeds $10^{-7}$. Whole-space shards are not tested.
+
+A single fixed coordinate is only a sign constraint; a real ratio needs at least two coordinates. A harvested direction
+for \code{\{x0: 12, y1: 28\}} has the reduced ratio $3:7$. \code{check_ch03.py} checks the rows ($\pm(-7,3,0)$ plus the
+sign rows), the harvest ($7d_0=3d_1$, $d_0>0$; $\smdf=2$) and the feasibility LP in two cones.
+
+\paragraph{Why the closed cone for zero constraints.} A direction with $\smA\vd\le0$ keeps an interior start inside
+the open shard (\cref{sec:sm-cone}), so a direction on a face of $\smcone$ is a valid trajectory. Until PR~\#48 the
+zero-only test put the margin on the cone, $\smA\vd\le-t$, and asked for a point strictly inside \emph{every} wall. A
+shard whose cone is lower-dimensional (a slab), or meets the zero subspace only on a face, was then dropped although
+it admits trajectories: the cone $\{d_2=0\}$ with \code{\{"x0": 0\}} admits $(0,1,0)$, and the orthant with
+\code{\{"x0": 0\}} admits the face $d_0=0$. Both are now kept, while a cone that meets the subspace only in $\mathbf 0$
+(for example the $d_0$-axis with \code{\{"x0": 0\}}) is still dropped (\code{check_ch03_postmerge.py}).
+
+\paragraph{Scope.} The code supports only these ratio, sign and zero constraints. General linear equalities on the
+direction (R57, for example the well-poised pairings $d_{x_k}=d_{x_i}+d_{y_j}$) are being designed on a separate
+branch and are not part of this version.
+\impl{dreamer/extraction/samplers/constraints.py::constraint_rows}
+\impl{dreamer/extraction/samplers/constraints.py::constrained_cone_feasible}
+\impl{dreamer/extraction/samplers/constraints.py::_nonzero_direction_exists}
+\impl{dreamer/extraction/extractor.py::ShardExtractor.extract}
+
+\paragraph{Knobs of this chapter.}
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+knob & default & effect\\
+\midrule
+\code{analysis.NUM_TRAJECTORIES_FROM_DIM} & $10^{d}$ & directions per shard (analysis), scaled by \eqref{eq:sm-quota}\\
+\code{search.NUM_TRAJECTORIES_FROM_DIM} & $10^{d}$ & the same for the search methods\\
+\code{analysis.SAMPLING_METHOD} & \code{"pt"} & sampler of the analysis stage\\
+\code{search.SAMPLING_METHOD} & \code{"pt"} & sampler of the search methods\\
+\code{search.MAX_TRAJECTORY_LENGTH} & 60 & largest $\|\vd\|_2$ returned\\
+\code{search.MAX_SEARCH_RADIUS} & $10^4$ & radius cap of the raycast pipeline\\
+\code{search.GLOBAL_SEED} & 42 & master seed (\code{None}: not reproducible)\\
+\code{extraction.TRAJECTORY_CONSTRAINTS} & \code{None} & ratio, sign and zero constraints\\
+\bottomrule
+\end{tabular}
+\end{center}

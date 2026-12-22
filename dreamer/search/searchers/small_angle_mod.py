@@ -45,7 +45,7 @@ class SmallAngleSearchMod(SearcherModScheme):
     """Search module — per-shard, per-constant Small Angle hill-climb.
 
     **Deprecated** (2026-12-21): it moves to a worse neighbour without a tabu list (it can oscillate) and ignores the
-    trajectory length cap.  Use the SA module (the default) or SPSA.
+    trajectory length cap.  Use the SA module (the main optimiser) or SPSA.
     """
 
     def __init__(self, priorities, use_LIReC: bool = True):
@@ -55,7 +55,7 @@ class SmallAngleSearchMod(SearcherModScheme):
         :param use_LIReC: Whether to use LIReC for constant identification.
         """
         from dreamer.utils.deprecation import warn_deprecated
-        warn_deprecated("SmallAngleSearchMod", "SimulatedAnnealingMod (the default) or HybridSPSAMod",
+        warn_deprecated("SmallAngleSearchMod", "SimulatedAnnealingMod (the main optimiser) or HybridSPSAMod",
                         "it can oscillate (no tabu list) and ignores the trajectory length cap")
         super().__init__(
             priorities,

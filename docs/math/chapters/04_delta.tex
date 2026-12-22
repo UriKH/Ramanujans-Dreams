@@ -1,0 +1,634 @@
+\chapter{The irrationality measure $\delta$ and its estimation}\label{ch:delta}
+
+% Chapter-local notation (prefix "cd").
+\newcommand{\cdQ}{Q}                     % reduced denominator
+\newcommand{\cderr}{\varepsilon}         % approximation error
+\newcommand{\cdlevel}{u}                 % digit level per step
+
+Every trajectory that RD identifies is scored by one number, $\delta$: how fast the rational approximations produced
+by the walk approach the target constant, measured against the size of their denominators.  The search maximises
+$\delta$ (\cref{ch:search}), so its definition, the way it is estimated from a \emph{finite} walk, and the theory
+that predicts it decide what RD reports.  This chapter states the definition (\cref{sec:delta-def}), the two code
+paths that compute it (\cref{sec:delta-estimate}), how depth and precision are chosen (\cref{sec:delta-depth}),
+how $\delta$ behaves along the walk (\cref{sec:delta-vs-depth}), the asymptotic theory behind the eigenvalue-based
+prediction (\cref{sec:delta-asymptotics,sec:delta-exact-eigen,sec:delta-ties,sec:delta-gcd}), and the joint $\delta$
+of several constants (\cref{sec:delta-joint}).  The walk itself (start point, direction, walk types, the projected
+column) is \cref{ch:cmf_walks}; how the integer forms $(p,q)$ are found is \cref{ch:identification}; how the
+constant is evaluated to tens of thousands of digits is \cref{ch:constants}.
+
+Numerical checks of this chapter (scripts and outputs) are kept with the project notes in
+\code{context/investigations/finalize/math_checks/04_delta/}.
+
+% ======================================================================================================================
+\section{Definition of $\delta$}\label{sec:delta-def}
+
+\begin{definition}[$\delta$ of a rational approximation]\label{def:delta}
+Let $L\in\R$ and let $r = P/\cdQ$ be a rational number in lowest terms, $\cdQ\ge 2$, $\gcd(P,\cdQ)=1$, $r\ne L$.
+The \emph{$\delta$ of $r$ as an approximation of $L$} is the real number defined by
+\begin{equation}\label{eq:delta-def}
+  \Bigl|\,\frac{P}{\cdQ} - L\,\Bigr| \;=\; \cdQ^{-(1+\delta)},
+  \qquad\text{i.e.}\qquad
+  \delta \;=\; -1 - \frac{\log|r - L|}{\log \cdQ}.
+\end{equation}
+For a sequence $r_N = P_N/\cdQ_N$ we write $\delta_N$ for the $\delta$ of $r_N$.
+\end{definition}
+
+Equivalently, with $D = -\log_{10}|r-L|$ the number of correct decimal digits of $r$,
+\begin{equation}\label{eq:delta-digits}
+  \delta \;=\; -1 + \frac{D}{\log_{10}\cdQ},
+\end{equation}
+which is the form RD evaluates (digits from exact integer arithmetic, \cref{sec:delta-estimate}).
+
+\paragraph{Range and sign.}  $\delta > -1$ exactly when $|r-L|<1$.  $\delta = 0$ means an error of size $1/\cdQ$
+(what a decimal truncation achieves: $D$ digits with $\cdQ = 10^D$ give $\delta = 0$); $\delta = 1$ is the quality of
+the continued-fraction convergents of $L$.  The larger $\delta$, the better the approximation for its denominator.
+$\delta$ is a property of the rational number $r$, not of a representation: numerator and denominator are reduced
+before $\cdQ$ is read (\cref{sec:delta-reduced}), and the sign of $L$ is kept (RD compares the \emph{signed} estimate
+with the signed constant; an earlier version compared $|r|$ with $L$, which is off by $\approx 2|L|$ when $L<0$).
+
+\paragraph{Why $\delta$, and what it proves.}  Two classical facts make $\delta$ the right score.
+
+\begin{proposition}[Irrationality criterion]\label{prop:irr}
+If $r_N = P_N/\cdQ_N \ne L$ for infinitely many $N$ with $\cdQ_N\to\infty$ and $\delta_N \ge c > 0$ for all of them,
+then $L$ is irrational.
+\end{proposition}
+\begin{proof}
+If $L = a/b$, then $|P_N/\cdQ_N - a/b| \ge 1/(b\cdQ_N)$ whenever $r_N\ne L$, so
+$\cdQ_N^{-1-c} \ge \cdQ_N^{-1-\delta_N} \ge 1/(b\cdQ_N)$, i.e.\ $\cdQ_N^{c}\le b$, false for large $N$.
+\end{proof}
+
+Quantitatively, if the denominators and errors grow regularly --- $\log\cdQ_N = \tau N + o(N)$ and
+$\log|\cdQ_N L - P_N| = -\sigma N + o(N)$ with $\sigma>0$, so $\delta_N \to \delta = \sigma/\tau$ --- then the
+irrationality measure of $L$ satisfies
+\begin{equation}\label{eq:mu-bound}
+  \mu(L) \;\le\; 1 + \frac{\tau}{\sigma} \;=\; 1 + \frac{1}{\delta}
+\end{equation}
+(the standard lemma of irrationality-measure proofs: Hata's Lemma~2.1 of \cite{c04:hata1993}, in the form restated
+in \cite[Lemma~4]{c04:polyanskii2015}: if $\alpha$ is irrational, $l_n = q_n\alpha + p_n$ with $q_n,p_n\in\Z$,
+$\lim\frac1n\log|q_n| = \tau$ and $\limsup\frac1n\log|l_n|\le-\sigma$, $\sigma,\tau>0$, then
+$\mu(\alpha)\le1+\tau/\sigma$).  No non-vanishing or independence of consecutive approximations is needed beyond
+this: $l_n\ne0$ because $\alpha$ is irrational and $q_n\ne0$ eventually, and a coincidence $p/q=-p_n/q_n$ with a
+test fraction is handled by the lower bound on $|q_n|$, which the limit provides.  Our hypotheses are two-sided in
+both sequences, hence stronger, and $L$ is irrational by \cref{prop:irr} since $\delta_N\to\sigma/\tau>0$.
+\emph{Proof sketch} (with $\epsilon>0$ fixed and $n$ large, so that $e^{(\tau-\epsilon)n}\le\cdQ_n\le
+e^{(\tau+\epsilon)n}$ and $|l_n|\le e^{-(\sigma-\epsilon)n}$ for $l_n=\cdQ_nL-P_n$): given $p/q$, let $n$ be the least
+index with $e^{-(\sigma-\epsilon)n}<1/(2q)$ and $m\ge n$ the first index with $p/q\ne P_m/\cdQ_m$.  Then
+$\cdQ_m(qL-p) = ql_m+(q P_m-p\cdQ_m)$ with $|qP_m-p\cdQ_m|\ge1$ gives $|L-p/q|\ge 1/(2q\cdQ_m)$.  If $m>n$, the
+coincidence at $m-1$ gives $|L-p/q| = |l_{m-1}|/\cdQ_{m-1}\le e^{-(\sigma+\tau-2\epsilon)(m-1)}$; comparing both
+bounds gives $m\le(\log 2q+\sigma+\tau)/(\sigma-3\epsilon)$, so in either case $m\le\log q/(\sigma-3\epsilon)+O(1)$ and
+$|L-p/q|\ge q^{-1-\tau/\sigma-\epsilon'}$ with $\epsilon'\to0$ as $\epsilon\to0$.  Only the restatement of
+\cite{c04:polyanskii2015} was read, not Hata's original; the sketch above does not depend on it.)  Example: Ap\'ery's approximations of $\zeta(3)$
+\cite{c04:apery1979,c04:vanderpoorten1979} have $\tau = \log\alpha + 3$, $\sigma = \log\alpha - 3$,
+$\alpha = (1+\sqrt2)^4$, hence $\delta = (\log\alpha-3)/(\log\alpha+3) = 0.08053\ldots$ and
+$\mu(\zeta(3)) \le 13.42$.  Conversely, $1+\limsup\delta_N \le \mu(L)$ for any sequence of distinct rationals; for the
+constants with $\mu(L)=2$ (all algebraic irrationals by Roth's theorem \cite{c04:roth1955}, and almost all real numbers)
+no sequence keeps $\delta_N > 1$.  \emph{Larger is better, and $\delta>0$ is the threshold of an irrationality proof.}
+(Several docstrings in the code state ``$\delta \ge 1$ for any irrational $L$ (Dirichlet)''; Dirichlet's theorem only
+says that \emph{some} approximations, the convergents, reach $\delta\ge 1$ --- a given sequence can have any
+$\delta \in (-1, \mu(L)-1]$.)
+
+% ----------------------------------------------------------------------------------------------------------------------
+\subsection{Reduced versus unreduced denominators}\label{sec:delta-reduced}
+
+The walk produces the estimate as a ratio of two integers that usually share a large common factor.  With the column
+$v_N$ of the oriented walk (\cref{ch:cmf_walks}), cleared of denominators to the integer vector $a_N = v_N\cdot
+\operatorname{lcm}(\text{denominators of }v_N)$, and the identified integer forms $p, q\in\Z^d$,
+\begin{equation}\label{eq:delta-estimate}
+  r_N \;=\; \frac{p\cdot v_N}{q\cdot v_N} \;=\; \frac{p\cdot a_N}{q\cdot a_N},\qquad
+  \cdQ_N \;=\; \frac{|q\cdot a_N|}{\gcd(p\cdot a_N,\; q\cdot a_N)}.
+\end{equation}
+RD always uses the reduced denominator $\cdQ_N$.  Any integer multiple $m\cdQ_N$ gives a \emph{smaller} $\delta$ for the
+same rational number, and the reduced denominator is the only representation-independent choice: a form multiplied by a
+constant, a different column normalisation, or an equivalent form along a column dependence (\cref{ch:identification})
+all give the same $\cdQ_N$.  Irrationality proofs usually work with an explicit multiple instead: Ap\'ery's proof uses
+$2\operatorname{lcm}(1,\ldots,N)^3 b_N$.
+
+\begin{example}[Ap\'ery, reduced vs.\ proof denominator; verified]\label{ex:apery}
+For Ap\'ery's $a_N/b_N\to\zeta(3)$ computed exactly (\code{check_apery_gcd.py}): at $N=2000$,
+$\log\cdQ_N/N = 6.4968$ for the reduced denominator against $\log(2\operatorname{lcm}(1..N)^3b_N)/N = 6.5111$ (theory
+$\log\alpha+3 = 6.5255$); the corresponding $\delta_{2000}$ are $0.08520$ (reduced) and $0.08283$ (proof denominator),
+both above the limit $0.08053$ ($N=500$: $0.0904$ and $0.0819$).
+\end{example}
+
+The common factor $\gcd(p\cdot a_N, q\cdot a_N)$ and how fast it grows is the subject of \cref{sec:delta-gcd}.
+
+% ======================================================================================================================
+\section{Estimating $\delta$ from a finite walk}\label{sec:delta-estimate}
+
+$\delta$ is an asymptotic notion; RD reports $\delta_N$ at one finite depth $N$.  Two code paths compute it.
+
+\subsection{The stored $\delta$ (identification pipeline)}\label{sec:delta-stored}
+
+The value stored with an identified trajectory (attribute \code{delta}) is computed by the identification pipeline
+(\cref{ch:identification}) once the form $(p,q)$ is chosen.  It is read at the \emph{held-out depth}
+\begin{equation}\label{eq:delta-depth}
+  N_\delta \;=\; \operatorname{round}(\code{DELTA_DEPTH_FACTOR}\cdot N),
+\end{equation}
+where $N$ is the fit depth (the rung of the depth ladder at which the form was accepted, \cref{sec:delta-depth}), and
+stored as \code{delta_depth}.  The column at $N_\delta$ was not used to find the form (it is also the column of the
+held-out check, \cref{ch:identification}), and a deeper $\delta_N$ is closer to its limit (\cref{sec:delta-vs-depth}).
+
+\paragraph{Exact integer scoring.}  The digits $D$ of \eqref{eq:delta-digits} are computed without rational or
+floating-point arithmetic at thousands of digits.  The constant is held as the integer
+$\Lambda_P = \operatorname{round}(L\cdot 10^P)$, $|\Lambda_P - L\,10^P|\le 1$ (\cref{ch:constants}).  With
+$n = p\cdot a$ and $m = q\cdot a$ (exact integers, \eqref{eq:delta-estimate}),
+\begin{equation}\label{eq:delta-score}
+  \Bigl|\frac{n}{m} - L\Bigr| \;=\; \frac{|n\,10^P - \Lambda_P\,m|}{|m|\,10^P} \;+\; O\!\Bigl(\frac{1}{10^P}\Bigr),
+  \qquad e := |n\,10^P - \Lambda_P\,m|.
+\end{equation}
+The rounding of $\Lambda_P$ moves the scaled error by at most $|m|$, so the true scaled error lies in
+$[e-|m|,\, e+|m|]$.  The score is \emph{resolved} when $e \ge 2|m|$; then the true error is within a factor
+$[\tfrac12,\tfrac32]$ of the measured one, and
+\begin{equation}
+  D \;=\; P + \log_{10}|m| - \log_{10} e
+\end{equation}
+is correct to $\log_{10}2$ digits in the worst case (relatively to $\approx 10^{-(P-D)}$ when, as below, $P\approx 2D$).
+Finally $\cdQ = |m|/\gcd(n,m)$ (one FLINT gcd of integers with up to $\sim 10^5$ digits) and
+$\delta = -1 + D/\log_{10}\cdQ$.
+
+\paragraph{Precision.}  The precision $P$ must exceed the form's accuracy, or the score is only a lower bound
+$D\approx P$.  The stored value uses a precision determined by the form alone, so that every code path (sequential or
+concurrent search, cached or fresh form) stores the same number:
+\begin{equation}\label{eq:delta-precision}
+  P_0 = 2\bigl(\lfloor D_{\text{hint}}/100\rfloor\cdot 100 + 100\bigr) + 100,
+\end{equation}
+doubled until the score is resolved, but not beyond $4\log_{10}|m| + 100$ (an error below $|m|^{-4}$ would need
+$\mu(L)>3$; the bound only stops the escalation).  Before this rule (2026-12-04) the start of the escalation depended on
+the caller, and the stored digits differed at the $10^{-12}$ level between runs.
+
+\begin{algorithm}[ht]
+\caption{Stored $\delta$ of an identified trajectory (held-out depth)}\label{alg:delta-stored}
+\begin{algorithmic}[1]
+\Require column source $N\mapsto v_N$; chosen form $(p,q)$; fit depth $N$; constant $L$
+\State $N_\delta \gets \operatorname{round}(1.25\, N)$;\quad $a\gets$ integer column of $v_{N_\delta}$
+\State $n\gets p\cdot a$;\quad $m\gets q\cdot a$ \Comment{exact; $m\ne 0$ is checked at acceptance}
+\State $P\gets P_0$ from \eqref{eq:delta-precision}
+\Repeat
+  \State $\Lambda_P\gets \operatorname{round}(L\,10^P)$ \Comment{per-worker constant cache, \cref{ch:constants}}
+  \State $e\gets |n\,10^P-\Lambda_P m|$;\quad $D\gets P+\log_{10}|m|-\log_{10}e$
+  \State $P\gets 2P$
+\Until{$e\ge 2|m|$ \textbf{or} $P > 4\log_{10}|m|+100$}
+\State $\cdQ\gets |m|/\gcd(n,m)$
+\State \Return $\delta = -1 + D/\log_{10}\cdQ$ (none if $\cdQ = 1$)
+\end{algorithmic}
+\end{algorithm}
+
+With the LIReC engine (\code{identification.ENGINE = 'lirec'}) $\delta$ is read on the fit column at depth $N$ instead
+(no held-out walk), with the same scoring.
+
+\impl{dreamer/utils/identification/scoring.py::form_score}
+\impl{dreamer/utils/identification/pipeline.py::reported_score}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.delta}
+
+\subsection{$\delta$ at an arbitrary depth}\label{sec:delta-any-depth}
+
+$\delta_N$ at other depths (attribute \code{delta_sequence}, the $\delta$-versus-depth plots, \code{delta(depth)} with a
+depth other than the handler's walk depth) is computed on the walk checkpoints with the same form $(p,q)$:
+\begin{enumerate}
+\item \emph{Convergence check} (for \code{delta(depth)}): the estimates at $\operatorname{round}(cN)$ for
+  $c\in\code{DEPTH_CONVERGENCE_THRESHOLD}$ must differ successively by less than \code{LIMIT_DIFF_ERROR_BOUND} and must
+  not all be identical (a \emph{frozen} walk, whose exact estimate never moves, would otherwise give a spurious,
+  depth-independent $\delta\approx 1$ from a rational fit).
+\item $r_N$ from \eqref{eq:delta-estimate} as an exact (automatically reduced) rational; $\cdQ_N$ must exceed
+  \code{MIN_ESTIMATE_DENOMINATOR}.
+\item The error $|r_N - \tilde L|$ against the constant $\tilde L$ rounded to $P$ bits is accepted only when it is
+  \emph{resolved}: at least $2^{40}$ units in the last place of $\tilde L$ (\cref{sec:const-resolved}); otherwise the
+  precision doubles from \code{CONSTANT_NO_DIGITS_HIGH_RES} up to \code{MAX_CONSTANT_RESOLUTION}.  Then
+  $\delta_N = -1-\ln\cderr/\ln\cdQ_N$ is evaluated with 30-digit logarithms (the logarithm of the huge integer is taken
+  by mpmath directly, because sympy's assumption system can run a primality test on it).
+\end{enumerate}
+An accepted error of $k\ge 2^{40}$ ulps is known to relative accuracy $\le 2^{1-40}$, so
+$|\Delta\delta_N| \le 2^{-39}/\ln\cdQ_N$, far below the reported precision.  Any failure (walk exception, no form,
+convergence check, $q\cdot v_N = 0$, small denominator, unresolved error at the cap) yields the sentinel
+$\delta = -\infty$.
+
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.delta_sequence}
+\impl{dreamer/utils/constants/high_precision.py::resolved_error}
+
+\begin{example}[${}_2F_1$ ray; verified]\label{ex:2f1}
+\code{pFq(2, 1, -1)}, start $(x_0,x_1,y_0) = (1,1,2)$, direction $(1,1,1)$, walk type~1, $L=\log 2$, through RD's usual
+route (\code{TrajectoryAttributesHandler.from_cmf}).  RD identifies the form $p=(1,0)$, $q=(2,2)$ on column~0 at fit
+depth $N=4000$ (1208 digits $\ge$ \code{REQUIRED_DIGITS}; depths 1000 and 2000 hold only 304 and 606) and stores
+$\delta = -0.5891262903486836$ at $N_\delta=5000$.  An independent recomputation (exact FLINT product of the step
+matrices, inverse transpose, mpmath at 4000 digits; \code{check_delta_2f1.py}) gives the same value to $10^{-16}$, and
+\code{delta_sequence} agrees with it at every checked depth to $10^{-12}$:
+\begin{center}\small
+\begin{tabular}{rrrr}
+\toprule
+$N$ & digits $D_N$ & $\ln\cdQ_N$ & $\delta_N$\\
+\midrule
+10 & 4.42 & 14.17 & $-0.28139$\\
+100 & 32.42 & 165.20 & $-0.54818$\\
+1000 & 304.33 & 1681.59 & $-0.58328$\\
+2000 & 605.66 & 3376.59 & $-0.58698$\\
+5000 & 1509.15 & 8457.46 & $-0.58913$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{example}
+
+% ======================================================================================================================
+\section{Depth and precision}\label{sec:delta-depth}
+
+\paragraph{The depth ladder.}  The fit depth is the first rung $N\in\code{DEPTH_LADDER}$ (default
+$(1000,2000,4000)$) at which the chosen form holds at least \code{REQUIRED_DIGITS} (default $1000$) correct digits.
+A walk continues from the previous rung (the products $W(N)$ are kept as exact checkpoints, so a deeper rung costs only
+the additional steps).  When the best form's digit growth, extended linearly from the shallowest checked depth, cannot
+reach the required digits by the last rung, the deeper rungs are skipped (slow trajectories, e.g.\ Gompertz-type with
+$\approx 54$ digits at 1000).  Without enough digits at the last rung the trajectory is a ``low precision
+identification'' and gets \emph{no} $p$, $q$ or $\delta$.
+
+\emph{Why a digit requirement and not a fixed depth.}  $\delta_N$ of a form that holds few digits is unreliable: a
+chance integer relation of the same coefficient size holds about as many digits (\cref{ch:identification},
+significance), and the finite-$N$ bias of $\delta_N$ (\cref{sec:delta-vs-depth}) is largest at small $N$.  A fixed digit
+count makes trajectories of different speed equally reliable; the depth follows from the speed.
+\emph{Why $1.25N$ for $\delta$.}  The held-out column must differ from the fit column (a form tuned to depth $N$ fails
+there, \cref{ch:identification}); a deeper $\delta$ is less biased; $1.25$ keeps the extra walk at $25\%$.
+
+\paragraph{The walk depth.}  Independently, every trajectory has a walk depth from \code{DEPTH_FROM_TRAJECTORY_LEN}
+(default $\max(\min(\operatorname{round}(1500/\max(\|\vd\|_2/\sqrt{\dim},1)),1500),1000)\in[1000,1500]$,
+\cref{ch:cmf_walks}).  It sets the default depth of the convergence-rate attributes (\cref{sec:delta-rate}) and of
+\code{delta(depth)}; it does \emph{not} set the depth of the stored $\delta$, which is $N_\delta$ above (in \cref{ex:2f1}
+the walk depth is $1000$ while $N_\delta = 5000$).
+
+\paragraph{Precision needed.}  To resolve the error of a form with $D$ correct digits the constant is needed to more
+than $D = (1+\delta)\log_{10}\cdQ$ digits; the stored path uses $P\approx 2D$ \eqref{eq:delta-precision}.  For long rays
+of large CMFs $D$ reaches $10^5$ (${}_4F_3$, $\|\vd\|_2=256$, depth 1000: $217\,260$ digits); hence
+\code{MAX_CONSTANT_RESOLUTION} $=10^6$ and the arb evaluator of \cref{ch:constants}.
+
+\paragraph{Parameters.}
+\begin{center}\footnotesize
+\begin{tabular}{lll}
+\toprule
+Knob & Default & Role\\
+\midrule
+\code{identification.DEPTH_LADDER} & $(1000,2000,4000)$ & fit depths tried in order\\
+\code{identification.REQUIRED_DIGITS} & $1000$ & digits the form must hold at the fit depth\\
+\code{identification.DELTA_DEPTH_FACTOR} & $1.25$ & $N_\delta/N$\\
+\code{search.DEPTH_FROM_TRAJECTORY_LEN} & see text & walk depth $\in[1000,1500]$\\
+\code{search.DEPTH_CONVERGENCE_THRESHOLD} & $(0.9,0.95,1.0)$ & convergence-check depths (fractions)\\
+\code{search.LIMIT_DIFF_ERROR_BOUND} & $10^{-10}$ & convergence tolerance\\
+\code{search.MIN_ESTIMATE_DENOMINATOR} & $10^{6}$ & smallest accepted $\cdQ_N$ (arbitrary-depth path)\\
+\code{search.CONSTANT_NO_DIGITS_HIGH_RES} & $10\,000$ & first precision of the resolved-error rule\\
+\code{search.MAX_CONSTANT_RESOLUTION} & $10^{6}$ & precision cap (digits)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Cost.}  The walk dominates: $N_\delta$ exact products of matrices with growing integer entries.  Scoring is
+one product, one gcd and one constant lookup per precision.
+
+% ======================================================================================================================
+\section{$\delta$ versus depth}\label{sec:delta-vs-depth}
+
+If the correct digits and the denominator grow linearly,
+$D_N = \cdlevel N + c_1 + o(1)$ and $\log_{10}\cdQ_N = sN + c_2 + o(1)$, then
+\begin{equation}\label{eq:delta-drift}
+  \delta_N \;=\; -1 + \frac{\cdlevel N + c_1}{sN + c_2}
+  \;=\; \delta_\infty + \frac{c_1 - (1+\delta_\infty)c_2}{sN} + O(N^{-2}),
+  \qquad \delta_\infty = -1 + \frac{\cdlevel}{s},
+\end{equation}
+so $\delta_N$ drifts to its limit like $1/N$.  On top of the drift, $\log\cdQ_N$ fluctuates arithmetically (the common
+factor of \cref{sec:delta-gcd} depends on prime factorisations, e.g.\ of $\operatorname{lcm}(1..N)$), so $\delta_N$ is not
+monotone: in \cref{ex:2f1}, $\delta_{3000} = -0.58877 < \delta_{4000} = -0.58854$.  Trajectories that converge slower than
+geometrically do not follow the $1/N$ law (e.g.\ $\delta_N\to-1$ for sub-exponential convergence, \cref{sec:delta-ties}).
+
+\paragraph{Decisions.}  RD reports $\delta_{N_\delta}$ itself, not an average over the last steps (user decision
+2026-11-18/20: no last-100 averaging); comparable reliability comes from the digit requirement
+(\cref{sec:delta-depth}).  Whether runs should be compared at a fixed $N$ or extrapolated to $N\to\infty$ is an open
+question.
+
+\paragraph{Diagnostics (optional, off by default).}  The graphing stage can plot $\delta_N$ of the best trajectory for
+$N\le\code{graph.DELTA_SEQUENCE_DEPTH}$ (\code{PLOT_BEST_DELTA_SEQUENCE}) and write a per-shard ``bumpiness'' table
+(\code{WRITE_BUMPINESS_TABLE}) with two measures:
+\begin{itemize}
+\item \emph{convergence smoothness} of a trajectory: the total variation $\mathrm{TV} = \sum_k|\delta_{k+1}-\delta_k|$
+  of its $\delta$-sequence (non-finite entries dropped), aggregated over a shard by the median;
+\item \emph{spatial roughness} of a shard: the empirical semivariogram over the angle $h$ between directions,
+  $\gamma(h) = \tfrac12\operatorname{mean}_{\text{pairs at lag }h}(\delta_i-\delta_j)^2$ in 15 equal bins (pairs
+  subsampled above $2\cdot10^5$), its nugget (first populated bin), sill (sample variance of $\delta$), relative nugget
+  nugget/sill ($\approx 1$: no spatial structure, $\approx 0$: smooth) and initial slope (least squares over the first 4
+  populated bins).
+\end{itemize}
+The semivariogram aggregates all pairs in a distance bin rather than per-point neighbours, so it is robust to the
+non-uniform sampling of the search methods (which cluster near optima), unlike a $k$-nearest-neighbour estimate.  The
+stand-alone tool \code{graphs/delta_vs_depth.py} plots $\delta_N$ with the eigenvalue prediction (\cref{sec:delta-gcd})
+and summarises a curve by the mean and standard deviation over its last 100 consecutive depths, with a drift flag when the
+tail still trends by more than one standard deviation.
+
+\impl{dreamer/graphing/bumpiness.py::empirical_semivariogram}
+
+% ======================================================================================================================
+\section{Asymptotics: Poincar\'e--Perron and eigenvalues}\label{sec:delta-asymptotics}
+
+\paragraph{Setting.}  Along a trajectory the CMF gives a step matrix $\Mat(n)\in\Q(n)^{d\times d}$ (\cref{ch:cmf_walks});
+walk type~2 multiplies $W(N) = \Mat(0)\Mat(1)\cdots\Mat(N-1)$, walk type~1 reads $W(N)^{-T}$, a product of the factors
+$\Mat(k)^{-T}$.  We call $\Mat$ (type 2) or $\Mat^{-T}$ (type 1) the \emph{walked step}.  The column $v_N$ solves the
+linear recurrence of the walked step, so its growth is governed by the eigenvalues of the walked step.
+
+\paragraph{Poincar\'e eigenvalues.}  The eigenvalues $\lambda_k(n)$ of the walked step are the roots of
+$\chi(x,n) = \det(xI-\Mat(n))$, algebraic functions of $n$.  By the Newton--Puiseux theorem \cite{c04:walker1950} every
+branch has an expansion at $n=\infty$
+\begin{equation}\label{eq:puiseux}
+  \lambda_k(n) \;=\; \mu_k\, n^{s_k}\bigl(1+o(1)\bigr), \qquad s_k\in\Q,\ \mu_k\in\overline{\Q},
+\end{equation}
+and the pairs $(s_k,\mu_k)$ are read off the edges of the Newton polygon of $\chi$.  The \emph{Poincar\'e eigenvalues}
+of a trajectory are the leading coefficients $\mu_k$ of the branches of the top slope $s^* = \max_k s_k$; the
+\emph{Poincar\'e polynomial} $P\in\Q[x]$ has these $\mu_k$ as roots (with multiplicity, zero roots removed).  Rescaling
+by $n^{-s^*}$ turns the top class into a matrix with a finite limit whose eigenvalues are the $\mu_k$.
+
+\paragraph{Poincar\'e--Perron.}  For a linear recurrence (or first-order system) whose coefficients have finite limits
+and whose limiting characteristic roots have \emph{distinct moduli}, Poincar\'e's theorem says that every eventually
+nonzero solution $y_n$ has $y_{n+1}/y_n\to$ one of the roots, and Perron's theorem that a fundamental system of
+solutions realises every root \cite{c04:elaydi2005}.  Applied to the rescaled walked step, the column decomposes as
+\begin{equation}\label{eq:column-decomposition}
+  v_N \;=\; \sum_{j} c_j\, y^{(j)}_N, \qquad |y^{(j)}_N| = |\mu_j|^N\, e^{o(N)}\cdot(\text{common factor}),
+\end{equation}
+with $|\mu_1|>|\mu_2|>\cdots$.  The direction of $v_N$ converges to that of the dominant solution at relative rate
+$|\mu_2/\mu_1|^N$.
+
+\paragraph{Digit levels.}  The error of a form is $r_N - L = \frac{(p-Lq)\cdot v_N}{q\cdot v_N}$.  The denominator is
+dominated by $y^{(1)}$; the numerator vanishes in the limit only if $p-Lq$ annihilates the dominant component, and it is
+then of the size of the first component it does not annihilate.  So a convergent form has error
+$|\mu_k/\mu_1|^{N}e^{o(N)}$ for some $k\ge2$ and holds
+\begin{equation}\label{eq:digit-levels}
+  D_N \;\approx\; N\,\cdlevel_k,\qquad \cdlevel_k = \log_{10}\Bigl|\frac{\mu_1}{\mu_k}\Bigr| \quad(k=2,\ldots)
+\end{equation}
+digits: the \emph{digit levels}, one per distinct modulus below the top.  The deepest level is the best any form can do
+(measured: case~A levels $1278$ and $1806$ against $1814$ digits of the best form at $N=1000$).  The identification
+pipeline uses the levels as LLL weights and to certify that a form is at the top level (\cref{ch:identification}).
+
+\subsection{Convergence-rate attributes}\label{sec:delta-rate}
+
+These Tier-2 attributes are computed for identified trajectories (default \code{search.TIER2_ATTRIBUTES}); all use the
+Poincar\'e eigenvalues $\lambda_1,\lambda_2,\ldots$ of the walked step sorted by $|\lambda|$ (\code{eigenvalues}):
+\begin{center}\small
+\begin{tabular}{ll}
+\toprule
+Attribute & Value\\
+\midrule
+\code{eigenvalue_errors} & $\ln|\lambda_1/\lambda_i|$, $i\ge2$ (zero eigenvalues skipped)\\
+\code{spectral_gap} & $|\lambda_1|-|\lambda_2|$\\
+\code{delta_prediction} & $\hat\delta = -1+\ln|\lambda_i/\lambda_j|/\hat s$ for the matched pair (\cref{sec:delta-gcd})\\
+\code{gcd_slope} & $\hat s$, slope of $\ln\cdQ_n$ (\cref{sec:delta-gcd})\\
+\code{approximated_digits_per_step} & $\log_{10}|\lambda_i/\lambda_j|$ of the matched pair\\
+\code{error_formula_ratio} & $|\lambda_j/\lambda_i|$ (error decay per step)\\
+\code{digits_approximation} & walk depth $\times$ \code{approximated_digits_per_step}\\
+\code{convergence_rate} & \code{approximated_digits_per_step}$/\|\vd\|_2$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Moduli are taken from the exact (symbolic) eigenvalues at 100 digits without chopping: a Poincar\'e eigenvalue such as
+$A-B\sqrt k$ with $A\approx B\sqrt k$ cancels catastrophically in double precision, and a legitimately tiny
+$|\lambda|\approx 10^{-30}$ must not become $0$.  Moduli within a relative $10^{-12}$ are merged.  Normalising by
+$\|\vd\|_2$ in \code{convergence_rate} makes directions of different length comparable (a longer direction advances
+further per step).
+
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.sorted_eigenvalues}
+
+\paragraph{Measured digit slope.}  Next to the prediction, every identified row stores the measured slope of the chosen
+form's digits between the fit depth $N$ and the held-out depth $N_\delta$ (\cref{sec:delta-stored}):
+\begin{equation}\label{eq:measured-slope}
+  \code{measured_digits_per_step} \;=\; \frac{D(N_\delta)-D(N)}{N_\delta-N},
+\end{equation}
+with $D$ the digits of the stored score (column \code{measured_digits_per_step}, ledger R71; none without a form or
+when $N_\delta=N$).  For a form at level $\cdlevel$, $D(n)=\cdlevel n+c_1+o(1)$ with a constant offset $c_1$
+(\cref{sec:delta-vs-depth}), and the difference quotient equals $\cdlevel+o(1)/(N_\delta-N)$: the offset cancels.
+The average $D(N)/N=\cdlevel+c_1/N+o(1/N)$ keeps it; this is why it replaced the earlier attributes \code{digits_computed}
+($D$ at the walk depth $K$) and \code{avg_computed_digits_per_step} ($D/K$), removed in PR~\#54.  On the ray of
+\cref{ex:2f1} ($N=4000$, $N_\delta=5000$): \code{measured_digits_per_step} $=0.301127$, $D(N)/N=0.302006$, and the
+prediction \code{approximated_digits_per_step} $=\log_{10}2=0.301030$ (\code{check_measured_slope.py}).
+\impl{dreamer/utils/identification/pipeline.py::Identification.digits_per_step}
+
+\paragraph{Limitations.}  (i) The prediction needs distinct moduli (ties, \cref{sec:delta-ties}).  (ii) Only the top
+growth class is represented: branches with a smaller exponent $s_k<s^*$ appear as zero roots and are dropped, so a form
+whose error comes from a lower class (super-geometric convergence, $D_N$ growing like $N\log N$) has no level in
+\eqref{eq:digit-levels}.  (iii) \eqref{eq:column-decomposition} holds up to factors $e^{o(N)}$; the levels predict digits
+to $o(N)$.
+
+% ======================================================================================================================
+\section{Exact eigenvalues and Poincar\'e polynomials for pFq and Meijer-G}\label{sec:delta-exact-eigen}
+
+For ${}_pF_q$ and Meijer-$G$ CMFs RD computes the Poincar\'e polynomial exactly in FLINT arithmetic, with no
+\code{sympy.limit}, no symbolic characteristic polynomial and no numeric root finder (ledger R2 items 2 and 14 for
+${}_pF_q$, R55 for Meijer-$G$).  The method is valid for \emph{any} step matrix with rational entries in $n$; it is enabled
+by default only where it was measured (\code{has_exact_path}: \code{pFq} and \code{MeijerG}).
+
+Write the entries of the step matrix as reduced rational functions $\Mat_{ij}(n) = \ell_{ij}n^{g_{ij}}(1+o(1))$
+($g_{ij} = \deg\text{num}-\deg\text{den}$, leading coefficient $\ell_{ij}$).  Three constructions are tried, cheapest
+first; each yields a polynomial whose roots are the top-slope $\mu_k$.
+
+\paragraph{1. Balanced limit.}  Choose $s\in\Q$ with $g_{ij}+s(j-i)\le 0$ for all nonzero entries (impossible when a
+diagonal entry has $g_{ii}>0$ or the admissible interval is empty).  With $D(n)=\operatorname{diag}(n^{s\cdot i})$,
+\begin{equation}
+  \Lambda \;=\; \lim_{n\to\infty} D(n)^{-1}\Mat(n)D(n), \qquad
+  \Lambda_{ij} = \begin{cases}\ell_{ij} & g_{ij}+s(j-i)=0,\\ 0&\text{otherwise.}\end{cases}
+\end{equation}
+$D^{-1}\Mat D$ is similar to $\Mat(n)$ for every $n$, so $\operatorname{charpoly}\Lambda = \lim_n\chi(x,n)$ for
+\emph{every} admissible $s$ (roots depend continuously on coefficients).  Type~2: $P = \operatorname{charpoly}\Lambda$
+without zero roots (if $\Lambda$ is nilpotent, step 2).  Type~1 (walked step $\Mat^{-T}$, roots $1/\lambda$): $P$ = the
+reversed $\operatorname{charpoly}\Lambda$, valid when $\det\Lambda\ne0$ (else step 3).
+
+\paragraph{2. Tropical limit (type 2).}  Let $s^*$ be the maximum cycle mean of the weighted digraph with weights $g_{ij}$
+(Karp's algorithm \cite{c04:karp1978}) and $u$ the shortest-path potentials for the weights $s^*-g_{ij}$ (Bellman--Ford;
+no negative cycle by the choice of $s^*$).  Then $n^{-s^*}U^{-1}\Mat U$, $U=\operatorname{diag}(n^{u_i})$, has the finite
+limit with entries $\ell_{ij}$ where $g_{ij}-s^*+u_j-u_i=0$; its characteristic polynomial without zero roots is the
+slope-$s^*$ edge polynomial of the Newton polygon.  If it is $x^d$ (cancellation), step 3.
+
+\paragraph{3. Newton polygon.}  Clear denominators, $A(n) = \operatorname{lcm}(\text{den})\cdot\Mat(n)\in\Q[n]^{d\times d}$,
+compute $\operatorname{charpoly}A = \sum_i c_i(n)x^{d-i}$ over $\Q[n]$ by Faddeev--LeVerrier, take the top slope
+$s^* = \max_{i\ge1}\deg c_i/i$ and the edge polynomial $\sum_{i:\,\deg c_i = s^* i}\operatorname{lc}(c_i)\,\mu^{d-i}$ (type 1:
+from the coefficients of $\operatorname{charpoly}A^{-1}$), then undo the scaling by the leading coefficient of the lcm.
+Exact for any CMF but slow for $d\ge7$ ($\approx250$\,s on ${}_8F_7$), so it runs only for $d\le 6$ (\code{max_newton_dim});
+otherwise no polynomial is returned and the caller skips.  It was never needed on a measured ${}_pF_q$.
+
+\begin{algorithm}[ht]
+\caption{Exact Poincar\'e polynomial of a trajectory}\label{alg:poincare}
+\begin{algorithmic}[1]
+\Require step matrix $\Mat(n)$ with entries in $\Q(n)$; walk type $t\in\{1,2\}$
+\State $R\gets$ entries as reduced $(\text{num},\text{den})$ over $\Q[n]$ \Comment{expression-tree walk, no expansion}
+\State $\Lambda\gets$ \Call{BalancedLimit}{$R$}
+\If{$\Lambda$ exists}
+  \If{$t=2$ \textbf{and} $\operatorname{charpoly}\Lambda\ne x^d$} \State \Return $\operatorname{charpoly}\Lambda$ without zero roots \EndIf
+  \If{$t=1$ \textbf{and} $\det\Lambda\ne0$} \State \Return reversed $\operatorname{charpoly}\Lambda$ \EndIf
+\EndIf
+\If{$t=2$ \textbf{and} \Call{TropicalLimit}{$R$} exists} \State \Return it \EndIf
+\If{$d>6$} \State \Return none \Comment{caller logs and skips}\EndIf
+\State \Return \Call{NewtonTopEdge}{$R,t$}
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Roots.}  \code{sorted_eigenvalues} converts $P$ to an integer polynomial and isolates its roots with FLINT's
+certified \code{complex_roots} at 200 bits (exact multiplicities, real roots exactly real), sorted by modulus.  The digit
+levels \eqref{eq:digit-levels} come from the exact modulus groups of \cref{sec:delta-ties}.
+
+\paragraph{Why this method.}  (a) \emph{Correctness.}  The earlier ${}_pF_q$ path used a coboundary
+$\operatorname{diag}(r^i)$, \code{sympy.limit} and \code{mpmath.polyroots}; that is one particular $s$, wrong when the
+direction has zero components (case~A: relative moduli $0.355/0.045$ instead of $8/27$ and $1/64$), and polyroots failed
+on repeated or $\pm$ roots.  ramanujantools' default \code{Matrix.sorted_eigenvals} rescales only by $n^{k i}$ with $k\ge0$
+and returns zeros when every branch decays ($s^*<0$); here the true $\mu$ is returned (user decision 2026-12-06), equal
+to the default wherever that one is non-degenerate.  (b) \emph{Cost.}  25\,$\mu$s--4.4\,ms on ${}_3F_2$, ${}_4F_3$ and
+Meijer-$G$, 67--92\,ms on ${}_8F_7$ (mostly the sympy-to-FLINT conversion), against 3--53\,s per ray locally (8--28 min on
+the cluster) for the symbolic default on $G^{5,2}_{5,5}$.  Validation (R55): 198 Meijer-$G$ cases, no mismatch; equal to the
+numeric limit on all, and to the symbolic default on all 104 cases where that is non-degenerate.  In \cref{ex:2f1}:
+$P = \tfrac12x^2-\tfrac32x+1$, roots $1$ and $2$, equal to the roots of
+$\lim_n\operatorname{charpoly}\Mat^{-T}(n) = x^2-3x+2$ computed independently with sympy.
+
+\paragraph{Other CMFs.}  Without the exact path \code{sorted_eigenvalues} uses ramanujantools' symbolic default, except
+for step matrices larger than $6\times6$ (\code{LARGE_EIGEN_MATRIX}), where that can take hours: those get one warning
+event per CMF family and size and no eigenvalues, unless \code{identification.EIGEN_DEFAULT_FOR_LARGE} is on.
+\code{identification.EIGEN} (\code{'auto'}, \code{'off'}, \code{'force'}) controls whether the identification pipeline
+uses exact eigen data (\code{'force'}: the exact path for any CMF).
+
+\impl{dreamer/utils/identification/eigen.py::poincare_polynomial_from_matrix}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._exact_poincare_eigenvalues}
+
+% ======================================================================================================================
+\section{Eigenvalue ties}\label{sec:delta-ties}
+
+\begin{definition}[Tie]
+A trajectory has a \emph{top tie} when the largest modulus among the roots of its Poincar\'e polynomial is attained by
+at least two roots counted with multiplicity.
+\end{definition}
+
+With a top tie Poincar\'e--Perron gives no geometric rate.  A tie does not mean ``no limit'': conjugate or $\pm$ top pairs
+can oscillate (${}_8F_7(-1)$ type~2, top pair $\pm i\mu$: one limit for even $N$, another for odd $N$ --- the reason the
+convergence check also compares $N-1$ with $N$), and equal roots can converge sub-exponentially, e.g.\ Gompertz-type rays
+with $\chi = (\lambda-(n+1))^2$, solutions $n!\,e^{\pm2\sqrt n}$, error $e^{-4\sqrt n}$ ($\approx54$ digits at $N=1000$,
+$\delta_N\to-1$) \cite{c04:birkhoff1933}.  When the top is tied \emph{and} there is no lower modulus, the pipeline stops
+before any LLL with the reason ``sub-exponential convergence (top eigenvalue tie)''.  With a lower modulus a form can
+cancel the tied top components and converge at the next rate (the ${}_8F_7$ $\zeta(5)$ trajectory: double top root,
+$\delta = -0.221$), so identification continues.
+
+\paragraph{Exact grouping of moduli.}  Equal moduli are decided only through exact objects, never by a tolerance:
+\begin{enumerate}
+\item isolate the roots of $P$ in certified balls (exact multiplicities);
+\item join $\lambda$ with $\bar\lambda$ (the unique ball meeting the conjugate ball) and $x$ with $-x$ (roots of
+  $\gcd(P(x),P(-x))$);
+\item raise the precision while groups' modulus balls overlap; overlaps that persist are settled through $S(y)$, the
+  squarefree part of $\prod_{i,j}(y-\lambda_i\lambda_j)$ over the irreducible factors holding the cluster (built from power
+  sums, $p_k = p_k(P)^2$): every $|\lambda|^2=\lambda\bar\lambda$ is a root of $S$, and two roots have equal modulus iff their
+  $|\lambda|^2$ meet the same root of $S$.
+\end{enumerate}
+Precision only orders numbers already known to be distinct, so it affects the run time, never the answer.  \emph{Why.}
+The earlier numeric rule (eigenvalues of $\Mat(10^{12})$, relative gap $<10^{-8}$) missed 18 genuine ties, each confirmed
+by an exact walk: at a tie the eigenvalues of $\Mat(n)$ split only at order $n^{-1/2}$ or $n^{-1/3}$, a relative gap of
+$10^{-6}$--$10^{-4}$ at $n=10^{12}$.  The exact test takes 2--360\,$\mu$s and was validated on 1084 ${}_3F_2(\tfrac12)$
+verdicts.
+
+\impl{dreamer/utils/identification/eigen.py::top_tie}
+
+% ======================================================================================================================
+\section{The common factor of $p_n, q_n$ (gcd slope)}\label{sec:delta-gcd}
+
+\paragraph{Why the common factor matters.}  By \eqref{eq:digit-levels} a form of level $k$ has
+$\ln|r_N-L| \approx -N\ln|\mu_1/\mu_k|$.  If the reduced denominator grows like $\ln\cdQ_N\approx s_Q N$, then
+\eqref{eq:delta-def} gives
+\begin{equation}\label{eq:kamidelta}
+  \delta_\infty \;=\; -1 + \frac{\ln|\mu_1/\mu_k|}{s_Q}.
+\end{equation}
+The numerator depends only on the spectrum; the denominator depends on arithmetic: $\cdQ_N = |q\cdot a_N|/g_N$ with
+$g_N = \gcd(p\cdot a_N, q\cdot a_N)$ \eqref{eq:delta-estimate}.  The unreduced $|q\cdot a_N|$ grows at least like the
+dominant solution, and the common factor --- typically products of factorials or of $\operatorname{lcm}(1,\ldots,kN)$ ---
+can reduce the slope substantially.  Two forms of the same level can have very different common factors and hence
+different $\delta$ (${}_4F_3(\tfrac12)$ shard 4140: $-0.07$ vs $+0.15$); the pipeline therefore prefers, among forms of the
+fastest level, the one with the smallest reduced denominator (\cref{ch:identification}).  Determining the common factor per
+CMF and trajectory is open research (ledger R37); the congruence-constrained LLL of
+\code{identification.MODULAR_LCM_FACTORS} (off by default) is a heuristic for it.
+
+\paragraph{The gcd slope and the $\delta$ prediction.}  RD estimates $s_Q$ by the least-squares slope $\hat s$ of
+$\ln\cdQ_n$ over $n=1,\ldots,n_0-1$ ($n_0=20$ by default) on the \emph{same} sequence $\delta$ is computed on (start $n=0$,
+the identified form, the oriented walk of the walk type).  Then $\hat\delta = -1 + \ln|\lambda_i/\lambda_j|/\hat s$ for
+every pair $|\lambda_i|>|\lambda_j|$ of distinct Poincar\'e moduli, and \code{delta_prediction} returns the pair whose
+$\hat\delta$ is \emph{closest to the measured $\delta$}.  It is therefore a consistency check (which eigenvalue pair
+explains the measured rate), not a blind prediction.  The rate attributes of \cref{sec:delta-rate} use the matched pair.
+
+\emph{History.}  ramanujantools' \code{Matrix.gcd_slope} walks the denominator from $n=1$; projecting the forms
+identified on the $n=0$ walk onto that sequence gives far less cancellation, a denominator growing $\sim30\%$ faster, and
+a prediction far below the true $\delta$ ($\approx-0.03$ against $0.26$).  Fixed 2026-07-04 by fitting on RD's own
+sequence.
+
+\begin{example}[${}_2F_1$ ray of \cref{ex:2f1}; verified]
+The Poincar\'e eigenvalues of the walked step are $2$ and $1$: one level, $\log_{10}2 = 0.30103$ digits per step
+(measured between $N=4000$ and $5000$: $0.30113$).  The reduced denominators satisfy
+$\cdQ_N \mid 2^N\operatorname{lcm}(1,\ldots,N)$ (checked at $N=1000$ and $5000$; here the gcd of $p\cdot a_N$ and
+$q\cdot a_N$ is $1$, the cancellation happens when the column is cleared of denominators).  With
+$\ln\operatorname{lcm}(1..N)\sim N$ (prime number theorem), $s_Q = 1+\ln2$ and \eqref{eq:kamidelta} gives
+$\delta_\infty = -1+\ln2/(1+\ln2) = -0.590616$.  The slope measured between $N=1000$ and $5000$ is $1.69397$ (prediction
+$-0.59081$), and $\delta_{5000} = -0.58913$ still approaches the limit as in \eqref{eq:delta-drift}.  RD's default
+\code{gcd_slope(20)} is $1.6545$ and its prediction $-0.58105$: the 19-point fit is dominated by small-$n$ effects (here
+$\ln\operatorname{lcm}(1..n)<n$), an error of $0.008$ in this example.
+\end{example}
+
+\paragraph{Limitations.}  The 20-step default fit is short; the prediction assumes $\ln\cdQ_n$ linear in $n$, which fails
+for super-geometric convergence ($\ln\cdQ_n\sim cn\ln n$); and it uses the measured $\delta$ to pick the pair.
+
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.delta_prediction}
+
+% ======================================================================================================================
+\section{Joint $\delta$ for several constants}\label{sec:delta-joint}
+
+\paragraph{Why.}  To show that $1,\xi_1,\ldots,\xi_k$ are linearly independent over $\Q$ one needs \emph{simultaneous}
+approximations with one common denominator.  Positive scalar $\delta$'s for each $\xi_i$ do not imply it (a recorded
+case: $\zeta(2)$ and $\zeta(3)$ each with positive scalar $\delta$, joint $\delta\approx-0.134$).
+
+\begin{definition}[Joint $\delta$]\label{def:joint-delta}
+Let $v_N = (q_N, p_{1,N},\ldots,p_{k,N})\in\Z^{k+1}$ be \emph{primitive} (gcd of the whole vector $1$, first nonzero
+entry positive).  With $H_N = \ln|q_N|$ and $E_N = -\ln\max_i|\xi_i - p_{i,N}/q_N|$,
+\begin{equation}\label{eq:joint-delta}
+  \delta^{\mathrm{joint}}_N \;=\; \frac{E_N}{H_N} - 1,\qquad\text{i.e.}\qquad
+  \max_i\Bigl|\xi_i-\frac{p_{i,N}}{q_N}\Bigr| = |q_N|^{-(1+\delta^{\mathrm{joint}}_N)}.
+\end{equation}
+For $k=1$ this is the scalar $\delta$ with the reduced denominator.
+\end{definition}
+
+\begin{proposition}[Linear-independence criterion]\label{prop:joint}
+If $\delta^{\mathrm{joint}}_N\ge c>0$ for all large $N$, $|q_N|\to\infty$, and for infinitely many $N$ the $k+1$
+consecutive vectors $v_N,\ldots,v_{N+k}$ are linearly independent (nonzero Casoratian $\det(v_N,\ldots,v_{N+k})$), then
+$1,\xi_1,\ldots,\xi_k$ are linearly independent over $\Q$.
+\end{proposition}
+\begin{proof}
+Suppose $a_0+\sum_i a_i\xi_i=0$ with integers $a_i$ not all zero.  The integer $a_0q_N+\sum_i a_ip_{i,N} =
+-\sum_i a_i(q_N\xi_i - p_{i,N})$ has absolute value at most $\sum_i|a_i|\,|q_N|^{-c}\to0$, so it is $0$ for all large $N$:
+all $v_N$ lie in the hyperplane $a\cdot v=0$ and every Casoratian vanishes, a contradiction.
+\end{proof}
+RD checks the Casoratian only at $N\in\{20,50\}$ (\code{joint_casoratian}) and $\delta^{\mathrm{joint}}_N$ at finitely many
+depths; every stored joint output is labelled ``numerical evidence, not proof''.
+
+\paragraph{Readout.}  The forms of a joint target (a \code{JointConstant}, whose value is a \code{sympy.Tuple}) are a
+matrix $F$ with rows ($q$-form, $p_1$-form, \ldots, $p_k$-form) on one fixed column $j$ of the oriented walk $S_N$
+(\cref{ch:cmf_walks}): $x_N = F\,S_Ne_j$ (exact rationals), denominators cleared and the whole vector divided by
+\emph{one} gcd, giving $v_N$.  The forms are found by the identification pipeline with $k$ members
+(\cref{ch:identification}: every member must pass the single-constant significance test and hold
+\code{REQUIRED_DIGITS}); columns are tried in index order and the first on which all members are identified is frozen
+with the forms.  With the LIReC engine the joint candidates come from a homogeneous PSLQ recognition: integer relations
+$a\cdot u+\xi(b\cdot u)=0$ on the limit direction $u$ ($q$-form $b$, $p$-form $-a$), after dropping rationally dependent
+coordinates of $u$, accepted only if all denominator forms are proportional (rescaled to one $q$-form; coefficient bound
+\code{search.JOINT_PSLQ_MAX_COEFF}).  With \code{search.JOINT_REUSE_SHARD_FORMS} (default on) forms found on one
+trajectory are offered to the other trajectories of the shard as cached candidates, which pass the same checks (an
+assumption awaiting a mathematician's confirmation: forms were identical across many directions from one start in the
+proof of concept).
+
+\paragraph{Scoring.}  Each $\xi_i$ is evaluated as an Arb ball at $\ge 3\cdot\operatorname{digits}(q_N)+60$ digits
+(resolving errors down to $q_N^{-3}$), and each error ball must exclude $0$, else no value.  The stored
+\code{joint_delta} is read at the pipeline's held-out depth $1.25N$.  \code{joint_series} stores
+$\delta^{\mathrm{joint}}$ at the fractions \code{search.JOINT_SERIES_FRACTIONS} $=(0.125,0.25,0.5,1)$ of the walk depth,
+the interval scores $(E_b-E_a)/(H_b-H_a)-1$ and the least-squares slope of $E$ against $H$ minus one (both estimate the
+limit without the offset of \eqref{eq:delta-drift}).  Example runs: \code{examples/joint_delta/} (Meijer-$G$
+$G_{5,5}$ rays for $\{\zeta(2),\zeta(3)\}$ and $\{\zeta(3),\zeta(4)\}$).
+
+\impl{dreamer/utils/joint/approximation.py::score_vector}
+\impl{dreamer/utils/joint/recognition.py::recognise_forms}
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.joint_delta}
+
+% ======================================================================================================================
+\section{Summary of failure modes}\label{sec:delta-failures}
+\begin{itemize}
+\item No $\delta$ (\code{-inf} / not stored): rational target, frozen walk, not converging, sub-exponential convergence
+  (top tie without a lower level), no form, low precision (form below \code{REQUIRED_DIGITS} at the last rung), held-out
+  check failed, walk failure.
+\item Biased $\delta$: the finite-$N$ drift \eqref{eq:delta-drift}, of order $1/N$; a form that is not the best of its
+  level (larger reduced denominator), addressed by the level ranking.
+\item Eigenvalue-based quantities are absent for ties, for CMFs without the exact path above $6\times6$, and when the
+  Newton fallback would be needed above $d=6$.
+\end{itemize}
