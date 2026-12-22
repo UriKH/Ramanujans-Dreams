@@ -1,4 +1,5 @@
 """Shared pytest fixtures for Ramanujan Agent tests."""
+import os
 import signal
 import threading
 
@@ -34,6 +35,12 @@ def pytest_addoption(parser):
         default=60.0,
         help="Default timeout in seconds per test (set <=0 to disable).",
     )
+    parser.addoption(
+        "--run-slow",
+        action="store_true",
+        default=False,
+        help="Also run tests marked slow (end-to-end example runs; minutes each). Same as RD_RUN_SLOW=1.",
+    )
 
 
 def pytest_configure(config):
@@ -41,6 +48,20 @@ def pytest_configure(config):
         "markers",
         "timeout(seconds): override timeout for an individual test",
     )
+    config.addinivalue_line(
+        "markers",
+        "slow: end-to-end runs (minutes each); skipped unless --run-slow or RD_RUN_SLOW=1",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip ``slow`` tests unless ``--run-slow`` or ``RD_RUN_SLOW=1`` (CI stays fast)."""
+    if config.getoption("--run-slow") or os.environ.get("RD_RUN_SLOW") == "1":
+        return
+    skip = pytest.mark.skip(reason="slow end-to-end test: run with --run-slow or RD_RUN_SLOW=1")
+    for item in items:
+        if "slow" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
