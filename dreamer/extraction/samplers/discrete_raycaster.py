@@ -91,27 +91,56 @@ def _gcd_abs(vec):
 
 
 @njit(cache=True)
-def _already_banked(harvest, count, v_int):
-    """Whether ``v_int`` is one of the first ``count`` rows of ``harvest``.
+def _bank_table_size(quota):
+    """Hash-table length for a bank of ``quota`` rows: a power of two ≥ 2·quota (load ≤ ½)."""
+    size = 1
+    while size < 2 * max(quota, 1):
+        size *= 2
+    return size
 
-    A linear scan (the harvest is at most a few thousand rows): every banked direction must be distinct, or a
-    re-visited direction takes a quota slot and the sampler returns fewer directions than asked.
+
+def _bank_table(quota):
+    """An empty hash table for a bank of ``quota`` rows (``-1`` slots, length :func:`_bank_table_size`).
+
+    :param quota: Rows the bank can hold.
+    :return: int64 array of ``-1``.
+    """
+    return np.full(_bank_table_size(quota), -1, dtype=np.int64)
+
+
+@njit(cache=True)
+def _bank_insert(harvest, table, count, v_int):
+    """Register ``v_int`` as bank row ``count`` unless it is already one of the first ``count`` rows.
+
+    Every banked direction must be distinct, or a re-visited direction takes a quota slot and the sampler returns
+    fewer directions than asked.  An open-addressing hash table (linear probing) of row indices makes the check O(1);
+    a linear scan over the bank was quadratic (100,000 directions: 11 s instead of 0.6 s).  The caller writes the row
+    when this returns ``True``.
 
     :param harvest: ``(quota, d)`` int64 bank.
-    :param count: Rows filled so far.
+    :param table: Hash table from :func:`_bank_table` (int64, power-of-two length, ``-1`` = empty).
+    :param count: Rows filled so far (the index the new row gets).
     :param v_int: Candidate direction.
-    :return: ``True`` when already banked.
+    :return: ``True`` when new (and now registered), ``False`` when already banked.
     """
     d = v_int.shape[0]
-    for r in range(count):
+    h = np.int64(-3750763034362895579)                   # FNV-1a offset basis (as int64; arithmetic wraps)
+    for i in range(d):
+        h = (h ^ v_int[i]) * np.int64(1099511628211)
+    mask = table.shape[0] - 1
+    slot = h & mask
+    while table[slot] != -1:
+        r = table[slot]
         same = True
         for i in range(d):
             if harvest[r, i] != v_int[i]:
                 same = False
                 break
         if same:
-            return True
-    return False
+            return False
+        slot = (slot + 1) & mask
+    table[slot] = count
+    return True
 
 
 @njit(cache=True)
@@ -188,6 +217,7 @@ def _mcmc_walk(
 
     harvest = np.zeros((quota, d_orig), dtype=np.int64)
     harvest_unit = np.zeros((quota, d_orig), dtype=np.float64)
+    bank_table = np.full(_bank_table_size(quota), -1, dtype=np.int64)
     harvest_count = 0
     total_proposed = 0
     total_accepted = 0
@@ -331,7 +361,7 @@ def _mcmc_walk(
                     v_int[i] = np.int64(np.round(v_prop[i]))
                 g = _gcd_abs(v_int)
                 if g == 1:
-                    if not _already_banked(harvest, harvest_count, v_int):
+                    if _bank_insert(harvest, bank_table, harvest_count, v_int):
                         for i in range(d_orig):
                             harvest[harvest_count, i] = v_int[i]
                             harvest_unit[harvest_count, i] = v_prop[i] / norm_prop
