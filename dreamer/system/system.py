@@ -263,8 +263,12 @@ class System:
                         try:
                             _, sid, _ = derive_cmf_and_shard_ids(s)
                             shard_ids.append(sid)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            Logger(
+                                f'Shard of {cmf_name} left out of the {const.name} priorities: no shard id '
+                                f'({type(e).__name__}: {e})',
+                                Logger.Levels.warning
+                            ).log()
                     record = {"cmf_name": cmf_name, "const_name": const.name, "shard_ids": shard_ids}
                     out_path = os.path.join(const_path, self.__safe_fs_name(cmf_name) + ".json")
                     with open(out_path, "w") as _fh:
