@@ -440,7 +440,9 @@ compute $\operatorname{charpoly}A = \sum_i c_i(n)x^{d-i}$ over $\Q[n]$ by Faddee
 $s^* = \max_{i\ge1}\deg c_i/i$ and the edge polynomial $\sum_{i:\,\deg c_i = s^* i}\operatorname{lc}(c_i)\,\mu^{d-i}$ (type 1:
 from the coefficients of $\operatorname{charpoly}A^{-1}$), then undo the scaling by the leading coefficient of the lcm.
 Exact for any CMF but slow for $d\ge7$ ($\approx250$\,s on ${}_8F_7$), so it runs only for $d\le 6$ (\code{max_newton_dim});
-otherwise no polynomial is returned and the caller skips.  It was never needed on a measured ${}_pF_q$.
+otherwise no polynomial is returned and the caller skips.  If every $c_i\equiv0$ ($\operatorname{charpoly}=x^d$,
+$\Mat(n)$ nilpotent: all eigenvalues are 0, so there is no top slope) it raises, and the caller records no
+polynomial, as for type~1 with $\det\Mat\equiv0$.  It was never needed on a measured ${}_pF_q$.
 
 \begin{algorithm}[ht]
 \caption{Exact Poincar\'e polynomial of a trajectory}\label{alg:poincare}
