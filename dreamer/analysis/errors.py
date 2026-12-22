@@ -9,3 +9,8 @@ class AnalysisError(Exception):
 class MissingStartPoints(AnalysisError):
     """A shard has no start point to analyze from."""
     pass
+
+
+class PreferenceCycleError(AnalysisError):
+    """The analyzers' pairwise shard preferences form a cycle, so no consensus priority order exists."""
+    pass

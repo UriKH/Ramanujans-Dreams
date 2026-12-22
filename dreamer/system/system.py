@@ -14,6 +14,7 @@ import math
 
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.schemes.analysis_scheme import AnalyzerModScheme
+from dreamer.analysis.errors import PreferenceCycleError
 from dreamer.utils.schemes.db_scheme import DBModScheme
 from dreamer.loading.funcs.formatter import Formatter
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
@@ -792,8 +793,8 @@ class System:
         tournament is sorted topologically.
         :param dicts: A list of mappings from constant to its prioritized shards (one per analyzer).
         :return: Mapping from constant to its consensus shard order.
-        :raises Exception: When the pairwise preferences contain a cycle (possible with two or more analyzers whose
-            rankings disagree, since majority and hash tie-breaks need not be transitive).
+        :raises PreferenceCycleError: When the pairwise preferences contain a cycle (possible with two or more analyzers
+            whose rankings disagree, since majority and hash tie-breaks need not be transitive).
         """
         all_keys = set().union(*dicts)
         result = {}
@@ -825,7 +826,11 @@ class System:
             try:
                 consensus = list(nx.topological_sort(G))
             except nx.NetworkXUnfeasible:
-                raise Exception('This was not supposed to happen')
+                cycle = [a for a, _ in nx.find_cycle(G)]
+                raise PreferenceCycleError(
+                    f'analyzer priorities for {key} form a preference cycle over {len(cycle)} shard(s) '
+                    f'({len(lists)} analyzer ranking(s) disagree); no consensus order exists: {cycle}'
+                ) from None
             result[key] = consensus
         return result
 

@@ -209,3 +209,15 @@ def test_system_loads_shards_from_jsonl_without_extractor(monkeypatch, tmp_path)
     assert len(captured["shard_dict"][pi]) == 1
     assert isinstance(captured["shard_dict"][pi][0], Shard)
     assert captured["shard_dict"][pi][0].cmf_name == actual_cmf_name
+
+
+def test_compact_analysis_results_preference_cycle_raises_specific_error():
+    """Three analyzers with cyclic rankings (Condorcet: a>b>c, b>c>a, c>a>b) give a majority cycle; the merge
+    raises the informative ``PreferenceCycleError`` (not a bare ``Exception``) naming the constant."""
+    import pytest
+    from dreamer.analysis.errors import AnalysisError, PreferenceCycleError
+
+    compact = System._System__compact_analysis_results
+    with pytest.raises(PreferenceCycleError, match="pi") as info:
+        compact([{"pi": ["a", "b", "c"]}, {"pi": ["b", "c", "a"]}, {"pi": ["c", "a", "b"]}])
+    assert isinstance(info.value, AnalysisError)
