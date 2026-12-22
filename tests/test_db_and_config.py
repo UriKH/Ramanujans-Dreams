@@ -90,6 +90,14 @@ class TestDBFromJson:
         tmp_db.from_json(self._command_file(tmp_path, entry))
         assert [d.cmf.dim() for d in tmp_db.select(log2)] == [3]
 
+    def test_multi_constant_formatter_is_imported_under_every_constant(self, tmp_db, tmp_path, log2):
+        """A formatter with several constants is stored under each of them, as when it is passed to System directly
+        (the run's constants then pick the subset)."""
+        from dreamer.utils.constants.ready_made_consts import pi
+        tmp_db.from_json(self._command_file(tmp_path, pFq([log2, pi], 2, 1, -1).to_json_obj()))
+        assert [d.cmf.dim() for d in tmp_db.select(log2)] == [3]
+        assert [d.cmf.dim() for d in tmp_db.select(pi)] == [3]
+
 
 # ---------------------------------------------------------------------------
 # 3. Config consistency

@@ -192,8 +192,8 @@ class DB(DBScheme):
         Runs one DB command from a JSON file: ``{"command": <DB method name, e.g. "insert", "append", "replace",
         "update">, "data": [{"type": <formatter class>, "data": {<formatter JSON>, "consts": [<constant name>, ...]},
         "kwargs": <optional JSON string of extra keyword arguments>}, ...]}``. Each entry calls
-        ``command(constant, formatter, **kwargs)`` with the formatter's primary (first) constant; the old single
-        ``"const": <constant name>`` is also read.
+        ``command(constant, formatter, **kwargs)`` once for every constant of the formatter (the run's constants pick
+        the subset later, as on the direct ``System`` path); the old single ``"const": <constant name>`` is also read.
         :param path: The path to the JSON file.
         :raises FormattingError: If the file is missing or an entry does not have this layout.
         """
@@ -211,13 +211,11 @@ class DB(DBScheme):
                         raise FormattingError(FormattingError.bad_format_msg)
 
                 formatter = Formatter.fetch_from_registry(d[TYPE_ANNOTATE]).from_json_obj(d)
-                # The formatter reads both ``consts`` (export format) and the old single ``const``.
-                constant = Constant.get_constant(formatter.const)
-
-                if 'kwargs' in d.keys():
-                    func(constant, formatter, **json.loads(d['kwargs']))
-                else:
-                    func(constant, formatter)
+                kwargs = json.loads(d['kwargs']) if 'kwargs' in d.keys() else {}
+                # The formatter reads both ``consts`` (export format) and the old single ``const``; it is stored
+                # under every one of its constants, as on the direct System path.
+                for name in formatter.consts:
+                    func(Constant.get_constant(name), formatter, **kwargs)
         except TypeError as e:
             raise e
         except Exception:
