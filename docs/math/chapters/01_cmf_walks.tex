@@ -364,8 +364,8 @@ The rank criterion replaces two simpler criteria, ``the start lies on a pole'' a
 \If{$t=1$} \State \textbf{if} $\det\Mat\equiv0$ \textbf{then fail} \State $B\gets B\cup\{n\in\Z_{\ge0}:\det\Mat(n)=0\}$ \EndIf
 \If{$B=\emptyset$} \Return none \EndIf
 \State $K\gets1+\max B$; \textbf{if} $K>$ \code{MAX_PREFIX_STEPS} $(=64)$ \textbf{then fail}
-\State $A\gets\Mat^{\cwT}$ (type 1; Gauss--Jordan over $\Q(n)$) or $\Mat$ (type 2)
-\State $F\gets\prod_{n=0}^{K-1}\cwlead\bigl(A(n+\varepsilon)\bigr)$
+\State $F\gets\prod_{n=0}^{K-1}\cwlead\bigl(\Mat(n+\varepsilon)^{\cwT}\bigr)$ (type 1, Laurent inversion below) or
+  $\prod_{n=0}^{K-1}\cwlead\bigl(\Mat(n+\varepsilon)\bigr)$ (type 2)
 \State \textbf{if} $F=0$ \textbf{then} undecided (\code{PrefixUndecided}): ``can't tell''
 \State \Comment{handler: once, after a numeric walk raised \code{ZeroDivisionError}, within \code{WALK_PREFIX_SECONDS} $=60$\,s}
 \If{$\rank F\ge2$} \State keep $(K,F)$; walk numerically from step $K$; put $F$ in front of every oriented read
@@ -375,7 +375,20 @@ The rank criterion replaces two simpler criteria, ``the start lies on a pole'' a
 \end{algorithm}
 
 Integer roots are found exactly, from the linear factors of the FLINT polynomials (\code{fmpq_poly.factor}). The
-rational functions are kept reduced with gcds. On Marcovecchio's converted ray this gives $B=\{0\}$, $K=1$ and
+rational functions are kept reduced with gcds; $\det\Mat$ is taken by fraction-free (Bareiss) elimination of the
+polynomial matrix whose rows are cleared of their denominators.
+
+\paragraph{The type-1 factor without the symbolic inverse (Laurent inversion).} Only the lowest-order term of
+$\Mat(n_0+\varepsilon)^{-1}$ is needed. Write $\Mat(n_0+\varepsilon)=\varepsilon^{-p}N(\varepsilon)$,
+$N=A_0+A_1\varepsilon+\dots$ ($p$ the highest pole order of an entry; the rational matrices $A_i$ come from the
+entries' Taylor series), and $N^{-1}=\varepsilon^{-q}(B_0+B_1\varepsilon+\dots)$ with $B_0\neq0$. Then
+$\cwlead(\Mat^{\cwT})=B_0^{\mathsf T}$. For $k=0,1,\dots$ solve the block lower-triangular Toeplitz system
+$\sum_{i+j=l}A_iY_j=\delta_{lk}I$ ($l=0,\dots,k$) over $\Q$ (\code{fmpq_mat.rref}). The first solvable $k$ is $q$ and
+every solution has $Y_0=B_0$: the coefficients of $\varepsilon^kN^{-1}$ solve it for $k\ge q$; conversely a solution
+gives $NY=\varepsilon^k(I+\varepsilon R)$, so $\varepsilon^kN^{-1}=Y(I+\varepsilon R)^{-1}$ is analytic ($k\ge q$) with
+constant term $Y_0$. The loop ends by $k=\operatorname{ord}_0\det N$. At a good step $A_0=\Mat(n_0)$ is invertible
+and $B_0=A_0^{-1}$. On the $\zeta(5)$ $_6F_5$ pole start this takes 1.7\,s instead of 74\,s for the Gauss--Jordan
+inverse over $\Q(n)$, with the same $F$ (R75). On Marcovecchio's converted ray this gives $B=\{0\}$, $K=1$ and
 $\rank F=2$, and the prefixed type-1 walk reads $-1/\log 2$: PSLQ finds the relation $1+L\log 2=0$ at depth 60
 (\code{check_ch01.py}). Through RD's loader, extraction and handler, the type-2 request gives $\delta=0.38775$ at depth
 1000 and $0.3886$ at depth 2000. The native type-2 walk gives $0.38749$ (R61; 0.7\,s).
