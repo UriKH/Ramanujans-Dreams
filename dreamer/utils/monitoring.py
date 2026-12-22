@@ -53,10 +53,18 @@ class _EventHandler(JsonlHandler):
     lines from ``min_level`` up; never records echoed *from* the monitor."""
 
     def __init__(self, sink, min_level: int):
+        """
+        :param sink: Callable receiving each event (``runmon.publish``).
+        :param min_level: Lowest ``logging`` level copied for plain (non-event) lines.
+        """
         super().__init__(sink, logging.DEBUG)
         self.min_level = min_level
 
     def emit(self, record: logging.LogRecord) -> None:
+        """
+        Publish the record unless it was echoed from the monitor or is a plain line below ``min_level``.
+        :param record: The log record.
+        """
         if getattr(record, "runmon_echo", False):
             return
         if record.levelno < self.min_level and not getattr(record, "event", None):
@@ -65,12 +73,21 @@ class _EventHandler(JsonlHandler):
 
 
 def _sys_logger() -> logging.Logger:
+    """
+    The project's ``logging`` logger (imported lazily: the logger module imports this one).
+    :return: ``dreamer.utils.logger.sys_logger``.
+    """
     from dreamer.utils.logger import sys_logger
     return sys_logger
 
 
 def _log_watchdog(label: str, elapsed: float, detail: Optional[str]) -> None:
-    """Watchdog fire → a project warning (console + run.log + event log)."""
+    """
+    Watchdog fire → a project warning (console + run.log + event log).
+    :param label: The watched procedure.
+    :param elapsed: Seconds it has been running.
+    :param detail: Optional context appended to the message.
+    """
     from dreamer.utils.logger import Logger
     Logger.event("watchdog", f"[watchdog] {label} still running after {elapsed:.0f}s"
                  + (f" — {detail}" if detail else ""), Logger.Levels.warning,
@@ -78,7 +95,11 @@ def _log_watchdog(label: str, elapsed: float, detail: Optional[str]) -> None:
 
 
 def _echo(event: Dict[str, Any]) -> None:
-    """Hub-originated alerts → run.log / console (marked so they are not re-published)."""
+    """
+    Hub-originated alerts → run.log / console (marked so they are not re-published). Only kinds in
+    ``_ECHO_KINDS`` raised for this process are echoed.
+    :param event: The monitor event (``kind``, ``level``, ``msg``, ``pid``, ...).
+    """
     if event.get("kind") not in _ECHO_KINDS or event.get("pid") != os.getpid():
         return
     _sys_logger().log(level_value(event.get("level", "INFO")), f"[monitor] {event.get('msg', '')}",
@@ -90,22 +111,36 @@ def _echo(event: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 def enabled() -> bool:
-    """``monitor.ENABLED``."""
+    """
+    Tell whether the run monitor is switched on.
+    :return: ``monitor.ENABLED``.
+    """
     return bool(getattr(config.monitor, "ENABLED", False))
 
 
 def active() -> bool:
-    """A run is being monitored in this process."""
+    """
+    Tell whether a run is being monitored in this process.
+    :return: True when a monitor hub runs here.
+    """
     return runmon.hub() is not None
 
 
 def run_dir() -> Optional[str]:
-    """Directory of the monitored run (``None`` when off)."""
+    """
+    Directory of the monitored run.
+    :return: The run directory, or None when no run is monitored.
+    """
     return _run_dir if active() else None
 
 
 def _point_latest(base: str, target: str) -> None:
-    """Make ``<base>/latest`` point at ``target`` (symlink; text file fallback)."""
+    """
+    Make ``<base>/latest`` point at ``target`` (relative symlink, replaced atomically; where symlinks fail,
+    ``<base>/latest.txt`` holds the path).
+    :param base: The ``RUN_DIR`` directory.
+    :param target: The new run directory.
+    """
     link = os.path.join(base, "latest")
     tmp = f"{link}.tmp{os.getpid()}"
     try:
@@ -122,7 +157,14 @@ def _point_latest(base: str, target: str) -> None:
 
 
 def start_run(run_id: str, meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """Start monitoring this run (no-op when disabled); returns the run directory."""
+    """
+    Start monitoring this run (no-op when disabled): end any earlier monitored run, create
+    ``<RUN_DIR>/<timestamp>-<run_id>``, start the monitor hub with the run's allocation, record the
+    ``environment`` event, copy log lines into the event log and point ``latest`` at the new directory.
+    :param run_id: The run's id (``system.RUN_ID``).
+    :param meta: Extra run metadata stored by the monitor (constants, modules, ...).
+    :return: The run directory, or None when the monitor is disabled.
+    """
     global _handler, _run_dir
     if not enabled():
         return None
@@ -157,7 +199,9 @@ def start_run(run_id: str, meta: Optional[Dict[str, Any]] = None) -> Optional[st
 
 
 def _record_environment() -> None:
-    """The ``environment`` event: code version, packages, machine, scheduler job, settings."""
+    """
+    Record the ``environment`` event: code version, packages, machine, scheduler job, settings (skipped on error).
+    """
     from dreamer.utils import run_environment
     try:
         env = run_environment.collect(config.export_configurations())
@@ -169,16 +213,23 @@ def _record_environment() -> None:
 
 
 def event(kind: str, msg: str = "", level: str = "INFO", **fields: Any) -> None:
-    """Record a structured event in the run's event log (no-op when off).
-
+    """
+    Record a structured event in the run's event log (no-op when off).
     Unlike :meth:`Logger.event` it writes no console / ``run.log`` line — for
     facts worth keeping and searching, not worth printing.
+    :param kind: Machine-readable event type.
+    :param msg: Human-readable message.
+    :param level: Level name (``"INFO"``, ``"WARNING"``, ...).
+    :param fields: JSON-friendly structured data.
     """
     runmon.event(kind, msg, level, **fields)
 
 
 def end_run(reason: str = "exit") -> None:
-    """Stop monitoring (idempotent) and detach the log handler."""
+    """
+    Stop monitoring (idempotent) and detach the log handler.
+    :param reason: Why the run ended (recorded by the monitor).
+    """
     global _handler
     if _handler is not None:
         _sys_logger().removeHandler(_handler)
@@ -187,7 +238,9 @@ def end_run(reason: str = "exit") -> None:
 
 
 def _flush_logs() -> None:
-    """Walltime grace: push every log handler's buffer to disk."""
+    """
+    Walltime grace: push every log handler's buffer to disk (flush + fsync; errors ignored).
+    """
     event("flush", "walltime grace: flushing every log handler to disk", "WARNING")
     for h in list(_sys_logger().handlers):
         try:
@@ -201,7 +254,13 @@ def _flush_logs() -> None:
 
 @contextmanager
 def monitored_run(run_id: str, meta: Optional[Dict[str, Any]] = None) -> Iterator[Optional[str]]:
-    """``with monitored_run(run_id): ...`` — start, and end with the right reason."""
+    """
+    ``with monitored_run(run_id): ...`` — start monitoring, and end with the right reason (``exit``, ``SIGINT``,
+    ``SystemExit(code)`` or the error).
+    :param run_id: The run's id.
+    :param meta: Extra run metadata (see :func:`start_run`).
+    :return: Yields the run directory (None when the monitor is disabled).
+    """
     directory = start_run(run_id, meta)
     reason = "exit"
     try:
@@ -226,7 +285,12 @@ def monitored_run(run_id: str, meta: Optional[Dict[str, Any]] = None) -> Iterato
 
 @contextmanager
 def stage(name: str, total: Optional[float] = None) -> Iterator[Any]:
-    """A pipeline stage (``loading`` / ``extraction`` / ``analysis`` / ``search`` / ``postprocess``)."""
+    """
+    Progress node of a pipeline stage (``loading`` / ``extraction`` / ``analysis`` / ``search`` / ``postprocess``).
+    :param name: The stage name.
+    :param total: Optional number of work units, for a progress fraction.
+    :return: Yields the progress node.
+    """
     with runmon.task(name, total, kind="stage") as node:
         yield node
 
@@ -234,9 +298,14 @@ def stage(name: str, total: Optional[float] = None) -> Iterator[Any]:
 @contextmanager
 def shard(shard_id: Any, constant: Any = None, total: Optional[float] = None,
           label: Optional[str] = None) -> Iterator[Any]:
-    """The current shard (× constant) inside a method — the per-shard progress level.
-
+    """
+    The current shard (× constant) inside a method — the per-shard progress level. Records ``shard_start`` and
+    ``shard_end`` events (status ``done`` / ``failed``, elapsed time, the node's metrics).
+    :param shard_id: The shard's id.
+    :param constant: Optional constant (a ``Constant`` or its name).
+    :param total: Optional number of work units, for a progress fraction.
     :param label: Optional prefix naming the activity (e.g. ``"micro-climb"``).
+    :return: Yields the progress node.
     """
     cname = getattr(constant, "name", constant)
     name = (f"{label} " if label else "") + f"shard {shard_id}" + (f" / {cname}" if constant is not None else "")
@@ -257,18 +326,30 @@ def shard(shard_id: Any, constant: Any = None, total: Optional[float] = None,
 
 
 def progress():
-    """Innermost open progress node (a no-op node when off)."""
+    """
+    Innermost open progress node of this process.
+    :return: The node (a no-op node when off).
+    """
     return runmon.current_task()
 
 
 def open_node(name: str, total: Optional[float] = None, kind: str = "loop"):
-    """Open a progress node to close later (used by the progress bars)."""
+    """
+    Open a progress node to close later (used by the progress bars).
+    :param name: Node name.
+    :param total: Optional number of work units.
+    :param kind: Node kind (``"loop"``, ``"stage"``, ``"shard"``, ...).
+    :return: The node.
+    """
     return runmon.open_task(name, total, kind)
 
 
 def current_node_id() -> Optional[int]:
-    """Id of this process's innermost open progress node (``None`` when off / none) —
-    passed to worker processes so the monitor shows their nodes under it."""
+    """
+    Id of this process's innermost open progress node — passed to worker processes so the monitor shows their
+    nodes under it.
+    :return: The id, or None when off / no node is open.
+    """
     return getattr(runmon.current_task(), "id", 0) or None
 
 
@@ -277,9 +358,15 @@ def current_node_id() -> Optional[int]:
 # ---------------------------------------------------------------------------
 
 def best_delta(value: Any, cmf: Any, shard: Any, constant: Any = None) -> None:
-    """Report a δ for the run's "best δ per CMF and shard" board (only improvements
-    are kept; cheap otherwise; no-op when off).  The item is named like the shard's
-    progress node: ``shard <id>`` or ``shard <id> / <constant>``."""
+    """
+    Report a δ for the run's "best δ per CMF and shard" board (only improvements
+    are kept; cheap otherwise; no-op when off or when ``value`` is None).  The item is named like the shard's
+    progress node: ``shard <id>`` or ``shard <id> / <constant>``.
+    :param value: The δ.
+    :param cmf: The CMF (id or name; the board's group).
+    :param shard: The shard id.
+    :param constant: Optional constant (a ``Constant`` or its name).
+    """
     report = getattr(runmon, "best", None)          # runmon versions before best values: none
     if report is None or value is None:
         return
@@ -289,8 +376,11 @@ def best_delta(value: Any, cmf: Any, shard: Any, constant: Any = None) -> None:
 
 
 def report_result(row: Any) -> None:
-    """A search result row (:class:`TrajectoryDTO`) → :func:`best_delta`, when it is an
-    identified row with a finite δ (patch dicts and sentinels are skipped)."""
+    """
+    A search result row (:class:`TrajectoryDTO`) → :func:`best_delta`, when it is an
+    identified row with a finite δ (patch dicts and sentinels are skipped).
+    :param row: A written result row.
+    """
     if not runmon.active() or not getattr(row, "identified", False):
         return
     delta = getattr(row, "delta", None)
@@ -300,7 +390,10 @@ def report_result(row: Any) -> None:
 
 
 def current_stage() -> Optional[str]:
-    """Name of the running stage, if any."""
+    """
+    Name of the running stage.
+    :return: The stage name, or None when off / outside a stage.
+    """
     h = runmon.hub()
     return h.tree.stage() if h is not None else None
 
@@ -310,12 +403,19 @@ def current_stage() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def register_pool(pool: Any) -> Optional[int]:
-    """Track a pool (``monitor_info()``) in the run's snapshots."""
+    """
+    Track a pool (``monitor_info()``) in the run's snapshots.
+    :param pool: A pool with a ``monitor_info()`` method.
+    :return: Handle for :func:`unregister_pool` (None when off).
+    """
     return runmon.register_pool(pool)
 
 
 def unregister_pool(handle: Optional[int]) -> None:
-    """Stop tracking a pool."""
+    """
+    Stop tracking a pool.
+    :param handle: The handle :func:`register_pool` returned.
+    """
     runmon.unregister_pool(handle)
 
 
@@ -326,14 +426,20 @@ def worker_run_dir() -> Optional[str]:
     itself a monitored worker running its own pool (e.g. a shard process of a
     concurrent search): the directory it was attached to, so its pool workers
     report to the same run.
+
+    :return: The directory, or None.
     """
     return run_dir() or _worker_dir
 
 
 def init_worker(directory: Optional[str], parent: Optional[int] = None) -> None:
-    """In a pool worker: own event file + watchdog + log lines from ``WORKER_EVENT_LOG_LEVEL``;
+    """
+    In a pool worker: own event file + watchdog + log lines from ``WORKER_EVENT_LOG_LEVEL``;
     its progress nodes and pools are shown by the monitor (under node ``parent``, see
-    :func:`current_node_id`)."""
+    :func:`current_node_id`). No-op without a directory or in a process that monitors a run itself.
+    :param directory: The run directory (:func:`worker_run_dir` of the parent).
+    :param parent: Optional id of the parent's progress node.
+    """
     global _handler, _worker_dir
     if not directory or active():
         return
@@ -349,8 +455,15 @@ def init_worker(directory: Optional[str], parent: Optional[int] = None) -> None:
 
 @contextmanager
 def watch(label: str, threshold: float, *, detail: Any = None, repeat: bool = True) -> Iterator[bool]:
-    """Watchdog through the monitor; yields ``False`` (and does nothing) when no
-    monitor runs in this process, so the caller can fall back."""
+    """
+    Watchdog through the monitor; yields ``False`` (and does nothing) when no
+    monitor runs in this process, so the caller can fall back.
+    :param label: The watched procedure.
+    :param threshold: Seconds after which to warn.
+    :param detail: Optional context (string or callable returning one).
+    :param repeat: Warn again every *threshold* seconds while still running.
+    :return: Yields True when the monitor watches the block.
+    """
     if not runmon.active():
         yield False
         return

@@ -46,6 +46,11 @@ _measured_worker_mb: Optional[float] = None
 # ---------------------------------------------------------------------------
 
 def _read(path: str) -> Optional[str]:
+    """
+    Read a text file.
+    :param path: File path.
+    :return: Its contents, or None when it cannot be read.
+    """
     try:
         with open(path) as f:
             return f.read()
@@ -54,13 +59,21 @@ def _read(path: str) -> Optional[str]:
 
 
 def parse_meminfo_available_mb(text: str) -> Optional[float]:
-    """``MemAvailable`` (MB) from ``/proc/meminfo`` contents."""
+    """
+    ``MemAvailable`` (MB) from ``/proc/meminfo`` contents.
+    :param text: Contents of ``/proc/meminfo``.
+    :return: Available memory in MB, or None when the line is missing.
+    """
     m = re.search(r"^MemAvailable:\s+(\d+)\s+kB", text, re.M)
     return int(m.group(1)) / 1024 if m else None
 
 
 def parse_vm_stat_available_mb(text: str) -> Optional[float]:
-    """Free + inactive + speculative pages (MB) from macOS ``vm_stat`` output."""
+    """
+    Free + inactive + speculative pages (MB) from macOS ``vm_stat`` output.
+    :param text: Output of ``vm_stat``.
+    :return: Available memory in MB, or None when the page size is missing.
+    """
     page = re.search(r"page size of (\d+) bytes", text)
     if not page:
         return None
@@ -74,7 +87,11 @@ def parse_vm_stat_available_mb(text: str) -> Optional[float]:
 
 
 def cgroup_available_mb(root: str = "/sys/fs/cgroup") -> Optional[float]:
-    """Memory left under a cgroup limit (v2 ``memory.max``, v1 ``limit_in_bytes``), MB."""
+    """
+    Memory left under a cgroup limit (v2 ``memory.max``, v1 ``limit_in_bytes``), MB.
+    :param root: Mount point of the cgroup file system.
+    :return: Limit minus usage in MB (>= 0), or None when no limit is set or readable.
+    """
     for limit_file, usage_file in (
         (f"{root}/memory.max", f"{root}/memory.current"),
         (f"{root}/memory/memory.limit_in_bytes", f"{root}/memory/memory.usage_in_bytes"),
@@ -90,7 +107,10 @@ def cgroup_available_mb(root: str = "/sys/fs/cgroup") -> Optional[float]:
 
 
 def total_memory_mb() -> float:
-    """Physical memory of the machine (MB)."""
+    """
+    Physical memory of the machine (MB).
+    :return: Physical memory in MB (4096 when it cannot be read).
+    """
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / _MB
     except (ValueError, OSError, AttributeError):
@@ -98,7 +118,11 @@ def total_memory_mb() -> float:
 
 
 def available_memory_mb() -> float:
-    """Memory available to this run now (MB); see the module docstring."""
+    """
+    Memory available to this run now (MB); see the module docstring.
+    :return: The budget (``allocated_memory_mb``) minus the RSS of this process and its live children when a budget
+        exists, else what the machine can give.
+    """
     from dreamer.utils.allocation import allocated_memory_mb
     budget = allocated_memory_mb()
     if budget:
@@ -111,7 +135,11 @@ def available_memory_mb() -> float:
 
 
 def _machine_available_mb() -> float:
-    """Memory the OS can give us now (MB), ignoring any per-run budget."""
+    """
+    Memory the OS can give us now (MB), ignoring any per-run budget.
+    :return: The smaller of ``MemAvailable`` and the cgroup headroom (Linux), ``vm_stat`` (macOS), or half of
+        physical memory when neither is readable.
+    """
     candidates = []
     meminfo = _read("/proc/meminfo")
     if meminfo is not None:
@@ -133,7 +161,11 @@ def _machine_available_mb() -> float:
 
 
 def rss_mb(pids: Iterable[int]) -> float:
-    """Total resident memory (MB) of the given processes (0 for vanished ones)."""
+    """
+    Total resident memory (MB) of the given processes (0 for vanished ones), from ``/proc`` or ``ps``.
+    :param pids: Process ids.
+    :return: Sum of their RSS in MB.
+    """
     pids = [str(p) for p in pids]
     if not pids:
         return 0.0
@@ -157,7 +189,10 @@ def rss_mb(pids: Iterable[int]) -> float:
 # ---------------------------------------------------------------------------
 
 def _probe_worker_rss() -> float:
-    """Task run in a fresh worker: import the trajectory machinery, report RSS."""
+    """
+    Task run in a fresh worker: import the trajectory machinery, report RSS.
+    :return: The worker's RSS in MB.
+    """
     import dreamer.utils.stage_pool  # noqa: F401
     import dreamer.utils.storage.trajectory_attributes  # noqa: F401
     import dreamer.search.methods.flatland.parallel_eval_worker  # noqa: F401
@@ -165,7 +200,10 @@ def _probe_worker_rss() -> float:
 
 
 def measured_worker_baseline_mb() -> float:
-    """RSS of a fresh worker after importing what tasks need (measured once)."""
+    """
+    RSS of a fresh worker after importing what tasks need, measured once per process in a one-worker pool.
+    :return: The baseline in MB (250 when the measurement fails).
+    """
     global _measured_worker_mb
     if _measured_worker_mb is None:
         import multiprocessing as mp
@@ -180,7 +218,10 @@ def measured_worker_baseline_mb() -> float:
 
 
 def per_worker_mb() -> float:
-    """Memory budget per worker: configured, or measured baseline + task headroom."""
+    """
+    Memory budget per worker: ``system.WORKER_MEMORY_MB``, or the measured baseline + ``WORKER_TASK_HEADROOM_MB``.
+    :return: MB per worker.
+    """
     fixed = getattr(config.system, "WORKER_MEMORY_MB", None)
     if fixed:
         return float(fixed)
@@ -193,7 +234,7 @@ def memory_worker_cap(requested: int, *, log: bool = True) -> int:
     :param requested: Workers the cores would allow.
     :param log: Log the decision when it reduces the count.
     :return: ``min(requested, floor((available - reserve) / per_worker))``,
-        floored at 1; *requested* unchanged when ``MEMORY_AWARE_WORKERS`` is off.
+        floored at 1; *requested* (at least 1) unchanged when ``MEMORY_AWARE_WORKERS`` is off or it is <= 1.
     """
     requested = max(1, int(requested))
     if not getattr(config.system, "MEMORY_AWARE_WORKERS", True) or requested <= 1:

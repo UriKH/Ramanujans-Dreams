@@ -24,12 +24,11 @@ worker grew 121 -> 607 MB over 150 tasks while a cleared one stayed at ~145 MB
 nothing).  What is cleared follows one rule — **only caches no other task can
 hit** — and was measured, not assumed: running real tasks with and without
 clearing, ``_companionization`` computed 100 results and reused 0 over 100
-trajectories.  ``CMF._calculate_diagonal_matrix`` belongs here too (R60, 2026-12-16):
+trajectories.  ``CMF._calculate_diagonal_matrix`` belongs here too (R60):
 its key holds the whole trajectory line (start + n·direction), so an entry is hit only
 when the *same* trajectory matrix is rebuilt (4F3 worker tasks: 0 hits over 8 distinct
-trajectories, 100 % on repeats — the earlier "50 % hits" / "610 computed, 610 reused" in
-search walks were the same trajectory built twice within one task, which clearing
-*between* tasks does not affect).
+trajectories, 100 % on repeats; hits within one task are not affected by clearing
+*between* tasks).
 On 8F7 long directions a task adds ~12 entries of ~2 MB; bounded only by count (128),
 it kept ~24 MB per task of live memory in each search worker (Zeus job 5032108: ~1 GB
 per worker).  ``Matrix._walk_inner`` is left to the heavy-task rule below.  Sympy's
@@ -124,10 +123,15 @@ def release_task_memory(elapsed_seconds: float) -> bool:
 
 
 def releases_task_memory(fn):
-    """Decorator: run *fn*, then :func:`release_task_memory` with its duration."""
+    """
+    Decorator: run *fn*, then :func:`release_task_memory` with its duration (also when *fn* raises).
+    :param fn: The worker task function.
+    :return: The wrapped function.
+    """
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        """Run *fn* and release the task memory afterwards."""
         start = time.perf_counter()
         try:
             return fn(*args, **kwargs)

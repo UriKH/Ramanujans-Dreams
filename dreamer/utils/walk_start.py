@@ -82,8 +82,11 @@ class StartCheck:
 
 
 def _poly(expr, n) -> fmpq_poly:
-    """``expr`` (a polynomial in ``n`` with rational coefficients) as an ``fmpq_poly``.
-
+    """
+    ``expr`` (a polynomial in ``n`` with rational coefficients) as an ``fmpq_poly``.
+    :param expr: A sympy polynomial expression in ``n`` (a constant when ``n`` is None).
+    :param n: The step symbol, or None for a constant matrix.
+    :return: The polynomial (coefficient of ``n^k`` at index ``k``).
     :raises ValueError: When a coefficient is not a rational number (an unsubstituted parameter).
     """
     coeffs = [expr] if n is None else sp.Poly(expr, n).all_coeffs()[::-1]
@@ -97,6 +100,12 @@ def _poly(expr, n) -> fmpq_poly:
 
 
 def _reduce(num: fmpq_poly, den: fmpq_poly) -> _RF:
+    """
+    Cancel the gcd of a rational function (``0`` becomes ``0/1``).
+    :param num: Numerator.
+    :param den: Denominator (non-zero).
+    :return: The reduced ``(numerator, denominator)``.
+    """
     if num == 0:
         return _ZERO, _ONE
     g = num.gcd(den)
@@ -104,26 +113,51 @@ def _reduce(num: fmpq_poly, den: fmpq_poly) -> _RF:
 
 
 def _add(a: _RF, b: _RF) -> _RF:
+    """
+    Sum of two rational functions.
+    :param a: First summand.
+    :param b: Second summand.
+    :return: ``a + b``, reduced.
+    """
     return _reduce(a[0] * b[1] + b[0] * a[1], a[1] * b[1])
 
 
 def _mul(a: _RF, b: _RF) -> _RF:
+    """
+    Product of two rational functions.
+    :param a: First factor.
+    :param b: Second factor.
+    :return: ``a * b``, reduced.
+    """
     return _reduce(a[0] * b[0], a[1] * b[1])
 
 
 def _neg(a: _RF) -> _RF:
+    """
+    Negation of a rational function.
+    :param a: The rational function.
+    :return: ``-a``.
+    """
     return -a[0], a[1]
 
 
 def _inv(a: _RF) -> _RF:
+    """
+    Reciprocal of a non-zero rational function.
+    :param a: The rational function (``a ≢ 0``).
+    :return: ``1 / a``, reduced.
+    """
     return _reduce(a[1], a[0])
 
 
 def _entries(traj_matrix, raw_denominators: Optional[list] = None) -> Tuple[List[List[_RF]], int]:
-    """The matrix as reduced rational functions of its step variable (the single free symbol).
-
+    """
+    The matrix as reduced rational functions of its step variable (the single free symbol).
+    :param traj_matrix: The trajectory matrix (sympy, at most one free symbol).
     :param raw_denominators: When given, receives every entry's denominator **before** reduction: a numeric walk
         evaluates the unreduced form, so a removable ``0/0`` is a failing step for it too.
+    :raises ValueError: When the matrix has more than one free symbol or a non-rational coefficient.
+    :return: ``(rows of reduced rational functions, size)``.
     """
     m = sp.Matrix(traj_matrix)
     free = m.free_symbols
@@ -144,7 +178,12 @@ def _entries(traj_matrix, raw_denominators: Optional[list] = None) -> Tuple[List
 
 
 def _inverse_transpose(a: List[List[_RF]], size: int) -> Optional[List[List[_RF]]]:
-    """``A^-T`` over the rational functions (Gauss–Jordan); ``None`` when ``det A ≡ 0``."""
+    """
+    ``A^-T`` over the rational functions (Gauss–Jordan on ``[A | I]``).
+    :param a: Square matrix of rational functions.
+    :param size: Its size.
+    :return: ``A^-T``, or ``None`` when ``det A ≡ 0``.
+    """
     a = [row[:] + [(_ONE if i == j else _ZERO, _ONE) for j in range(size)] for i, row in enumerate(a)]
     for col in range(size):
         pivot = next((r for r in range(col, size) if a[r][col][0] != 0), None)
@@ -162,7 +201,12 @@ def _inverse_transpose(a: List[List[_RF]], size: int) -> Optional[List[List[_RF]
 
 
 def _det(a: List[List[_RF]], size: int) -> _RF:
-    """``det A`` over the rational functions (Gaussian elimination)."""
+    """
+    ``det A`` over the rational functions (Gaussian elimination).
+    :param a: Square matrix of rational functions.
+    :param size: Its size.
+    :return: The determinant (``0/1`` when singular).
+    """
     a = [row[:] for row in a]
     det: _RF = (_ONE, _ONE)
     for col in range(size):
@@ -182,7 +226,11 @@ def _det(a: List[List[_RF]], size: int) -> _RF:
 
 
 def _nonneg_integer_roots(p: fmpq_poly) -> set:
-    """Integer roots ``n ≥ 0`` of ``p`` (exact, from its linear factors)."""
+    """
+    Integer roots ``n ≥ 0`` of ``p`` (exact, from its linear factors over Q).
+    :param p: A polynomial.
+    :return: The roots (empty for a zero or constant polynomial).
+    """
     if p == 0 or p.degree() <= 0:
         return set()
     out = set()
@@ -196,7 +244,12 @@ def _nonneg_integer_roots(p: fmpq_poly) -> set:
 
 
 def _shifted(m: List[List[_RF]], n0: int) -> List[List[_RF]]:
-    """``m(ε + n0)``: the rational functions re-centred at step ``n0``."""
+    """
+    ``m(ε + n0)``: the rational functions re-centred at step ``n0``.
+    :param m: Matrix of rational functions of ``n``.
+    :param n0: The step to centre at.
+    :return: The matrix as functions of ``ε = n - n0`` (``m`` itself for ``n0 = 0``).
+    """
     if not n0:
         return m
     x = fmpq_poly([n0, 1])
@@ -204,7 +257,14 @@ def _shifted(m: List[List[_RF]], n0: int) -> List[List[_RF]]:
 
 
 def _leading(m: List[List[_RF]], size: int) -> fmpq_mat:
-    """The lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar); all zeros if ``m ≡ 0``."""
+    """
+    The lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar); all zeros if ``m ≡ 0``.
+    Each entry has a Laurent order (order of its numerator minus that of its denominator); only the entries of the
+    lowest order survive, with the ratio of their lowest coefficients.
+    :param m: Matrix of rational functions of ``ε``.
+    :param size: Its size.
+    :return: The leading-term matrix.
+    """
     orders = {(i, j): _order(e[0]) - _order(e[1]) for i, row in enumerate(m) for j, e in enumerate(row) if e[0] != 0}
     flat = [fmpq(0)] * (size * size)
     if orders:
@@ -229,7 +289,10 @@ def bad_steps(traj_matrix, walk_type: int) -> Tuple[List[int], bool]:
     A pole of an entry (its unreduced denominator vanishes) breaks both walk types; type 1 also breaks where
     ``det M(n) = 0`` (the product is inverted).
 
-    :return: ``(sorted bad steps, det M ≡ 0)``.
+    :param traj_matrix: The trajectory matrix ``M(n)``.
+    :param walk_type: ``1`` or ``2``.
+    :raises ValueError: When the matrix has unsubstituted parameters.
+    :return: ``(sorted bad steps, det M ≡ 0)`` (the second item is always False for type 2).
     """
     raw: list = []
     entries, size = _entries(traj_matrix, raw)
@@ -285,7 +348,12 @@ def start_rank(traj_matrix, walk_type: int) -> int:
     steps, the rank of the exact first factor (:func:`start_factor_rank`; a finite rank-1 ``M(0)`` freezes a type-2
     walk although nothing breaks).
 
+    :param traj_matrix: The trajectory matrix ``M(n)``.
+    :param walk_type: ``1`` or ``2``.
     :return: ``≥ 2`` informative, ``≤ 1`` frozen (``0`` when ``det M ≡ 0`` for type 1).
+    :raises ValueError: When the last bad step lies beyond :data:`MAX_PREFIX_STEPS`, or the matrix has
+        unsubstituted parameters.
+    :raises PrefixUndecided: When the prefix's leading terms multiply to zero ("can't tell").
     """
     try:
         got = walk_prefix(traj_matrix, walk_type)
@@ -299,13 +367,22 @@ def start_rank(traj_matrix, walk_type: int) -> int:
 
 
 def _order(p: fmpq_poly) -> int:
-    """Multiplicity of ``ε = 0`` as a root of ``p`` (``p ≠ 0``)."""
+    """
+    Multiplicity of ``ε = 0`` as a root of ``p``.
+    :param p: A non-zero polynomial.
+    :return: Index of its lowest non-zero coefficient.
+    """
     coeffs = p.coeffs()
     return next(i for i, c in enumerate(coeffs) if c != 0)
 
 
 def _leading_rank(m: List[List[_RF]], size: int) -> int:
-    """Rank of the lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar)."""
+    """
+    Rank of the lowest-order term of ``m(ε)`` at ``ε = 0`` (the exact limit up to a scalar).
+    :param m: Matrix of rational functions of ``ε``.
+    :param size: Its size.
+    :return: The rank.
+    """
     return _leading(m, size).rank()
 
 
