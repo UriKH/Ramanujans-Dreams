@@ -1,3 +1,7 @@
+"""
+:class:`System`: runs the RD pipeline loading -> extraction -> analysis -> search -> post-process for a set of
+constants, wiring the configured stage modules together and writing the exports configured in ``config.system``.
+"""
 from collections import defaultdict
 from ramanujantools.cmf import CMF
 from functools import partial
@@ -40,7 +44,9 @@ constant_type = Union[Constant, str]
 
 class System:
     """
-    System class wraps together all given modules and connects them.
+    Runs the pipeline with the given stage modules: loads the CMFs for the run's constants, extracts their shards,
+    analyses and prioritises them, searches the prioritised shards, post-processes the results and writes a run
+    summary. Each stage's output feeds the next; exports go to the directories in ``config.system``.
     """
 
     def __init__(self,
@@ -51,17 +57,21 @@ class System:
                  searcher: Type[SearcherModScheme] | partial[SearcherModScheme],
                  post_processor: Optional[Type[PostProcessModScheme] | partial[PostProcessModScheme]] = None):
         """
-        Constructing a system runnable instance for a given combination of modules.
-        :param function_sources: A list of DBModScheme instances used as sources.
-        :param extractor: An optional ExtractionModScheme type used to extract shards from the CMFs.
-        If extractor not provided, analysis will try to read from the default searchables directory.
-        :param analyzers: Optional list of AnalyzerModScheme types used for prioritization + preparation before search.
-            If omitted, priorities are loaded from sys_config.EXPORT_ANALYSIS_PRIORITIES.
-        :param searcher: A SearcherModScheme type used to deepen the search done by the analyzers
+        Build a runnable system from a combination of stage modules.
+        :param function_sources: The CMF sources: ``DBModScheme`` instances, ``Formatter`` objects, or paths (str) of
+            exported CMF files (the parent directory name is the constant).
+        :param extractor: Optional ``ExtractionModScheme`` type that extracts the shards of the loaded CMFs. Without
+            it, shards are reloaded from ``system.EXPORT_CMFS`` (when that directory exists), else the analysis gets
+            no shards.
+        :param analyzers: Optional list of ``AnalyzerModScheme`` types (or ``partial`` of one) that prioritise the
+            shards; ``Searchable`` objects or paths of exported searchables may be mixed in and are appended
+            unprioritised. If omitted, priorities are loaded from ``system.EXPORT_ANALYSIS_PRIORITIES``.
+        :param searcher: ``SearcherModScheme`` type (or ``partial`` of one) that searches the prioritised shards.
         :param post_processor: Optional ``PostProcessModScheme`` type that runs after Search (Tier-3 attributes,
             the form self-check, graphs).  When omitted, the default ``Tier3PostProcessModV1`` runs, so the
             deep-walk self-check of identified forms (``post_process.VERIFY_FORMS``, R36) is on by default; its other
             parts do nothing unless configured.
+        :raises ValueError: When ``function_sources`` is not a list, or is empty while an extractor is given.
         """
         if not isinstance(function_sources, list):
             raise ValueError('Inspiration Functions must be contained in a list')
@@ -82,8 +92,11 @@ class System:
 
     def run(self, constants: Optional[List[str | Constant] | str | Constant] = None):
         """
-        Run the system given the constants to search for.
-        :param constants: if None, search for constants defined in the configuration file in 'configs.database.py'.
+        Run the whole pipeline for the given constants, inside the live run monitor (``monitor.ENABLED``). Sets a
+        fresh ``system.RUN_ID`` first.
+        :param constants: A constant or constant name, or a list of them; when empty or None, the names in
+            ``system.CONSTANTS`` are used.
+        :raises ValueError: When a constant name is not registered.
         """
         Logger.start_run()
         # Fresh run id: REUSE_POLICY='recompute' uses it to ignore earlier runs'
@@ -111,7 +124,11 @@ class System:
 
     @staticmethod
     def __module_name(module) -> Optional[str]:
-        """Readable name of a configured module (class, ``partial`` of a class, or a string)."""
+        """
+        Readable name of a configured module, for the run monitor's metadata.
+        :param module: A class, a ``partial`` of a class, a string, or None.
+        :return: The class name (the string itself for a string), or None for None.
+        """
         if module is None:
             return None
         if isinstance(module, str):
@@ -120,7 +137,11 @@ class System:
         return getattr(target, "__name__", None) or type(target).__name__
 
     def __run_pipeline(self, constants: List[Constant]):
-        """The pipeline stages of :meth:`run` (loading → extraction → analysis → search → post-process)."""
+        """
+        The pipeline stages of :meth:`run` (loading → extraction → analysis → search → post-process → summary).
+        Stops after the analysis stage, with a warning, when no shard was prioritised for any constant.
+        :param constants: The validated constants of the run.
+        """
         from dreamer.utils import monitoring
 
         # ======================================================
@@ -334,9 +355,9 @@ class System:
 
     def __loading_stage(self, constants: List[Constant]):
         """
-        Preforms the loading of the inspiration functions from various sources.
+        Load the CMFs (inspiration functions) of the run's constants from the function sources.
 
-        Formatters may now declare multiple constants (``fmt.consts``).  The
+        Formatters may declare multiple constants (``fmt.consts``).  The
         same ``CMFData`` object is added under every constant in that list
         that is also present in the run's *constants* list.  Constants
         declared by a formatter but absent from the run are logged as a
@@ -348,6 +369,7 @@ class System:
             ``cmf_formatters`` maps ``cmf_name → Formatter`` for every
             Formatter-sourced CMF so the export stage can write the formatter
             JSON (the canonical no-pickle shard-reconstruction artefact).
+        :raises ValueError: When a function source is not a ``DBModScheme``, ``Formatter`` or str.
         """
         if not self.func_srcs:
             return dict(), dict()
@@ -406,11 +428,14 @@ class System:
             relevant_cmf_names: Optional[Dict[str, Optional[Set[str]]]] = None
     ) -> Dict[Constant, List[Searchable]]:
         """
-        Preform the analysis stage work
-        :param cmf_data: Mapping from constants to candidate searchables produced by extraction/loading.
+        Run the analysis stage: every analyzer module prioritises the shards, their rankings are merged
+        (:meth:`__compact_analysis_results`), and ``Searchable`` / imported entries of ``analyzers`` are appended.
+        Without analyzers, priorities are loaded from ``system.EXPORT_ANALYSIS_PRIORITIES``.
+        :param cmf_data: Mapping from constants to the shards produced by extraction (or reloaded).
         :param constants: Optional validated constants list. When omitted, uses constants cached by run().
         :param relevant_cmf_names: Optional per-constant CMF-name filters. None per constant means no CMF filter.
         :return: The results of the analysis as a mapping from constant to a list of prioritized searchables.
+        :raises TypeError: When an entry of ``analyzers`` has an unknown type.
         """
         if constants is None:
             constants = self._analysis_constants
@@ -469,7 +494,7 @@ class System:
             relevant_cmf_names: Dict[str, Optional[Set[str]]]
     ) -> Dict[Constant, List[Searchable]]:
         """
-        Load saved searchables filtered by relevant constants and optional CMF names.
+        Load saved searchables filtered by relevant constants and optional CMF names. Not called anywhere at present.
         :param root_path: Root directory containing searchable exports in constant subdirectories.
         :param constants: Constants requested for the current run.
         :param relevant_cmf_names: Per-constant set of allowed cmf_name values, or None to allow all CMFs.
@@ -652,8 +677,10 @@ class System:
 
     def __search_stage(self, priorities: Dict[Constant, List[Searchable]]):
         """
-        Preform deep search using the provided search module.
-        :param priorities: mapping from each constant to its prioritized shards
+        Run the search module on the prioritised shards, log the best trajectory per constant (by
+        ``system.OPTIMIZATION_OBJECTIVE``, among this run's shards only), and remove an empty temporary
+        ``EXPORT_SEARCH_RESULTS`` directory (see ``system.DEFAULT_DIR_SUFFIX``).
+        :param priorities: Mapping from each constant to its prioritized shards.
         """
         # Pass the full priorities dict so the searcher can deduplicate shards
         # and compute only the identified constants per shard.
@@ -707,7 +734,8 @@ class System:
 
     @staticmethod
     def __best_trajectory_record(const: Constant, shard_ids: Set[str], objective_name: str):
-        """Return the best record for *const* under *objective_name* among **this
+        """
+        Return the best record for *const* under *objective_name* among **this
         run's** searched shards, plus that objective's raw (display) value.
 
         "Best" is the maximum **signed** objective score (via ``score_record``),
@@ -719,8 +747,11 @@ class System:
         ``priorities`` dict) — the results directory is flat and **persists across
         runs**, so scanning the whole directory would report a stale run's best.
 
-        Returns ``(None, None)`` when the dir is missing, no listed shard file
-        exists, or no record carries a finite objective score for this constant.
+        :param const: The constant whose rows are compared.
+        :param shard_ids: Ids of the shards searched for *const* in this run.
+        :param objective_name: Name of the optimisation objective (``system.OPTIMIZATION_OBJECTIVE``).
+        :return: ``(record, raw value)``, or ``(None, None)`` when the dir is missing, no listed shard file
+            exists, or no record carries a finite objective score for this constant.
         """
         dir_path = sys_config.EXPORT_SEARCH_RESULTS
         if not os.path.isdir(dir_path):
@@ -756,9 +787,13 @@ class System:
     @staticmethod
     def __compact_analysis_results(dicts: List[Dict[Constant, List[Searchable]]]) -> Dict[Constant, List[Searchable]]:
         """
-        Aggregates the priority lists from several analyzers into one
-        :param dicts: A list of mappings from constant name to a list of its relevant subspaces
-        :return: The aggregated priority dictionaries
+        Merge the priority lists of several analyzers into one consensus order per constant: for every pair of
+        shards, the one ranked ahead by more analyzers comes first (ties broken by hash), and the resulting
+        tournament is sorted topologically.
+        :param dicts: A list of mappings from constant to its prioritized shards (one per analyzer).
+        :return: Mapping from constant to its consensus shard order.
+        :raises Exception: When the pairwise preferences contain a cycle (possible with two or more analyzers whose
+            rankings disagree, since majority and hash tie-breaks need not be transitive).
         """
         all_keys = set().union(*dicts)
         result = {}
@@ -797,9 +832,11 @@ class System:
     @staticmethod
     def __validate_constants(constants: Optional[List[str | Constant] | str | Constant] = None) -> List[Constant]:
         """
-        Validates constants are in the correct format and usable
-        :param constants: One or more Constant object or a constant name
-        :return: A list of Constant objects
+        Turn the requested constants into ``Constant`` objects.
+        :param constants: A ``Constant`` or a registered constant name, or a list of them; when empty or None,
+            ``system.CONSTANTS`` is used (with a warning).
+        :return: A list of Constant objects.
+        :raises ValueError: When a constant name is not registered.
         """
         if not constants:
             Logger(
