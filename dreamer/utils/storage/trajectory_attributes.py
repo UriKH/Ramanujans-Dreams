@@ -15,7 +15,7 @@ import sympy as sp
 from sympy.abc import n
 
 from ramanujantools import LinearRecurrence, Matrix, Limit
-from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
+from dreamer.utils.constants.high_precision import delta_from_error, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
 from dreamer.utils.logger import Logger
 from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
