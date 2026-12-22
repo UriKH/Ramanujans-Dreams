@@ -435,8 +435,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         """Resolve the sympy constant of a stored row.
 
         Prefers the typed constant from the shard lookup (the row's own constant,
-        matched by ``(shard_id, constant)`` name); falls back to parsing
-        the row's ``constant`` string (populated by the searcher) so post-process
+        matched by ``(shard_id, constant)`` name); falls back to the constant
+        registered under the row's ``constant`` name, then to parsing that string (populated by the searcher) so post-process
         can run standalone — without it, attributes that need the limit
         (``delta_sequence``) silently error out.
 
@@ -448,6 +448,8 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         if constant is not None:
             return constant.value_sympy
         const_str = record.get("constant")
+        if const_str and Constant.is_registered(const_str):
+            return Constant.get_constant(const_str).value_sympy
         if const_str:
             try:
                 return sp.sympify(const_str)

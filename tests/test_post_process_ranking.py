@@ -175,3 +175,14 @@ def test_each_row_uses_its_own_constant_when_a_shard_is_under_several(tmp_path):
     stage = Tier3PostProcessModV1({a: [shard], b: [shard]})
     assert stage._constant_sympy({"shard_id": sid, "constant": "A"}) == "value-A"
     assert stage._constant_sympy({"shard_id": sid, "constant": "B"}) == "value-B"
+
+
+def test_standalone_row_constant_is_resolved_by_its_registered_name():
+    """Without priorities (post-process run on its own) a row's constant is looked up by name in the constant
+    registry: names such as ``log-2`` or ``zeta-3`` are not sympy expressions, so parsing them gives a wrong value."""
+    from dreamer.utils.constants.ready_made_consts import log, zeta
+    import sympy as sp
+    log(2), zeta(3)
+    stage = Tier3PostProcessModV1({})
+    assert stage._constant_sympy({"shard_id": "x", "constant": "log-2"}) == sp.log(2)
+    assert stage._constant_sympy({"shard_id": "x", "constant": "zeta-3"}) == sp.zeta(3)
