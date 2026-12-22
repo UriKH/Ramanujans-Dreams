@@ -164,6 +164,17 @@ class TestApplicability:
             assert eigen.top_tie(eigen.poincare_polynomial_from_matrix(M, wt)) is False
 
 
+    def test_nilpotent_step_matrix_raises_clear_error(self):
+        """A nilpotent M(n) (charpoly x^d: every eigenvalue ≡ 0) has no Poincaré polynomial: walk type 2 raises a
+        clear ValueError (R72 I7; it was a bare ``max()`` of an empty list), walk type 1 the det ≡ 0 error."""
+        n = sp.Symbol("n")
+        M = sp.Matrix([[0, n], [0, 0]])
+        with pytest.raises(ValueError, match="nilpotent"):
+            eigen.poincare_polynomial_from_matrix(M, 2)
+        with pytest.raises(ZeroDivisionError):
+            eigen.poincare_polynomial_from_matrix(M, 1)
+
+
 class TestKnownCases:
     def test_3f2_shard6_conjugate_pair(self):
         """3F2(½) shard 6 (1,−7,1,−4,1): conjugate top pair for type 2 (moduli 1,1,0.25) → tie; type 1 (1,.25,.25):
