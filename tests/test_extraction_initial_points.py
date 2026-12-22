@@ -74,3 +74,45 @@ def test_compute_mapping_selects_closest_point_per_signature(monkeypatch):
     selected = next(iter(mapping.values()))
     assert np.array_equal(selected, np.array([0], dtype=np.int64))
 
+
+
+def _legacy_symmetry_audit(shift):
+    """
+    Run the legacy pFq dedup (p=2, q=0) on a symmetric 2D arrangement in the shifted lattice and audit it.
+
+    The absolute hyperplanes ``x1 - x2``, ``x1 - k``, ``x2 - k``, ``x1 + x2 - m`` are invariant under ``x1 <-> x2``;
+    the lattice is ``x = z + shift``.  A true orbit is ``{sign(z), sign(swap(z + shift) - shift)}``.
+    :param shift: The two (exact) shifts; their difference must be an integer.
+    :return: ``(n_true_orbits, n_kept, n_orbits_covered)``.
+    """
+    import itertools
+    import math
+    s = np.array([float(v) for v in shift])
+    k = 2 + s[0] - math.floor(s[0])  # x1 = k and x2 = k are lattice hyperplanes
+    A = np.array([[1, -1], [1, 0], [0, 1], [1, 1]], dtype=np.int64)
+    b = np.rint([s[0] - s[1], s[0] - k, s[1] - k, s[0] + s[1] - 1]).astype(np.int64)
+    mapping = {}
+    for z in itertools.product(range(-6, 7), repeat=2):
+        z = np.array(z, dtype=np.int64)
+        v = A @ z + b
+        if np.any(v == 0):
+            continue
+        sig = tuple(int(x) for x in (v > 0))
+        if sig not in mapping or z @ z < mapping[sig] @ mapping[sig]:
+            mapping[sig] = z
+
+    def orbit(z):
+        image = np.rint((z + s)[::-1] - s).astype(np.int64)
+        return frozenset(tuple(int(x) for x in (A @ w + b > 0)) for w in (z, image))
+
+    true_orbits = {orbit(z) for z in mapping.values()}
+    kept = initial_points.filter_symmetrical_cones(mapping, p=2, q=0, shift=list(shift), A=A, b=b)
+    return len(true_orbits), len(kept), len({orbit(z) for z in kept.values()})
+
+
+def test_filter_symmetrical_cones_never_drops_an_orbit_for_integer_shift_offsets():
+    """Shifts 0 and 2 share the fractional part but not the integer part: the swap must act on absolute
+    coordinates.  Sorting the shifted-lattice point directly merged distinct orbits and lost a shard."""
+    for shift in ([0, 2], [1, -1]):
+        n_orbits, n_kept, n_covered = _legacy_symmetry_audit(shift)
+        assert n_kept == n_covered == n_orbits, shift

@@ -9,6 +9,7 @@ from numba.typed import Dict
 import numpy as np
 import multiprocessing as mp
 import itertools
+import math
 from functools import partial
 
 from dreamer.utils.logger import Logger
@@ -94,7 +95,9 @@ def filter_symmetrical_cones(mapping, p, q, shift, A, b):
     Remove pFq-symmetric duplicates from a shard-to-point mapping.
 
     Each representative point is canonicalised by sorting its coordinates inside every group of numerator
-    (resp. denominator) indices that share the same fractional shift; the canonical point's sign vector
+    (resp. denominator) indices that share the same fractional shift — sorted in absolute coordinates
+    (``z + floor(shift)``, then shifted back), so a group whose shifts differ by an integer is permuted
+    correctly; the canonical point's sign vector
     ``A @ x + b > 0`` is the shard's canonical signature, and one shard is kept per distinct canonical signature.
     :param mapping: Dictionary mapping shard signatures to representative points.
     :param p: Number of numerator dimensions.
@@ -118,17 +121,20 @@ def filter_symmetrical_cones(mapping, p, q, shift, A, b):
     q_part = points[:, p:]
 
     p_groups, q_groups = __same_shift_indices(shift, p, q)
+    # integer part of each shift: within a group the absolute coordinate is z + floor(s) + (common fraction)
+    offset = np.array([math.floor(v) for v in shift], dtype=points.dtype)
+    p_off, q_off = offset[:p], offset[p:]
 
     canonical_points = np.empty_like(points)
 
-    # 1. Generate Canonical Points
+    # 1. Generate Canonical Points (sort in absolute coordinates, then shift back)
     for group in p_groups:
         g_idx = np.atleast_1d(group)
-        canonical_points[:, g_idx] = np.sort(p_part[:, g_idx], axis=1)
+        canonical_points[:, g_idx] = np.sort(p_part[:, g_idx] + p_off[g_idx], axis=1) - p_off[g_idx]
 
     for group in q_groups:
         g_idx = np.atleast_1d(group)
-        canonical_points[:, p + g_idx] = np.sort(q_part[:, g_idx], axis=1)
+        canonical_points[:, p + g_idx] = np.sort(q_part[:, g_idx] + q_off[g_idx], axis=1) - q_off[g_idx]
 
     # 2. Generate canonical shard encodings
     # Matrix multiplication: (N points, D dims) @ (D dims, M hyperplanes) -> (N, M)
