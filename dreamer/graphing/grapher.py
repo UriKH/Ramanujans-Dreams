@@ -23,7 +23,6 @@ from __future__ import annotations
 import csv
 import os
 import re
-from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from dreamer.configs import config

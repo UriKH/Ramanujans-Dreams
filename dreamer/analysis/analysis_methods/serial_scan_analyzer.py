@@ -1,5 +1,4 @@
 """Legacy serial-scan analyzer (deprecated; use :class:`AnalyzerModV1`)."""
-from dreamer.extraction import shard
 from dreamer.utils.schemes.analysis_scheme import AnalyzerScheme
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.storage.storage_objects import DataManager
