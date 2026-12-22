@@ -49,3 +49,13 @@ def test_smart_tqdm_logs_generic_progress_without_desc(monkeypatch):
 
     assert 'SYSTEM PROGRESS - progress: 1 / 10 (10%)' in captured
 
+
+
+def test_system_config_keeps_tqdm_config_given_to_constructor():
+    """A ``TQDM_CONFIG`` passed to ``SystemConfig`` is kept; without one, RD's bar format is the default."""
+    from dreamer.configs.system import SystemConfig
+
+    assert SystemConfig(TQDM_CONFIG={'ncols': 60}).TQDM_CONFIG == {'ncols': 60}
+    default = SystemConfig().TQDM_CONFIG
+    assert default['ncols'] == 100 and 'bar_format' in default
+    assert SystemConfig().TQDM_CONFIG is not default      # one dict per instance

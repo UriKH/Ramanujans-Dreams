@@ -24,8 +24,11 @@ class SystemConfig(Configurable):
         metadata={"description": "Whether errors caught by the stage modules (CatchErrorInModule) are logged with their stack trace. Read when the module classes are defined (at import), so set it before importing the modules."},
     )
     TQDM_CONFIG: Dict[str, Any] = field(
-        default_factory=dict,
-        metadata={"description": "Keyword arguments passed to every SmartTQDM progress bar. Set by __post_init__ (bar_format, ncols=100), which replaces any value given to the constructor."},
+        default_factory=lambda: {
+            'bar_format': '{desc:<40}' + ' ' * 5 + '{bar} | {elapsed} {rate_fmt} ({percentage:.2f}%)',
+            'ncols': 100,
+        },
+        metadata={"description": "Keyword arguments passed to every SmartTQDM progress bar. Default: RD's bar format (bar_format, ncols=100)."},
     )
     LOGGING_BUFFER_SIZE: int = field(
         default=150,
@@ -52,15 +55,6 @@ class SystemConfig(Configurable):
             "(LIReC) is always required regardless of the objective."
         )},
     )
-
-    def __post_init__(self):
-        """
-        Set ``TQDM_CONFIG`` to RD's progress-bar format (overwrites the constructor value).
-        """
-        self.TQDM_CONFIG = {
-            'bar_format': '{desc:<40}' + ' ' * 5 + '{bar} | {elapsed} {rate_fmt} ({percentage:.2f}%)',
-            'ncols': 100
-        }
 
     DEFAULT_DIR_SUFFIX: str = field(
         default='tempdir',
