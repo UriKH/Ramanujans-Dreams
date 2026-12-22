@@ -10,8 +10,8 @@ The algorithm follows the lab's reference implementation (``genetic.py``;
 * No GCD reduction of genome vectors — raw integer coords so that ``2*z ± 1``
   refinement and magnitude growth are meaningful (reference behaviour).
 * Single-point crossover (reference), uniform random parent selection among the
-  elites, refine probability 0.7 / 0.3 for the first / second child (hard-coded,
-  so ``GA_REFINE_PROB`` is not used here).
+  elites, refine probability ``GA_CHILD1_REFINE_PROB`` / ``GA_CHILD2_REFINE_PROB``
+  (reference 0.7 / 0.3) for the first / second child (``GA_REFINE_PROB`` is not used here).
 * Early stop after ``max(0.1 · generations, 5)`` generations whose best score
   changed by less than 1e-7.
 * All randomness comes from a per-(shard, method, constant) seeded RNG.
@@ -318,12 +318,12 @@ class GeneticSearch(SearchMethod):
                 else:
                     c1, c2 = p1.copy(), p2.copy()
 
-                # Child-1: higher refine_prob (0.7 per reference).
+                # Child-1: higher refine probability (reference 0.7).
                 c1 = _mutate(
                     c1,
                     max_step=search_config.GA_MUTATION_STEP,
                     mutation_prob=search_config.GA_MUTATION_PROB,
-                    refine_prob=0.7,
+                    refine_prob=search_config.GA_CHILD1_REFINE_PROB,
                     refine_coord_prob=search_config.GA_REFINE_COORD_PROB,
                     rng=self._rng_py,
                 )
@@ -332,12 +332,12 @@ class GeneticSearch(SearchMethod):
                 next_deltas.append(None)
 
                 if len(next_pop) < pop_size:
-                    # Child-2: lower refine_prob (0.3 per reference).
+                    # Child-2: lower refine probability (reference 0.3).
                     c2 = _mutate(
                         c2,
                         max_step=search_config.GA_MUTATION_STEP,
                         mutation_prob=search_config.GA_MUTATION_PROB,
-                        refine_prob=0.3,
+                        refine_prob=search_config.GA_CHILD2_REFINE_PROB,
                         refine_coord_prob=search_config.GA_REFINE_COORD_PROB,
                         rng=self._rng_py,
                     )

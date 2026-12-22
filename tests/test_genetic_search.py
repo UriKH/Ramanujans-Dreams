@@ -199,6 +199,37 @@ class TestGALoop:
         assert eval_count[0] < 16, "Without elitism 16 evals expected — got more?"
         assert eval_count[0] == 10, f"Expected 4+3*2=10 evals, got {eval_count[0]}"
 
+    def test_child_refine_probabilities_come_from_config(self, whole_space_shard, monkeypatch):
+        """The first / second child's refine probabilities are GA_CHILD1_REFINE_PROB / GA_CHILD2_REFINE_PROB."""
+        import dreamer.search.methods.genetic_search.genetic_scan as gs
+        seen = []
+        real_mutate = gs._mutate
+
+        def spy(z, **kw):
+            seen.append(kw["refine_prob"])
+            return real_mutate(z, **kw)
+
+        monkeypatch.setattr(config.search, "GA_GENERATIONS", 1, raising=False)
+        monkeypatch.setattr(config.search, "GA_POPULATION_SIZE", 4, raising=False)
+        monkeypatch.setattr(config.search, "GA_ELITE_FRACTION", 0.5, raising=False)
+        monkeypatch.setattr(config.search, "GA_CHILD1_REFINE_PROB", 0.9, raising=False)
+        monkeypatch.setattr(config.search, "GA_CHILD2_REFINE_PROB", 0.1, raising=False)
+        monkeypatch.setattr(gs, "_mutate", spy)
+
+        method = GeneticSearch(whole_space_shard, e, use_LIReC=False)
+        init_pop = [np.array([i, 0], dtype=np.int64) for i in range(1, 5)]
+        monkeypatch.setattr(method, "_init_population",
+                            lambda g, ps, sid, c, initial_trajectory=None: init_pop[:ps])
+        monkeypatch.setattr(method, "_eval_genome", lambda z, ctx: 0.5)
+        method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
+                   sink=lambda x: None, seen_trajectories={})
+        assert seen == [0.9, 0.1]
+
+    def test_child_refine_probability_defaults_follow_the_reference(self):
+        """Defaults keep the reference asymmetry 0.7 / 0.3."""
+        from dreamer.configs.search import SearchConfig
+        assert (SearchConfig().GA_CHILD1_REFINE_PROB, SearchConfig().GA_CHILD2_REFINE_PROB) == (0.7, 0.3)
+
     def test_early_stop_fires_before_all_generations(self, whole_space_shard, monkeypatch):
         """Early-stop must halt the loop well before GA_GENERATIONS iterations."""
         eval_count = [0]

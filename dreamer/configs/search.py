@@ -188,7 +188,15 @@ class SearchConfig(Configurable):
     )
     GA_REFINE_PROB: float = field(
         default=0.5,
-        metadata={"description": "Probability of entering local-refinement mutation mode (used by legacy GeneticSearchMethod only; GeneticSearch uses the reference 0.7/0.3 asymmetry)."},
+        metadata={"description": "Probability of entering local-refinement mutation mode (used by legacy GeneticSearchMethod only; GeneticSearch uses GA_CHILD1_REFINE_PROB / GA_CHILD2_REFINE_PROB)."},
+    )
+    GA_CHILD1_REFINE_PROB: float = field(
+        default=0.7,
+        metadata={"description": "GeneticSearch: probability that the first child of a crossover is mutated in refine mode (z -> 2z +- 1) instead of coarse mode (reference value 0.7)."},
+    )
+    GA_CHILD2_REFINE_PROB: float = field(
+        default=0.3,
+        metadata={"description": "GeneticSearch: probability that the second child of a crossover is mutated in refine mode (reference value 0.3)."},
     )
     GA_REFINE_COORD_PROB: float = field(
         default=0.5,

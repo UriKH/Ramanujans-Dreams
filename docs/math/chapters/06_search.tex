@@ -676,7 +676,8 @@ reference implementation (\code{context/resources/code/algos/genetic.py}). The c
   \item \emph{Generation.} Sort by score; keep the top $E=\max(1,\lfloor\code{GA_ELITE_FRACTION}\cdot P\rfloor)$
         elites with their scores; fill the rest with children of two elites drawn uniformly with replacement:
         single-point crossover with probability \code{GA_CROSSOVER_PROB} (else copies of the parents), then mutation.
-        The first child uses refine probability $0.7$, the second $0.3$ (hard-coded, as in the reference).
+        The first child uses refine probability \code{GA_CHILD1_REFINE_PROB} $(=0.7)$, the second
+        \code{GA_CHILD2_REFINE_PROB} $(=0.3)$; the defaults are the reference's values.
   \item \emph{Mutation.} Refine mode: $z\gets 2z$, then add $\pm1$ to each coordinate with probability
         \code{GA_REFINE_COORD_PROB} (at least one coordinate changes) --- a move at half the angle
         (\cref{sec:search-flatland}). Coarse mode: add a uniform integer in $[-s,s]$, $s=$ \code{GA_MUTATION_STEP}, to
