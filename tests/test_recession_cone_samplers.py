@@ -75,3 +75,10 @@ def test_bank_membership_is_a_hash_table():
     for v in rows:
         assert not _bank_insert(harvest, table, count, np.array(v, dtype=np.int64))
     assert _bank_insert(harvest, table, count, np.array((3, 1, 1), dtype=np.int64))
+
+
+@pytest.mark.parametrize("sampler_cls", SAMPLERS, ids=lambda c: c.__name__)
+def test_int_quota_is_an_upper_bound(sampler_cls):
+    """An integer quota is never exceeded (PT used to return up to int(n * 1.05) directions: 105 for n=100)."""
+    rays = np.asarray(sampler_cls(-A_PRIME, max_useful_norm=60.0, rng_seed=7).harvest(100), dtype=np.int64)
+    assert len(rays) == 100

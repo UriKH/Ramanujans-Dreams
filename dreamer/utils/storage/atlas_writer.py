@@ -46,48 +46,52 @@ from dreamer.utils.types import CMFData
 # Orthogonality defect helper
 # ---------------------------------------------------------------------------
 
-def _compute_orthogonality_defect(A: np.ndarray) -> Optional[float]:
+def _hadamard_ratio(Z: np.ndarray) -> Optional[float]:
     """
-    Computes the orthogonality defect of the shard constraint matrix ``A``.
-    Treats the rows of ``A`` (the hyperplane normal vectors, rounded to integers) as lattice vectors, applies LLL
-    reduction (via fpylll), then computes ``defect = prod_i ||a_i|| / sqrt(det(A A^T))``.
-    A defect of 1.0 means perfectly orthogonal hyperplane normals; higher values indicate a more skewed shard
-    geometry. The result is ``inf`` when the Gram determinant vanishes (e.g. more rows than variables, or dependent
-    rows).
-    Falls back to the defect of the unreduced rows when fpylll is not installed.
-    :param A: Constraint matrix, one hyperplane normal per row.
-    :return: The defect, or None when ``A`` is empty or on any unexpected failure.
+    Computes the orthogonality defect (Hadamard ratio) ``prod_k ||z_k|| / sqrt(det(Z^T Z))`` of the columns ``z_k``
+    of an integer basis matrix ``Z`` (docs/math ch. 3, conditioning). The squared norms and the Gram determinant are
+    exact integers (python-flint), so the result is exactly 1.0 for an orthogonal basis and has no round-off from
+    large entries; only the final square root is taken in floating point (via logarithms, no overflow).
+    :param Z: ``(D, d_flat)`` integer matrix, one basis vector per column.
+    :return: The defect (``>= 1``); None when ``Z`` has no columns or its columns are dependent.
     """
-    if A is None or A.size == 0:
+    import math
+    from flint import fmpz_mat
+
+    Z = np.asarray(Z)
+    if Z.ndim != 2 or Z.shape[1] == 0:
         return None
+    cols = [[int(v) for v in Z[:, k]] for k in range(Z.shape[1])]
+    zt = fmpz_mat(cols)  # rows of Z^T
+    gram_det = int((zt * zt.transpose()).det())
+    if gram_det <= 0:
+        return None
+    norms_sq = 1
+    for c in cols:
+        norms_sq *= sum(v * v for v in c)
+    if norms_sq == gram_det:
+        return 1.0
+    return math.exp(0.5 * (math.log(norms_sq) - math.log(gram_det)))
 
+
+def _compute_orthogonality_defect(A: Optional[np.ndarray]) -> Optional[float]:
+    """
+    Computes the orthogonality defect of the shard's flatland basis ``Z``: the reduced integer basis of the cone's
+    lattice that :class:`HyperSpaceConditioner` builds and the cone samplers walk in (docs/math ch. 3). ``Z`` is
+    recomputed here from the shard's own cone ``A v <= 0`` with the lattice walkers' settings (``max_beta=25``,
+    ``defect_tolerance=5``); run-time trajectory direction constraints are not included. A shard without
+    constraints (whole space, ``Z`` = identity) has defect 1.0. Unlike a defect of the hyperplane normals, it is
+    finite also when there are more hyperplanes than variables.
+    :param A: The shard's constraint matrix, one hyperplane normal per row (None or empty for the whole space).
+    :return: The defect of ``Z`` (1.0 = orthogonal), or None when the conditioning fails (e.g. a 0-dimensional cone,
+        or fpylll missing).
+    """
+    if A is None or np.asarray(A).size == 0:
+        return 1.0
     try:
-        A_f = np.asarray(A, dtype=np.float64)
-
-        def _defect(M: np.ndarray) -> float:
-            """
-            Computes the orthogonality defect of the rows of a matrix.
-            :param M: Matrix, one vector per row.
-            :return: ``prod ||rows|| / sqrt(det(M M^T))``, or ``inf`` when the root of the determinant is below 1e-9.
-            """
-            norms = np.linalg.norm(M, axis=1)
-            prod_norms = float(np.prod(norms))
-            gram = M @ M.T
-            det_val = float(np.sqrt(max(0.0, np.linalg.det(gram))))
-            if det_val < 1e-9:
-                return float("inf")
-            return prod_norms / det_val
-
-        try:
-            from fpylll import IntegerMatrix, LLL
-            A_int = np.round(A_f).astype(np.int64)
-            M_fp = IntegerMatrix.from_matrix(A_int.tolist())
-            LLL.reduction(M_fp)
-            A_reduced = np.array([list(row) for row in M_fp], dtype=np.float64)
-            return _defect(A_reduced)
-        except ImportError:
-            # fpylll not available — return raw (unreduced) defect
-            return _defect(A_f)
+        from dreamer.extraction.samplers.conditioner import HyperSpaceConditioner
+        Z, _, _ = HyperSpaceConditioner(np.asarray(A, dtype=np.float64), max_beta=25, defect_tolerance=5.0).process()
+        return _hadamard_ratio(Z)
     except Exception:
         return None
 
@@ -183,8 +187,9 @@ def build_shard_dto(
     ``dimension`` is the rank of the constraint matrix ``A`` (the number of independent hyperplane normals);
     ``dimensionality`` when ``A`` is empty or the rank cannot be computed.
 
-    ``orthogonality_defect`` is computed by :func:`_compute_orthogonality_defect` (LLL reduction of the hyperplane
-    normals). A value of 1.0 means perfectly orthogonal normals; higher means more skewed geometry.
+    ``orthogonality_defect`` is the defect of the shard's flatland basis ``Z`` (the conditioned lattice the cone
+    samplers walk in), computed by :func:`_compute_orthogonality_defect`. 1.0 means an orthogonal basis (also the
+    whole space); higher means a more skewed sampling lattice.
 
     :param shard: The shard.
     :param found_constants: The constant names to record as *found* in this shard.

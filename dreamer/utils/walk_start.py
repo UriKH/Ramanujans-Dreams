@@ -49,6 +49,10 @@ ONLY_SELECTED_HINT = ("only_selected=True searches only the given seeds, so the 
                       "Give another start, trajectory or shard ray, or run without only_selected.")
 
 
+class SingularWalk(ValueError):
+    """``det M(n) ≡ 0``: a type-1 walk has nothing to invert (its start rank is 0)."""
+
+
 class PrefixUndecided(ValueError):
     """The exact prefix cannot be decided cheaply: the leading terms of its factors multiply to zero (BEHAVIOR_BUGS #8).
 
@@ -319,13 +323,13 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     :param walk_type: ``1`` or ``2``.
     :param max_steps: Largest ``K`` built.
     :return: ``(K, F)``, or ``None`` when no step is bad.
-    :raises ValueError: When ``det M ≡ 0`` for type 1, the prefix would be longer than ``max_steps``, or the matrix
-        has unsubstituted parameters.
+    :raises SingularWalk: When ``det M ≡ 0`` for type 1.
+    :raises ValueError: When the prefix would be longer than ``max_steps``, or the matrix has unsubstituted parameters.
     :raises PrefixUndecided: When the factors' leading terms multiply to zero ("can't tell", never "frozen").
     """
     steps, singular = bad_steps(traj_matrix, walk_type)
     if singular:
-        raise ValueError("det M(n) ≡ 0: a type-1 walk has nothing to invert")
+        raise SingularWalk("det M(n) ≡ 0: a type-1 walk has nothing to invert")
     if not steps:
         return None
     k = steps[-1] + 1
@@ -357,10 +361,8 @@ def start_rank(traj_matrix, walk_type: int) -> int:
     """
     try:
         got = walk_prefix(traj_matrix, walk_type)
-    except ValueError as e:
-        if "≡ 0" in str(e):
-            return 0
-        raise
+    except SingularWalk:
+        return 0
     if got is None:
         return start_factor_rank(traj_matrix, walk_type)
     return got[1].rank()

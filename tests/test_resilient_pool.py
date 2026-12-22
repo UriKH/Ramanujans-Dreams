@@ -322,3 +322,14 @@ class TestWorkerStartAfterGrow:
                 folder.mkdir()
                 out = [h.get() for h in [pool.apply_async(_rendezvous, (str(folder), 3)) for _ in range(3)]]
                 assert all(seen == 3 for _, seen in out), (rnd, out)   # three processes in parallel
+
+
+class TestShutdownOrder:
+    def test_terminate_after_join_does_not_raise(self):
+        """``terminate`` after ``close``/``join`` (the executor then sets ``_processes = None``) is a no-op, not an
+        AttributeError — e.g. ``__exit__`` on an exception raised after an explicit join."""
+        pool = ResilientPool(1, name="t")
+        assert pool.apply_async(_square, (3,)).get() == 9
+        pool.close()
+        pool.join()
+        pool.terminate()

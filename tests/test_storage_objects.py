@@ -137,3 +137,55 @@ def test_reconstruct_shard_from_dto_rational_interior_point():
     assert ip[symbols[0]] == sp.Rational(7, 2)  # not truncated to 3 / no crash
     assert ip[symbols[1]] == sp.Integer(2)
 
+
+
+# ---------------------------------------------------------------------------
+# Orthogonality defect of the flatland basis Z (docs/math ch. 3)
+# ---------------------------------------------------------------------------
+
+def test_hadamard_ratio_orthogonal_basis_is_one():
+    """An orthogonal integer basis (columns) has defect exactly 1.0."""
+    import numpy as np
+    from dreamer.utils.storage.atlas_writer import _hadamard_ratio
+
+    assert _hadamard_ratio(np.eye(3, dtype=np.int64)) == 1.0
+    assert _hadamard_ratio(np.array([[2, 0], [0, 3], [0, 0]])) == 1.0
+
+
+def test_hadamard_ratio_skewed_basis_known_value():
+    """Columns (1, 0), (1, 1): norms 1 and sqrt(2), det(ZᵀZ) = det [[1, 1], [1, 2]] = 1, so the defect is sqrt(2);
+    columns (1, 0, 0), (1, 2, 0): norms 1 and sqrt(5), det [[1, 1], [1, 5]] = 4, defect sqrt(5) / 2."""
+    import math
+    import numpy as np
+    from dreamer.utils.storage.atlas_writer import _hadamard_ratio
+
+    assert _hadamard_ratio(np.array([[1, 1], [0, 1]])) == pytest.approx(math.sqrt(2), rel=1e-15)
+    assert _hadamard_ratio(np.array([[1, 1], [0, 2], [0, 0]])) == pytest.approx(math.sqrt(5) / 2, rel=1e-15)
+
+
+def test_build_shard_dto_defect_finite_with_more_hyperplanes_than_variables():
+    """Three hyperplanes in a 2D CMF (the old LLL-of-normals defect was inf here): the cone has no equalities, the
+    flatland basis is the identity and the stored defect is 1.0."""
+    from dreamer.utils.storage.atlas_writer import build_shard_dto
+
+    cmf = rt_pFq(1, 1, sp.Integer(1))
+    x, y = list(cmf.matrices.keys())
+    shift = Position({x: sp.Integer(0), y: sp.Integer(0)})
+    hps = [Hyperplane(x, [x, y]), Hyperplane(y, [x, y]), Hyperplane(x + y, [x, y])]
+    shard = Shard(cmf, e, hps, [1, 1, 1], shift, Position({x: sp.Integer(1), y: sp.Integer(1)}))
+    assert shard.A.shape[0] > shard.A.shape[1]
+    assert build_shard_dto(shard).orthogonality_defect == 1.0
+
+
+def test_build_shard_dto_defect_of_slab_and_whole_space():
+    """A slab between two parallel walls has a 1D flatland (one basis vector: defect 1.0); a whole-space shard has no
+    conditioner (Z = identity: defect 1.0)."""
+    from dreamer.utils.storage.atlas_writer import build_shard_dto
+
+    cmf = rt_pFq(1, 1, sp.Integer(1))
+    x, y = list(cmf.matrices.keys())
+    shift = Position({x: sp.Integer(0), y: sp.Integer(0)})
+    slab = Shard(cmf, e, [Hyperplane(x - y, [x, y]), Hyperplane(x - y - 2, [x, y])], [1, -1], shift,
+                 Position({x: sp.Integer(1), y: sp.Integer(0)}))
+    assert build_shard_dto(slab).orthogonality_defect == 1.0
+    assert build_shard_dto(Shard(cmf, e, [], [], shift)).orthogonality_defect == 1.0

@@ -105,7 +105,7 @@ class AnalyzerModV1(AnalyzerModScheme):
             version='4',
         )
 
-    @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
+    @CatchErrorInModule(fatal=True)
     def execute(self) -> Dict[Constant, List[Searchable]]:
         """Filter and rank shards for every constant.
 
@@ -228,13 +228,8 @@ class AnalyzerModV1(AnalyzerModScheme):
                 if bd is not None:
                     passing.append((shard_objects[shard_id], bd))
 
-            result[const] = sorted(
-                [s for s, _ in passing],
-                key=lambda s: (
-                    -(shard_const_best[derive_cmf_and_shard_ids(s)[1]].get(const, -float('inf')) or -float('inf')),
-                    s.dim,
-                ),
-            )
+            # Best score descending (``bd`` is never None here, so a score of 0.0 ranks as 0.0), then dimension.
+            result[const] = [s for s, _ in sorted(passing, key=lambda sb: (-sb[1], sb[0].dim))]
 
         return result
 

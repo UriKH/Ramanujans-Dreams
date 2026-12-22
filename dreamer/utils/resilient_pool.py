@@ -680,7 +680,7 @@ class ResilientPool:
         self._closed = True
         self._outstanding.clear()
         ex = self._executor
-        procs = list(getattr(ex, "_processes", {}).values() or [])
+        procs = list((getattr(ex, "_processes", None) or {}).values())
         ex.shutdown(wait=False, cancel_futures=True)
         for p in procs:
             if p.is_alive():
