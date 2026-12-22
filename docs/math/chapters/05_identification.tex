@@ -626,17 +626,19 @@ $N$ (\code{identify_digits}), $H$ the form's height and $\mu=$ \code{VERIFY_MARG
 iff
 \begin{align}
   &\text{(1) reproduced:} && D(d)\;\ge\;D^\ast-\mu,\label{eq:id-verify-repro}\\
-  &\text{(2) on its line:} && D(d')\;\ge\;k\,D(d)-\bigl(\mu+(k-1)\log_{10}H\bigr),\label{eq:id-verify-line}
+  &\text{(2) on its line:} && D(d')\;\ge\;\rho'\,D(d)-\bigl(\mu+(\rho'-1)\log_{10}H\bigr),
+  \qquad \rho'=d'/d,\label{eq:id-verify-line}
 \end{align}
-by default $D(2d)\ge2D(d)-(10+\log_{10}H)$.
+the ratio of the depths actually walked (as $\rho$ in the line rule); by default $\rho'=2$ and
+$D(2d)\ge2D(d)-(10+\log_{10}H)$.
 \impl{dreamer/post_process/verify_forms.py::verify_row}
 \impl{dreamer/post_process/verify_forms.py::rows_to_verify}
 
-\paragraph{Why the tolerance grows with $\log_{10}H$.} Condition (2) is the line rule with the ratio $k$ in place of
-$\rho$: its deficit is $k\,D(d)-D(d')$. For a genuine form, $D(n)=u\,n+b$ gives the deficit $(k-1)\,b$, independent of
+\paragraph{Why the tolerance grows with $\log_{10}H$.} Condition (2) is the line rule with the ratio $\rho'$ in place of
+$\rho$: its deficit is $\rho'D(d)-D(d')$. For a genuine form, $D(n)=u\,n+b$ gives the deficit $(\rho'-1)\,b$, independent of
 $u$ and of the depth. The offset $b$ grows with the coefficient size, which is why the line rule allows
-$(\rho-1)\log_{10}H$; over the longer span the same offset costs $(k-1)\,b$, so the allowance becomes
-$(k-1)\log_{10}H$, the whole $\log_{10}H$ at $k=2$ (four times the held-out allowance). For example, the 6F5(1)
+$(\rho-1)\log_{10}H$; over the longer span the same offset costs $(\rho'-1)\,b$, so the allowance becomes
+$(\rho'-1)\log_{10}H$, the whole $\log_{10}H$ at $\rho'=2$ (four times the held-out allowance). For example, the 6F5(1)
 $\zeta(5)$ form ($H=10^{65.5}$, held-out deficit 13--14, so $b\approx54$ under the linear model) has a predicted deficit of about 54 against a
 tolerance of $75.5$. A form tuned to the identification depths, or a result damaged by a bug anywhere before, misses its
 line by more.
@@ -644,22 +646,20 @@ line by more.
 \paragraph{Why condition (1) is needed.} Condition (2) is relative to the form's own digits at $d$, so it cannot see a
 form that is wrong altogether. Such a form (a corrupted stored vector, a wrong projection column, a walk that differs
 from the one identified) holds about the same few digits $c$ at both depths, and (2) then reads
-$c\ge kc-\mu-(k-1)\log_{10}H$, which holds whenever $(k-1)\,c\le\mu+(k-1)\log_{10}H$: at $k=2$, for every
+$c\ge\rho'c-\mu-(\rho'-1)\log_{10}H$, which holds whenever $(\rho'-1)\,c\le\mu+(\rho'-1)\log_{10}H$: at $\rho'=2$, for every
 $c\le10+\log_{10}H$. Condition (1) anchors the check to the stored result. Identification only stores forms with
 $D^\ast\ge R=1000$ digits at $N$, and a genuine form gains digits from $N$ to $d>N$ (the held-out gain test), so a
 genuine form passes (1) with room to spare and a wrong one fails it.
 
 \paragraph{Outcome.} The check never deletes or changes a result. Each checked row gets a patch with \code{verified},
-\code{verify_depth} ($=d'$), \code{verify_digits} ($D(d')$), \code{verify_expected_digits} (the right side of
+\code{verify_depth} ($=d'$), \code{verify_digits} ($D(d')$), \code{verify_digits_at_delta_depth} ($D(d)$),
+\code{verify_expected_digits} (the right side of
 \eqref{eq:id-verify-line}), \code{verify_delta} ($\delta$ at $d'$) and, when (1) fails, a \code{verify_note}. A walk that
 fails, or $\idq\cdot\ida=0$, also gives \code{verified = False}. Every failure is logged (by \code{_verify_forms_stage}) as a
 \code{form_verification_failed} warning event. Cost: one walk to $kd\approx2.5N$ steps per distinct form, plus two
 scores.
 \impl{dreamer/post_process/tier3_post_process_mod.py}
 
-\paragraph{Limitation.} The expected digits use the nominal $k$, while the walk goes to $\lceil kd\rceil$. For the
-default $k=2$ the two agree. A fractional $kd$ would bring back, at most, the half-step false deficit that the walked
-ratio $\rho$ removed from the line rule.
 %=====================================================================================================================
 \section{The choice: one form per trajectory}\label{sec:id-choice}
 
