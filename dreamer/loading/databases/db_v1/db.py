@@ -173,19 +173,8 @@ class DB(DBScheme):
         query = self.Table.select().where(self.Table.constant == constant.name)
         data = query.first()
         if not data:
-            raise ConstantDoesNotExist(ConstantDoesNotExist.message_prefix + constant.name)
+            raise ConstantDoesNotExist(ConstantDoesNotExist.default_msg + constant.name)
         return json.loads(data.family)
-
-    @staticmethod
-    def __check_if_defined(func: Formatter, data: List[Dict]) -> bool:
-        """``True`` when ``data`` is empty or contains ``func``'s JSON object (currently unused)."""
-        if not data:
-            return True
-
-        for func_json in data:
-            if func.to_json_obj() == func_json:
-                return True
-        return False
 
     def from_json(self, path) -> None:
         """

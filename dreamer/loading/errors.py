@@ -9,19 +9,7 @@ class DBError(Exception):
 
 class ConstantDoesNotExist(DBError):
     """The constant has no row in the database."""
-    message_prefix = 'Constant does not exist: '
-    pass
-
-
-class FunctionAlreadyExists(DBError):
-    """The inspiration function is already stored for the constant."""
-    default_msg = 'Function already exists: '
-    pass
-
-
-class FunctionDoesNotExist(DBError):
-    """The inspiration function is not stored for the constant."""
-    default_msg = 'Function does not exist: '
+    default_msg = 'Constant does not exist: '
     pass
 
 
@@ -47,16 +35,13 @@ class FormattingError(JSONError):
     """The DB command file is missing or does not have the expected layout (raised by ``DB.from_json``)."""
     bad_format_msg = """Invalid JSON file, please check the syntax of the file:
     {
-        "command": <"update" or "replace" or "insert"">,
+        "command": <"insert" or "append" or "replace" or "update">,
         "data":
         [
             {
-                "constant": <constant>,
-                "data": {
-                    "<type config>": <type class>,
-                    "<data config>": <data>,
-                    <<<optional>>> "kwargs": {<kwargs>}
-                },
+                "type": <formatter class name>,
+                "data": {<formatter JSON>, "consts": [<constant name>, ...]},
+                <<<optional>>> "kwargs": "<JSON string of extra keyword arguments>"
             },
             {...}
         ]

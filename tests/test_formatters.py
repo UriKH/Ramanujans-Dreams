@@ -189,3 +189,14 @@ class TestUseInvTDefault:
             data = f.to_cmf()
             assert resolve_walk_type(data.use_inv_t) == 1
             assert (data.type2_source is None) == value
+
+
+def test_formatter_does_not_mutate_passed_name_segments(log2):
+    """``Formatter.__init__`` appends the shifts to a copy of ``cmf_name_segments``, not to the caller's list."""
+    from ramanujantools.cmf import pFq as rt_pFq
+    fmt = BaseCMF.__new__(BaseCMF)
+    fmt.cmf = rt_pFq(1, 1, -1)
+    segments = [["MyCMF"]]
+    Formatter.__init__(fmt, log2, [0, 0], None, False, None, segments)
+    assert segments == [["MyCMF"]]
+    assert fmt.cmf_name.startswith("MyCMF")

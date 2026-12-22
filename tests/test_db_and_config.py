@@ -48,7 +48,7 @@ class TestDBInsertSelect:
 
         with pytest.raises(ConstantDoesNotExist) as exc_info:
             tmp_db.select(const_pi)
-        assert ConstantDoesNotExist.message_prefix in str(exc_info.value)
+        assert ConstantDoesNotExist.default_msg in str(exc_info.value)
 
 
 # ---------------------------------------------------------------------------
