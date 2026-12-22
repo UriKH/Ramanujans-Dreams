@@ -6,7 +6,6 @@ Not used by the pipeline (the production samplers are in ``raycast_sampler``, ``
 from dreamer.utils.rand import np
 from dreamer.utils.logger import Logger
 from dreamer.extraction.utils.fast_gcd import get_gcd_of_array
-from .sampler import Sampler
 from typing import Tuple
 from numba import njit
 import time

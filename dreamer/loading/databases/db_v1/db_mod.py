@@ -56,12 +56,9 @@ class BasicDBMod(DBModScheme):
                 case DBUsages.RETRIEVE_DATA:
                     return {constant: self.db.select(constant) for constant in constants}
                 case DBUsages.STORE_DATA:
-                    try:
-                        if not self.json_path:
-                            raise MissingPath(MissingPath.default_msg)
-                        self.db.from_json(self.json_path)
-                    except Exception as e:
-                        raise e
+                    if not self.json_path:
+                        raise MissingPath(MissingPath.default_msg)
+                    self.db.from_json(self.json_path)
                 case _:
                     raise ValueError(f"Invalid usage: {usage.name} ")
 

@@ -3,7 +3,6 @@
 from typing import cast
 
 from dreamer.configs.logging import logging_config
-from dreamer.system import system as system_mod
 from dreamer.system.system import System
 from dreamer.utils.logger import Logger
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
@@ -17,12 +16,9 @@ class _DummySearcher:
         return None
 
 
-def test_system_run_calls_logger_start_run_once_per_run(monkeypatch, tmp_path):
+def test_system_run_calls_logger_start_run_once_per_run(monkeypatch):
     """Every System.run starts exactly one log run (rotation happens per run, not per stage)."""
     monkeypatch.setattr(logging_config, "GENERATE_LOGS", False)
-    searchables_dir = tmp_path / "searchables"
-    searchables_dir.mkdir()
-    monkeypatch.setattr(system_mod.sys_config, "PATH_TO_SEARCHABLES", str(searchables_dir))
 
     system = System(
         function_sources=[],

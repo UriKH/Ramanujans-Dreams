@@ -22,11 +22,6 @@ class AnalysisConfig(Configurable):
     Analysis-stage configuration (the module-level instance is ``analysis_config``, also ``config.analysis``).
     """
     # ============================= Parallelism and efficiency =============================
-    USE_CACHING: bool = field(
-        default=True,
-        metadata={"description": "Not read by any code at present (no effect)."},
-    )
-
     NUM_TRAJECTORIES_FROM_DIM: Callable = field(
         default=traj_from_dim,
         metadata={"description": "Callable mapping the shard (searchable) dimension to the number of trajectories the analysis stage samples per shard. Default 10 ** dim."},

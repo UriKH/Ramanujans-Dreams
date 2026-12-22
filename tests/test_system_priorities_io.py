@@ -6,7 +6,7 @@ instead of full serialised Shard objects.  On import, shards are
 reconstructed from the matching ``<cmf>__shards.jsonl`` + formatter JSON in
 ``EXPORT_CMFS``.
 
-The old pickle / PATH_TO_SEARCHABLES paths have been removed.
+The old pickle paths have been removed.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from dreamer.loading.funcs.pFq_fmt import pFq as pFq_fmt
 from dreamer.system import system as system_mod
 from dreamer.system.system import System
 from dreamer.utils.constants.constant import Constant
+from dreamer.utils.logger import Logger
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
 from dreamer.utils.storage.atlas_writer import (
@@ -261,3 +262,38 @@ def test_compact_analysis_results_two_way_tie_uses_stable_id_not_hash():
     compact = System._System__compact_analysis_results
     assert compact([{"pi": ["b", "a"]}, {"pi": ["a", "b"]}]) == {"pi": ["a", "b"]}
     assert compact([{"pi": ["a", "b"]}, {"pi": ["b", "a"]}]) == {"pi": ["a", "b"]}
+
+
+def test_priorities_export_warns_on_shard_without_id(monkeypatch, tmp_path):
+    """A shard whose ID cannot be derived is left out of the priorities JSON with a warning naming it."""
+    priorities_root = tmp_path / "priorities"
+    monkeypatch.setattr(system_mod.sys_config, "EXPORT_CMFS", "")
+    monkeypatch.setattr(system_mod.sys_config, "EXPORT_ANALYSIS_PRIORITIES", str(priorities_root))
+
+    formatter = pFq_fmt(const=pi, p=1, q=1, z=sp.Integer(1))
+    cmf_data = formatter.to_cmf()
+    hps = extract_cmf_hyperplanes(cmf_data)
+    pt = Position({s: sp.Integer(1) for s in cmf_data.cmf.matrices.keys()})
+    good = Shard.from_cmf_data(cmf_data, [pi], hps, [1] * len(hps), pt)
+    bad = Shard.from_cmf_data(cmf_data, [pi], hps, [1] * len(hps), pt)
+    _, sid_good, _ = derive_cmf_and_shard_ids(good)
+
+    def _derive(shard):
+        if shard is bad:
+            raise ValueError("no id")
+        return derive_cmf_and_shard_ids(shard)
+
+    monkeypatch.setattr(system_mod, "derive_cmf_and_shard_ids", _derive)
+    printed: List[str] = []
+    monkeypatch.setattr(Logger, "print_func", lambda msg, *a, **k: printed.append(str(msg)))
+
+    system = System(function_sources=[], extractor=None, analyzers=[],
+                    searcher=cast(type[SearcherModScheme], _DummySearcher))
+    monkeypatch.setattr(system, "_System__analysis_stage", lambda *_: {pi: [good, bad]})
+    monkeypatch.setattr(system, "_System__search_stage", lambda *_: None)
+    system.run(constants=[pi])
+
+    (rec_file,) = list((priorities_root / pi.name).glob("*.json"))
+    assert json.loads(rec_file.read_text())["shard_ids"] == [sid_good]
+    warnings = [m for m in printed if "[WARNING]" in m and "no id" in m]
+    assert len(warnings) == 1 and cmf_data.cmf_name in warnings[0]

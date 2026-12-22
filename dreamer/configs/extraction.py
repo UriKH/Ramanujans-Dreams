@@ -30,10 +30,6 @@ class ExtractionConfig(Configurable):
             )
         },
     )
-    PARALLELIZE: bool = field(
-        default=True,
-        metadata={"description": "Not read by any code at present (no effect); the extraction pools are sized by the *_WORKERS fields."},
-    )
     INIT_POINT_MAX_COORD: int = field(
         default=2,
         metadata={"description": "STRATEGY='legacy' only: the lattice scan for shard interior points covers coordinates in [-INIT_POINT_MAX_COORD, INIT_POINT_MAX_COORD] (shifted lattice)."},

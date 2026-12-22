@@ -44,15 +44,6 @@ def active_objective() -> str:
     return config.system.OPTIMIZATION_OBJECTIVE
 
 
-#: Turn a cached ``(trajectory, constant)`` record into ``(signed_score,
-#: identified)`` under the active objective.  Thin alias over the shared
-#: :func:`dreamer.utils.storage.optimization_objectives.score_record` so the
-#: evaluator, the analysis-stage ranking, and the finalization all score records
-#: identically.  ``None`` ⇒ the objective column is absent (recompute).
-#: (Not referenced anywhere at present; callers use ``score_record`` directly.)
-_score_from_record = score_record
-
-
 def _dto_record(dto) -> dict:
     """
     The flat dict form of *dto* (JSON-native types) for the in-memory cache.

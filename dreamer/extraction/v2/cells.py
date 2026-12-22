@@ -53,7 +53,6 @@ the original per-call ``scipy`` LP so the module never hard-fails.
 
 from __future__ import annotations
 
-import os
 import time
 from collections import deque
 from typing import Callable, List, Optional, Tuple

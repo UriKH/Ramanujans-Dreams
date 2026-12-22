@@ -51,7 +51,6 @@ from dreamer.utils.storage.trajectory_attributes import (
     build_trajectory_dtos,
     derive_cmf_and_shard_ids,
     derive_trajectory_id,
-    tier1_config_fingerprint,
     walk_depth_for,
 )
 from dreamer.utils.multi_processing import (

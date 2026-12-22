@@ -66,7 +66,7 @@ from dreamer.utils.schemes.module import CatchErrorInModule
 from dreamer.utils.schemes.post_process_scheme import PostProcessModScheme
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.storage import Formats
-from dreamer.utils.storage.attribute_registry import attribute_name, compute_attributes
+from dreamer.utils.storage.attribute_registry import attribute_name
 from dreamer.utils.storage.handler_reconstruction import (
     build_cmf_lookup_from_priorities,
     reconstruct_positions,
@@ -185,7 +185,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
             description='Tier-3 post-process — fills expensive attributes via patch records',
             version='1.0.0',
         )
-        self._cmf_lookup: Dict[str, object] = self._build_cmf_lookup(priorities)
+        self._cmf_lookup: Dict[str, object] = build_cmf_lookup_from_priorities(priorities)
         self._shard_lookup: Dict[Tuple[str, str], Tuple[Searchable, Constant]] = (
             self._build_shard_lookup(priorities)
         )
@@ -628,20 +628,6 @@ class Tier3PostProcessModV1(PostProcessModScheme):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _build_cmf_lookup(
-        priorities: Dict[Constant, List[Searchable]],
-    ) -> Dict[str, object]:
-        """Return ``{cmf_name: CMF}`` from in-memory priorities (disk fallback).
-
-        Thin wrapper over the shared
-        :func:`dreamer.utils.storage.handler_reconstruction.build_cmf_lookup_from_priorities`.
-
-        :param priorities: The search-stage priorities.
-        :return: ``{cmf_name: CMF}``.
-        """
-        return build_cmf_lookup_from_priorities(priorities)
-
-    @staticmethod
     def _build_shard_lookup(
         priorities: Dict[Constant, List[Searchable]],
     ) -> Dict[Tuple[str, str], Tuple[Searchable, Constant]]:
@@ -665,17 +651,3 @@ class Tier3PostProcessModV1(PostProcessModScheme):
                     continue
                 lookup.setdefault((sid, constant.name), (shard, constant))
         return lookup
-
-    @staticmethod
-    def _reconstruct_positions(cmf, record: dict):
-        """Rebuild ``(start, direction)`` ``Position`` objects from JSONL fields.
-
-        Thin wrapper over the shared
-        :func:`dreamer.utils.storage.handler_reconstruction.reconstruct_positions` (currently unused here: the
-        tasks call it directly).
-
-        :param cmf: The row's CMF.
-        :param record: The stored row.
-        :return: ``(start, direction)``.
-        """
-        return reconstruct_positions(cmf, record)

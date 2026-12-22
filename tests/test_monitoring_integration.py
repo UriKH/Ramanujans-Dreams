@@ -153,13 +153,10 @@ class _PipelineSearcher:
 
 
 @pytest.mark.timeout(300)
-def test_monitored_system_run(monkeypatch, tmp_path):
+def test_monitored_system_run(monkeypatch):
     """A monitored System.run: stage nodes, pools, merged worker events/watchdogs, nested progress, clean worker files."""
     from dreamer.configs.logging import logging_config
     monkeypatch.setattr(logging_config, "GENERATE_LOGS", False)
-    searchables_dir = tmp_path / "searchables"
-    searchables_dir.mkdir()
-    monkeypatch.setattr(system_mod.sys_config, "PATH_TO_SEARCHABLES", str(searchables_dir))
     monkeypatch.setattr(system_mod.sys_config, "EXPORT_ANALYSIS_PRIORITIES", None)
     system = System(function_sources=[], extractor=None, analyzers=[],
                     searcher=cast(type[SearcherModScheme], _PipelineSearcher))

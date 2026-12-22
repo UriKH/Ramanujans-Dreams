@@ -318,16 +318,24 @@ def _true_delta(h, depth):
 def test_delta_identical_to_evalf_with_escalation(monkeypatch, log2_shard):
     """A 20-digit start precision forces the escalation loop: δ and the final precision equal evalf's."""
     from dreamer.configs import config
-    from dreamer.utils.storage import trajectory_attributes as ta
+    from dreamer.utils.constants import high_precision as hp_module
+
+    evalf_calls = []
+
+    def evalf(expr, digits):
+        evalf_calls.append(digits)
+        return sp.sympify(expr).evalf(int(digits))
 
     def delta_with(evaluator):
-        monkeypatch.setattr(ta, "high_precision", evaluator)
+        # resolved_error (used by delta_sequence) looks the evaluator up in its own module.
+        monkeypatch.setattr(hp_module, "high_precision", evaluator)
         h = _handler(log2_shard)
         h._constant = R.log(2).value_sympy
         return h.delta_sequence([h.walk_depth()])[0], h._constant_resolution
 
     monkeypatch.setattr(config.search, "CONSTANT_NO_DIGITS_HIGH_RES", 20)
-    ref, ref_res = delta_with(lambda expr, digits: sp.sympify(expr).evalf(int(digits)))
+    ref, ref_res = delta_with(evalf)
+    assert evalf_calls                                      # the reference really used evalf
     high_precision.cache_clear()
     ours, our_res = delta_with(high_precision)
     assert math.isfinite(ref) and ref_res > 20             # the escalation really happened

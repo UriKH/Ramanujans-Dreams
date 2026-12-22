@@ -10,7 +10,6 @@ from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.schemes.jsonable import JSONable
 from dreamer.utils.constants.constant import Constant
-from dreamer.configs import config
 from ramanujantools.cmf import CMF
 from ramanujantools import Position
 from typing import Dict, List, Optional, Tuple, Union

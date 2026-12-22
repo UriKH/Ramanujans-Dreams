@@ -10,7 +10,6 @@ from dreamer.utils.logger import Logger
 from dreamer.configs.search import search_config
 from .sampler import Sampler
 from typing import Callable, cast
-import math
 
 
 
@@ -256,9 +255,6 @@ class RaycastPipelineSampler(Sampler):
             final_rays = best_rays
             return final_rays
 
-        # max_radius = math.sqrt(pow(search_config.MAX_TRAJECTORY_COORD, 2) * d_flat) + 1
-        raw_rays = np.array([])
-
         raddai = []
         expansions = []
 
@@ -302,7 +298,7 @@ class RaycastPipelineSampler(Sampler):
         if multipliers:
             Logger(f"\tMomentum Expansion up to {current_R_max:.2f}: {multipliers}", Logger.Levels.debug).log()
         else:
-            Logger(f"\tSearch radius used: {current_R_max:.2f}", Logger.Levels.debug)
+            Logger(f"\tSearch radius used: {current_R_max:.2f}", Logger.Levels.debug).log()
 
         self._verify_uniformity(final_rays, fraction, d_flat, rng=self._rng)
         return final_rays

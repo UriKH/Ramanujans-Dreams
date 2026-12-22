@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 import sympy as sp
-from LIReC.db.access import db
 from dreamer.utils.constants import lirec_pslq_bound  # noqa: F401  (bounds LIReC's PSLQ)
 import mpmath as mp
 import ramanujantools as rt
@@ -211,14 +210,8 @@ class Searchable(ABC):
                 ).log()
                 return None, None, None
 
-            # R41 (user 2026-11-30): the deprecated LIReC call is commented out — unused, and it left mpmath's global
+            # R41 (user 2026-11-30): the deprecated LIReC call was removed — unused, and it left mpmath's global
             # precision at LIReC's input precision (R39).  Identification is TrajectoryAttributesHandler's pipeline.
-            # try:
-            #     with Logger.simple_timer('LIReC identify'):
-            #         res = db.identify([low_res_constant] + walk_col[1:])
-            # except Exception as e:
-            #     Logger(f'LIReC failed with: "{e}"', Logger.Levels.exception).log()
-            #     return None, None, None
             Logger('Searchable.calc_delta: the deprecated LIReC identification is disabled (R41); no form.',
                    Logger.Levels.warning).log()
             res = None
@@ -328,7 +321,6 @@ class Searchable(ABC):
             matrix could not be computed).
         """
         warn_deprecated("Searchable.compute_trajectory_data", "TrajectoryAttributesHandler")
-        # with Logger.simple_timer('compute_trajectory_matrix'):
         sd = SearchData(SearchVector(start, traj))
         try:
             traj_m = self.cmf.trajectory_matrix(
@@ -336,7 +328,6 @@ class Searchable(ABC):
                 start=start
             )
 
-            import sympy as sp
             if hasattr(traj_m, 'applyfunc'):
                 traj_m = traj_m.applyfunc(sp.cancel)
             elif hasattr(traj_m, 'matrix'):  # If traj_m wraps a sympy matrix
@@ -358,13 +349,11 @@ class Searchable(ABC):
             sd.gcd_slope = float(sd.gcd_slope)
 
         if not use_LIReC and find_limit:
-            # with Logger.simple_timer('compute_limit - no LIReC'):
             sd.initial_values = limit.identify(self.const.value_mpmath)
             sd.delta = limit.delta(self.const.value_mpmath)
             if sd.delta in (mp.mpf("inf"), mp.mpf("-inf")):  # TODO: delta is a float!
                 sd.delta = str(sd.delta)
         else:
-            # with Logger.simple_timer('compute_limit - LIReC'):
             if not use_LIReC and not find_limit:
                 print('in order to compute delta must find limit - defaulting to using LIReC')
             sd.delta, sd.initial_values, sd.limit = self.calc_delta(

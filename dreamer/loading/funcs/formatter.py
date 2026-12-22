@@ -1,10 +1,8 @@
 """Base class and registry of the formatters: JSON-serializable descriptions of a CMF and its seeds."""
 from abc import ABC, abstractmethod
 from dreamer.loading.config import DATA_ANNOTATE, TYPE_ANNOTATE
-from dreamer.utils.caching import cached_property
 from dreamer.utils.constants.constant import Constant
 from dreamer.utils.types import CMFData
-from dreamer.configs import config
 import json
 from typing import Dict, Any, Type, Optional, List, Tuple, Union
 import sympy as sp
@@ -90,8 +88,10 @@ class Formatter(ABC):
         self.only_selected = only_selected
         self.use_inv_t = use_inv_t
 
-        cmf_name_segments = cmf_name_segments if cmf_name_segments is not None else [[self.__class__.__name__]]
-        cmf_name_segments: List[List[Union[str, sp.Expr, int]]]
+        # Copied, so the caller's list is not changed by the append below.
+        cmf_name_segments: List[List[Union[str, sp.Expr, int]]] = (
+            list(cmf_name_segments) if cmf_name_segments is not None else [[self.__class__.__name__]]
+        )
 
         # The constant is intentionally *not* appended to the name: a CMF
         # may later be searched for additional constants, and we want the

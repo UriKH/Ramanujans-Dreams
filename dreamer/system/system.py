@@ -187,10 +187,6 @@ class System:
             functions = '\n'
             for i, func in enumerate(funcs):
                 if func.cmf.__class__ == CMF:
-                    # pretty_mats = '\n\n>>> '.join(
-                    #     f'{sp.pretty(sym, use_unicode=True)}:\n{sp.pretty(mat, use_unicode=True)}'
-                    #     for sym, mat in func.cmf.matrices.items()
-                    # )
                     functions += f'{i+1}. CMF: {func.cmf_name} with offset {tuple(func.shift.values())}\n'
                 else:
                     functions += f'{i+1}. CMF: {repr(func.cmf)} with offset {tuple(func.shift.values())}\n'
@@ -263,8 +259,12 @@ class System:
                         try:
                             _, sid, _ = derive_cmf_and_shard_ids(s)
                             shard_ids.append(sid)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            Logger(
+                                f'Shard of {cmf_name} left out of the {const.name} priorities: no shard id '
+                                f'({type(e).__name__}: {e})',
+                                Logger.Levels.warning
+                            ).log()
                     record = {"cmf_name": cmf_name, "const_name": const.name, "shard_ids": shard_ids}
                     out_path = os.path.join(const_path, self.__safe_fs_name(cmf_name) + ".json")
                     with open(out_path, "w") as _fh:
@@ -463,17 +463,6 @@ class System:
                 case _:
                     raise TypeError(f'unknown analyzer type {analyzer}')
 
-        # Load saved shards from the default directory if data not provided
-        # if not cmf_data:
-        #     cmf_data = {}
-        #     for const_name in os.listdir(sys_config.PATH_TO_SEARCHABLES):
-        #         import_stream = Importer.import_stream(f'{sys_config.PATH_TO_SEARCHABLES}\\{const_name}')
-        #         const_shards = []
-        #         for shards in import_stream:
-        #             const_shards += shards
-        #         if const_shards:
-        #             cmf_data[const_shards[0].const] = const_shards
-
         analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
         priorities = self.__compact_analysis_results(analyzers_results) if analyzers_results else {}
 
@@ -485,54 +474,6 @@ class System:
                 existing = set(priorities[c])
                 priorities[c].extend([space for space in l if space not in existing])
         return priorities
-
-    def __import_searchables(
-            self,
-            root_path: str,
-            constants: List[Constant],
-            relevant_cmf_names: Dict[str, Optional[Set[str]]]
-    ) -> Dict[Constant, List[Searchable]]:
-        """
-        Load saved searchables filtered by relevant constants and optional CMF names. Not called anywhere at present.
-        :param root_path: Root directory containing searchable exports in constant subdirectories.
-        :param constants: Constants requested for the current run.
-        :param relevant_cmf_names: Per-constant set of allowed cmf_name values, or None to allow all CMFs.
-        :return: Mapping from constant object to imported searchable list.
-        """
-        if not root_path or not os.path.isdir(root_path):
-            return {}
-
-        shard_dict: Dict[Constant, List[Searchable]] = {}
-        for const in constants:
-            const_dir = os.path.join(root_path, const.name)
-            if not os.path.isdir(const_dir):
-                continue
-
-            allowed_cmf_names = relevant_cmf_names.get(const.name)
-            const_shards: List[Searchable] = []
-
-            if allowed_cmf_names is None:
-                for imported in Importer.import_stream(const_dir):
-                    const_shards.extend(self.__iter_searchables(imported))
-            else:
-                allowed_safe = {self.__safe_fs_name(name) for name in allowed_cmf_names}
-                searchables_ext = f'.{Formats(sys_config.EXPORT_SEARCHABLES_FORMAT).value}'
-                for entry in sorted(os.listdir(const_dir)):
-                    entry_path = os.path.join(const_dir, entry)
-                    entry_stem = os.path.splitext(entry)[0]
-                    if entry not in allowed_cmf_names and entry not in allowed_safe \
-                            and entry_stem not in allowed_cmf_names and entry_stem not in allowed_safe:
-                        continue
-
-                    if os.path.isdir(entry_path):
-                        for imported in Importer.import_stream(entry_path):
-                            const_shards.extend(self.__iter_searchables(imported))
-                    elif os.path.isfile(entry_path) and entry_path.endswith(searchables_ext):
-                        const_shards.extend(self.__iter_searchables(Importer.imprt(entry_path)))
-
-            if const_shards:
-                shard_dict[const] = const_shards
-        return shard_dict
 
     def __import_priorities(
             self,

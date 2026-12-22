@@ -147,3 +147,38 @@ def test_start_run_writes_system_status_section(tmp_path, log_config, monkeypatc
                    "[extraction]", "[analysis]", "[search]", "[logging]", "LOGGING_BUFFER_SIZE = 321",
                    "Registered constants to search for"):
         assert needle in content, needle
+
+
+@pytest.mark.parametrize("level, flag", [
+    (Logger.Levels.debug, "DEBUG_SHOW_TRACE"),
+    (Logger.Levels.exception, "EXCEPTION_SHOW_TRACE"),
+])
+def test_show_trace_flag_attaches_traceback_only_while_handling(tmp_path, log_config, monkeypatch, level, flag):
+    """The level's *_SHOW_TRACE flag attaches the traceback inside an except block only; off (default) never does."""
+    log_path = tmp_path / "trace.log"
+    log_config(log_path, True)
+    monkeypatch.setattr(Logger, "print_func", lambda *a, **k: None)
+
+    def log_while_handling(msg):
+        try:
+            raise ValueError("boom-" + msg)
+        except ValueError:
+            Logger(msg, level).log()
+
+    monkeypatch.setattr(logging_config, flag, False)
+    log_while_handling("flag-off")
+    monkeypatch.setattr(logging_config, flag, True)
+    log_while_handling("flag-on")
+    Logger("no-exception", level).log()
+
+    text = log_path.read_text()
+    assert "boom-flag-off" not in text
+    assert text.count("Traceback") == 1 and "ValueError: boom-flag-on" in text
+    tail = text.split("ValueError: boom-flag-on", 1)[1]
+    assert "no-exception" in tail and "Traceback" not in tail
+
+
+def test_show_trace_flags_default_off():
+    """Both trace flags default to False (no behaviour change by default)."""
+    from dreamer.configs.logging import LogConfig
+    assert LogConfig().DEBUG_SHOW_TRACE is False and LogConfig().EXCEPTION_SHOW_TRACE is False

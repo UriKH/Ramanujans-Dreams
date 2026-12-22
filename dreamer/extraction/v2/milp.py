@@ -75,8 +75,6 @@ def find_integer_point(
     N, D = A.shape
     # s_i * (A_i . x + c_i) >= 1  <=>  (s_i * A_i) . x >= 1 - s_i * c_i
     A_signed = (s[:, None] * A).astype(np.float64)
-    # lower = (1 - s * c).astype(np.float64)
-    # upper = np.full(N, np.inf)
     lower_shard = (1 - s * c).astype(np.float64)
     upper_shard = np.full(N, np.inf)
 
@@ -117,11 +115,6 @@ def find_integer_point(
     
     # 5. Objective: Minimize the sum of t (which minimizes sum of |x|)
     objective = np.concatenate([np.zeros(D), np.ones(D)])
-
-    # constraints = LinearConstraint(A_signed, lower, upper)
-    # bounds = Bounds(lb=-bound, ub=bound)
-    # integrality = np.ones(D, dtype=int)
-    # objective = np.zeros(D, dtype=np.float64)
 
     result = milp(
         c=objective,

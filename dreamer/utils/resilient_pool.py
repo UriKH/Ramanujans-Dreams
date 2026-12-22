@@ -34,7 +34,6 @@ arguments — see :mod:`dreamer.utils.rand`).
 
 from __future__ import annotations
 
-import multiprocessing as mp
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor

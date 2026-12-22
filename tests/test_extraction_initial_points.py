@@ -61,7 +61,6 @@ class _DummyPool:
 def test_compute_mapping_selects_closest_point_per_signature(monkeypatch):
     """With one signature the representative is the point nearest the origin, not the first one seen."""
     monkeypatch.setattr(initial_points, "create_pool", lambda *a, **k: _DummyPool())
-    monkeypatch.setattr(initial_points.mp, "cpu_count", lambda: 1)
 
     D = 1
     S = 5

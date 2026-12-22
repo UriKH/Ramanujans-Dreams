@@ -29,12 +29,6 @@ def depth_from_len(traj_len, dim) -> int:
     """
     return max(min(round(1500 / max(traj_len / math.sqrt(dim), 1)), 1500), 1000)
 
-# def ga_generations(dim: int) -> int:
-#     return 15 + 4 * dim
-#
-# def ga_population(dim: int) -> int:
-#     return 20 + 2 * dim ** 2
-
 def ga_generations(dim: int) -> int:
     """
     Default genetic-algorithm generation count for dimension ``dim``.
@@ -142,17 +136,6 @@ class SearchConfig(Configurable):
             ("convergence_rate", "if_identified"),
         ),
         metadata={"description": "Attributes computed for every trajectory the search stage evaluates, in the same pool task as its Tier-1 walk (rows whose Tier-1 is already stored get only the missing / stale ones, from a handler seeded with the stored values). Reused across runs per attribute fingerprint (system.REUSE_POLICY)."},
-    )
-
-    USE_DELTA_PREDICTION: bool = field(
-        default=False,
-        metadata={"description": (
-            "Not read by any code at present (no effect). Intended: when True, use delta_prediction (eigenvalue-based) as the primary ranking "
-            "metric stored in the `delta` column for analysis and search, instead of the "
-            "regular walk-based delta.  The regular delta is always computed first because "
-            "it is needed to select the best eigenvalue pair for delta_prediction; both "
-            "values are computed, only the ranking metric changes."
-        )},
     )
 
     # ============================== Genetic search settings ==============================

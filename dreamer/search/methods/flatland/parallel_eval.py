@@ -30,7 +30,6 @@ ray.  ``pool=None`` evaluates serially in-process.
 
 import json
 import multiprocessing as mp
-from collections import namedtuple
 from multiprocessing import Pool
 from multiprocessing.managers import SyncManager
 from typing import Callable, Dict, List, Optional, Sequence, Tuple

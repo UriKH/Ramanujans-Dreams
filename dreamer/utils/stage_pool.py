@@ -41,7 +41,6 @@ import multiprocessing as mp
 import os
 import time
 from collections import namedtuple
-from multiprocessing import Pool  # noqa: F401  (kept for type references)
 
 from dreamer.utils.resilient_pool import ResilientPool
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence

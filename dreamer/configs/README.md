@@ -72,7 +72,7 @@ Mostly **where things go** and **how many cores to use**.
 | `EXPORT_SEARCH_RESULTS` | The canonical per-shard trajectory store (`<shard_id>.jsonl`), shared by analysis + search. |
 | `EXPORT_ANALYSIS_RESULTS` | Separate analysis store, used only when `analysis.STORE_TRAJECTORIES_SEPARATELY` is on. |
 | `EXPORT_GRAPHS` | Where the graphing stage writes figures/tables. |
-| `*_FORMAT` | `'pkl'` or `'json'` for the corresponding export. |
+| `EXPORT_SEARCH_RESULTS_FORMAT` | `'pkl'` or `'json'`; read only by the deprecated `GeneticSearchMod`. |
 | `TOTAL_CORES` | The core budget for every process pool; nothing is reserved. `None` ⇒ the cores this run was allocated: inside a PBS/Slurm job the scheduler's request (`$NCPUS` / `$SLURM_CPUS_PER_TASK`), capped by the CPU affinity mask and the machine's core count. Batch nodes may not confine jobs, so the machine can show far more cores than the job owns. |
 | `MEMORY_AWARE_WORKERS` / `MEMORY_LIMIT_MB` / `MEMORY_RESERVE_MB` / `WORKER_TASK_HEADROOM_MB` | Pools also fit available memory: `min(cores, (available − reserve) / per-worker)`, then grow once warm workers measure smaller and shrink (draining) when memory runs low. `MEMORY_LIMIT_MB` sets a budget for the run; inside a PBS/Slurm job the job's memory request is the budget by default; otherwise available memory is detected, including cgroup limits. Inside a batch job, workers' `OMP_NUM_THREADS`-style variables set to the allocation are reduced to 1. |
 | `POOL_MAX_TASKS_PER_CHILD` | Recycle each pool worker after N tasks (default 300; `None` = never). Bounds memory a long-lived worker never gives back — python-flint ≤ 0.9.0 leaks a little on every `str()` of a polynomial, which ramanujantools does thousands of times per walk. A recycle costs well under a second plus a slower first task (~1% at 300). Ignored with `'fork'`. |
@@ -245,7 +245,7 @@ See the [graphing README](../graphing/README.md) for what each artefact means.
 | `GENERATE_LOGS` / `LOG_FILENAME` | Enable + locate the debug log file. |
 | `PROFILE` / `PROFILE_SUMMARY` | Per-timer profiling output. |
 | `WATCHDOG_ENABLED` / `WATCHDOG_*_SECONDS` | Hang-detection warnings for long-running trajectory/attribute computations. |
-| `EXCEPTION_SHOW_TRACE` / `DEBUG_SHOW_TRACE` | Include stack traces in logs. |
+| `EXCEPTION_SHOW_TRACE` / `DEBUG_SHOW_TRACE` | Attach the traceback to exception-level / debug-level log lines written while an exception is being handled (both default `False`; debug lines need `GENERATE_LOGS`). |
 
 ## `monitor`
 

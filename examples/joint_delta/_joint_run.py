@@ -107,7 +107,6 @@ def run_pipeline(formatter, target, out_dir):
             'EXPORT_CMFS': f'{out_dir}/CMFs',
             'EXPORT_ANALYSIS_PRIORITIES': f'{out_dir}/analysis priorities',
             'EXPORT_SEARCH_RESULTS': f'{out_dir}/search results',
-            'PATH_TO_SEARCHABLES': f'{out_dir}/spaces',
         },
         analysis={'NUM_TRAJECTORIES_FROM_DIM': few_trajectories, 'IDENTIFY_THRESHOLD': -1},
         extraction={'STRATEGY': 'heuristic', 'HEURISTIC_TIMEOUT_SECONDS': 200.0},

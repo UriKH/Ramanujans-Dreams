@@ -7,7 +7,6 @@ from typing import Callable, Optional, Tuple
 from numba import njit, types
 from numba.typed import Dict
 import numpy as np
-import multiprocessing as mp
 import itertools
 import math
 from functools import partial
@@ -54,42 +53,6 @@ def __same_shift_indices(shift, p, q):
         q_groups.append(indices)
     return p_groups, q_groups
 
-
-# def filter_symmetrical_cones(mapping, p, q, shift):
-#     """
-#     Remove pFq-symmetric duplicates from a shard-to-point mapping.
-#     :param mapping: Dictionary mapping shard signatures to representative points.
-#     :param p: Number of numerator dimensions.
-#     :param q: Number of denominator dimensions.
-#     :param shift: Shift vector of length ``p + q`` used to define symmetry classes.
-#     :raises ValueError: If ``p + q`` does not match ``len(shift)``.
-#     :return: Filtered mapping with one representative per symmetric cone.
-#     """
-#     if not mapping:
-#         return {}
-#
-#     if p + q != len(shift):
-#         raise ValueError(f'p + q must be the dimension of the space: {len(shift)} != {p} + {q}')
-#
-#     encodings = list(mapping.keys())
-#     points = np.array(list(mapping.values()))
-#     p_part = points[:, :p]
-#     q_part = points[:, p:]
-#
-#     p_groups, q_groups = __same_shift_indices(shift, p, q)
-#
-#     canonical_points = np.empty_like(points)
-#
-#     for group_indices in p_groups:
-#         sorted_subgroup = np.sort(p_part[:, group_indices], axis=1)
-#         canonical_points[:, group_indices] = sorted_subgroup
-#
-#     for group_indices in q_groups:
-#         sorted_subgroup = np.sort(q_part[:, group_indices], axis=1)
-#         canonical_points[:, p + group_indices] = sorted_subgroup
-#
-#     _, unique_indices = np.unique(canonical_points, axis=0, return_index=True)
-#     return {encodings[int(i)]: points[int(i)] for i in unique_indices}
 
 def filter_symmetrical_cones(mapping, p, q, shift, A, b):
     """
