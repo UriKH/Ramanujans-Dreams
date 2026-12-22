@@ -29,12 +29,6 @@ def depth_from_len(traj_len, dim) -> int:
     """
     return max(min(round(1500 / max(traj_len / math.sqrt(dim), 1)), 1500), 1000)
 
-# def ga_generations(dim: int) -> int:
-#     return 15 + 4 * dim
-#
-# def ga_population(dim: int) -> int:
-#     return 20 + 2 * dim ** 2
-
 def ga_generations(dim: int) -> int:
     """
     Default genetic-algorithm generation count for dimension ``dim``.
