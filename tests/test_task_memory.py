@@ -74,9 +74,11 @@ def _companionize(k: int):
 
 @pytest.fixture
 def empty_caches():
-    Matrix._companionization.cache_clear()
+    """Every per-trajectory cache empty: entries left by earlier tests (e.g. ``Matrix.simplify``) would otherwise be
+    counted by ``clear_trajectory_caches``, making the counts depend on the test order."""
+    clear_trajectory_caches(keep=0)
     yield
-    Matrix._companionization.cache_clear()
+    clear_trajectory_caches(keep=0)
 
 
 def test_trajectory_caches_bounded_to_keep(empty_caches):
