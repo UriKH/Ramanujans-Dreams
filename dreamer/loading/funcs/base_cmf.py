@@ -1,3 +1,4 @@
+"""Formatter of a general CMF given by its matrices."""
 import json
 
 from ramanujantools import Matrix
@@ -11,6 +12,10 @@ import sympy as sp
 
 
 class BaseCMF(Formatter):
+    """
+    A formatter for an arbitrary ramanujantools CMF, stored by its matrices (``srepr``) and a user-given name.
+    It is always walked with its own ``use_inv_t`` (no walk-type conversion).
+    """
     def __init__(self,
                  const: Union[str, Constant, List[Union[str, Constant]]],
                  cmf_name: str, cmf: CMF, shifts: Optional[list] = None,
@@ -22,16 +27,25 @@ class BaseCMF(Formatter):
                  ):
         """
         Represents a general CMF and allows conversion to and from JSON.
-        :var const: The constant related to this CMF.
-        :var cmf_name: The name of the CMF.
-        :var cmf: The CMF.
-        :var shifts: The shifts in starting point in the CMF where a sp.Rational indicates a shift.
-        While 0 indicates no shift (None if not doesn't matter).
-        :param selected_start_points: Optional list of start points to extract shards from.
+        :param const: The constant(s) this CMF is searched for (name or ``Constant``, or a list of them).
+        :param cmf_name: The name of the CMF (the first segment of ``self.cmf_name``).
+        :param cmf: The CMF.
+        :param shifts: The shift of the start points, one rational per axis (an ``sp.Rational`` shifts the
+            lattice, 0 = no shift); ``None`` = all zeros.
+        :param selected_start_points: Optional list of start points (offsets from the shift) to extract shards from.
         :param only_selected: If True, only extract shards from the selected start points.
         :param use_inv_t: Walk type of this CMF: ``True`` = type 1 (``W^-T``), ``False`` = type 2
             (``W``); overrides ``config.search.DEFAULT_USES_INV_T``. ``None`` = follow that
             global setting at walk time.
+        :param selected_trajectories: Optional list of trajectories paired 1:1 with
+            ``selected_start_points``.  A non-None trajectory lets a border start point
+            resolve to the correct shard via one step; a None entry uses the start point
+            as-is (must be a strict interior point).
+        :param selected_shard_rays: Optional list of directions paired 1:1 with ``selected_start_points`` (R62),
+            needed only when a start AND its trajectory lie inside a hyperplane (the shard is then undetermined):
+            a direction from the start into the intended shard.  ``None`` entries = not given.
+        :raises ValueError: If the shifts are not a list or ``Position``, or a seed list is inconsistent
+            (see ``Formatter.__init__``).
         """
         self.cmf = cmf
         # The user-given name (``self.cmf_name`` also carries the shift segment);
@@ -51,8 +65,9 @@ class BaseCMF(Formatter):
     @classmethod
     def _from_json_obj(cls, data: dict | list) -> "BaseCMF":
         """
-        Converts a JSON string to a BaseCMF.
-        :param data: The JSON string representation of the pFq (only attributes).
+        Converts the JSON data dictionary to a BaseCMF.
+        :param data: The ``"data"`` part of the JSON object (with ``cmf_name`` and ``cmf``: axis -> matrix).
+        :raises ValueError: If ``cmf_name`` or ``cmf`` is missing (old export layout).
         :return: A BaseCMF object.
         """
         data = dict(data)
@@ -77,8 +92,8 @@ class BaseCMF(Formatter):
 
     def _to_json_obj(self) -> dict:
         """
-        Converts the pFq to a JSON string (i.e., convert sp.Expr to str)
-        :return: A dictionary representation of the pFq matching the JSON format.
+        Converts the BaseCMF to a JSON-safe dictionary (matrices and axes as ``sp.srepr`` strings).
+        :return: A dictionary representation of the BaseCMF matching the JSON format.
         """
         return {
             **super()._to_json_obj(),
@@ -89,8 +104,8 @@ class BaseCMF(Formatter):
 
     def to_cmf(self) -> CMFData:
         """
-        Converts the CMF to a Shift CMF.
-        :return: A Shift CMF object
+        Converts the formatter to ``CMFData``.
+        :return: The ``CMFData`` of the CMF with its shift ``Position`` and seeds.
         """
         shifts = Position({k: v for k, v in zip(self.cmf.matrices.keys(), self.shifts)})
         return CMFData(self.cmf, shifts, self.selected_start_points, self.only_selected, self.use_inv_t, self.cmf_name,
@@ -98,10 +113,13 @@ class BaseCMF(Formatter):
                        selected_shard_rays=self.selected_shard_rays)
 
     def __repr__(self):
+        """The JSON string of the formatter's data (``_to_json_obj``)."""
         return json.dumps(self._to_json_obj())
 
     def __str__(self):
+        """``<ClassName: JSON data>``."""
         return f'<{self.__class__.__name__}: {self.__repr__()}>'
 
     def __hash__(self):
+        """Hash of the CMF parameters together with the common formatter fields."""
         return hash((hash(self.cmf), super().__hash__()))

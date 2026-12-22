@@ -29,7 +29,7 @@ that ran on one), and the main process is the single writer of the JSONL
 (buffered appends).  See :meth:`execute`.
 
 **Analysis threshold** — a shard is kept for constant C if C's
-``identified_pct`` meets ``IDENTIFY_THRESHOLD``.  The shard is placed in
+``identified_pct`` meets ``IDENTIFY_THRESHOLD`` and C has a finite best objective score.  The shard is placed in
 the output dict under *every* constant for which it passes; a shard that
 passes for none of its constants is discarded entirely.
 """
@@ -86,11 +86,13 @@ class AnalyzerModV1(AnalyzerModScheme):
     For each unique shard, samples trajectories and computes ``delta`` +
     ``identified`` for every constant in ``shard.consts``.  Records are
     appended to a single per-shard JSONL (shared by the searcher) at
-    ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl``.
+    ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` (``EXPORT_ANALYSIS_RESULTS`` when
+    ``analysis.STORE_TRAJECTORIES_SEPARATELY`` is set).
 
     Shards passing the identified-percentage threshold for at least one
-    constant are kept and sorted by best observed delta; they are placed
-    in the result dict under every constant for which they pass.
+    constant are kept and sorted by the best observed value of the active
+    optimisation objective (δ by default); they are placed in the result dict
+    under every constant for which they pass.
     """
 
     def __init__(self, cmf_data: Dict[Constant, List[Searchable]]):
@@ -130,6 +132,11 @@ class AnalyzerModV1(AnalyzerModScheme):
            the shard's statistics.
         3. **Finish** (main process): per-shard summaries, found-constants
            bookkeeping, threshold filtering and ranking.
+
+        A shard whose planning fails is skipped with a warning (summarised at the end,
+        with what is needed to rerun it); a failed walk is logged and not counted.
+
+        :return: ``{constant: [shards kept for it, best first]}`` (an empty list when none passed).
         """
         # Trajectory records normally share the search-results dir so the search
         # stage reuses them directly.  When STORE_TRAJECTORIES_SEPARATELY is set,
@@ -337,6 +344,11 @@ class AnalyzerModV1(AnalyzerModScheme):
         Only constants that passed ``IDENTIFY_THRESHOLD`` (and have a finite best
         score) are included, so the caller can distinguish "failed" from
         "constant not in shard".  A skipped shard (sampling failed) returns ``{}``.
+        Also records the constants identified at least once in
+        ``self._found_constants_by_shard``.
+
+        :param run: The shard's analysis state after phase 2.
+        :return: ``{constant: best score}`` of the passing constants.
         """
         if run.skipped:
             return {}
@@ -381,7 +393,11 @@ class AnalyzerModV1(AnalyzerModScheme):
 
     @staticmethod
     def _report(listing, shard_const_best) -> None:
-        """Per-constant, per-shard user report (``PRINT_FOR_EVERY_SEARCHABLE``)."""
+        """Per-constant, per-shard user report (``PRINT_FOR_EVERY_SEARCHABLE``).
+
+        :param listing: ``(constant, shard position, index width, shard run)`` in input order.
+        :param shard_const_best: ``{shard_id: {constant: best score}}`` from :meth:`_finish_shard`.
+        """
         current = None
         for constant, i, shard_width, run in listing:
             if constant is not current:
@@ -421,7 +437,13 @@ def _reusable(rec: Optional[dict], fp: str, objective_name: str) -> bool:
     """A cached per-constant row is reusable when its Tier-1 core is fresh under
     ``REUSE_POLICY`` (:func:`tier1_record_fresh`) *and* it carries the active
     objective's column — ``score_record`` returns ``None`` only when that column
-    is absent."""
+    is absent.
+
+    :param rec: The cached row (``None`` = no row).
+    :param fp: The current Tier-1 config fingerprint.
+    :param objective_name: The active optimisation objective.
+    :return: ``True`` when the row can be reused without a walk.
+    """
     return tier1_record_fresh(rec, fp) and score_record(rec, objective_name) is not None
 
 
@@ -444,9 +466,14 @@ class _ShardRun:
     def accumulate(self, record: dict, const_name: str, objective_name: str) -> None:
         """Fold one ``(trajectory, constant)`` *record* into the counts + best.
 
-        Identification is counted independently of the objective (it is a hard
-        prerequisite we care about regardless); ranking uses the active
-        objective's signed score via the shared ``score_record``.
+        Only identified rows count: an identified row adds to the identification
+        count whatever its score, and its score (the active objective's signed
+        score via the shared ``score_record``) updates the best when finite.
+        Unidentified rows and rows without the objective column are ignored.
+
+        :param record: One JSONL row (a ``TrajectoryDTO`` as a dict).
+        :param const_name: The constant the row belongs to.
+        :param objective_name: The active optimisation objective.
         """
         scored = score_record(record, objective_name)
         if scored is None:
@@ -472,7 +499,11 @@ class _PlanTask(namedtuple("_PlanTask", ["key", "shard_idx", "cmf_id", "shard_id
 
     @classmethod
     def of(cls, run: "_ShardRun") -> "_PlanTask":
-        """Build the planning task of *run*."""
+        """Build the planning task of *run*.
+
+        :param run: The shard's analysis state.
+        :return: Its planning task (keyed by the shard id).
+        """
         return cls(run.shard_id, run.index, run.cmf_id, run.shard_id,
                    run.encoding_str, run.jsonl_path)
 
@@ -572,6 +603,9 @@ def _plan_shard_task(pt: _PlanTask):
     already runs one worker per core, and the ``raycast`` sampler's
     ``parallel=True`` kernel would otherwise start a thread per core in every
     worker.  Never raises — a failure comes back as :class:`TaskError`.
+
+    :param pt: The planning task.
+    :return: :class:`_PlanResult`, or :class:`TaskError` on failure.
     """
     try:
         import numba
@@ -590,7 +624,12 @@ def _plan_safely(shard: Shard, pt: _PlanTask):
     """:func:`plan_shard` that never raises: a failure becomes a :class:`TaskError`,
     so the stage skips that shard (with a warning) instead of aborting.  Planning is
     deterministic, so retrying the same shard would fail the same way; a worker
-    *death* is retried by the pool itself (fewer workers, then alone) first."""
+    *death* is retried by the pool itself (fewer workers, then alone) first.
+
+    :param shard: The shard to plan.
+    :param pt: Its planning task.
+    :return: :class:`_PlanResult`, or :class:`TaskError` on failure.
+    """
     try:
         return plan_shard(shard, pt)
     except Exception as e:  # noqa: BLE001 — one bad shard must not abort the stage
