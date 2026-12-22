@@ -23,11 +23,13 @@ class SearchMethod(ABC):
                  data_manager: DataManager = None,
                  share_data: bool = True):
         """
-        :param space: A subspace the search method is designated to work search in
+        Stores the search space and constant and starts with empty trajectory / start-point sets.
+        :param space: A subspace the search method is designated to search in
         :param const: The constant to look for in the subspace
-        :param use_LIReC: Preform search by computing data with LIReC
+        :param use_LIReC: Perform the search by computing data with LIReC
         :param data_manager: A data manager to be used by the search method
-        :param share_data: Decide whether to share data between methods or not
+        :param share_data: If True (default), the method keeps a shallow ``copy`` of ``data_manager``; if False, it
+            keeps ``data_manager`` itself.
         """
         self.space = space
         self.const = const
@@ -49,7 +51,7 @@ class SearchMethod(ABC):
 
 class SearcherModScheme(Module):
     """
-    A Scheme for all search modules.
+    A Scheme for all search modules: holds the prioritized searchables per constant and a flat list of them.
     """
     def __init__(self, priorities,
                  use_LIReC: bool = True,
@@ -57,6 +59,8 @@ class SearcherModScheme(Module):
                  description: Optional[str] = None,
                  version: Optional[str] = None):
         """
+        Normalises ``priorities`` into both ``self.priorities`` (constant -> searchables) and ``self.searchables``
+        (a flat list without duplicates, by object identity).
         :param priorities: Either a ``Dict[Constant, List[Searchable]]`` mapping
             each constant to the shards that identified it (the modern interface),
             or a bare ``List[Searchable]`` for backward compatibility.

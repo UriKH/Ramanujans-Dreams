@@ -5,7 +5,9 @@ from typing import Any, Dict
 
 
 class JSONable(ABC):
-    """Mixin contract for objects that can be exported through JSON storage paths."""
+    """
+    Mixin contract for objects that can be exported through JSON storage paths.
+    """
 
     @abstractmethod
     def to_json(self) -> Dict[str, Any]:
