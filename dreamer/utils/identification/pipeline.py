@@ -16,10 +16,13 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    weights, and reported (vanishing entries d = e_i).
 5. **Form search at N**: the shard's cached forms first (P4: the best-ranked passing one, then window steps above
    it; when that form is certified at the top exact eigen level — :func:`_certified_top_level` — nothing faster exists
-   and the ladder and rungs below are skipped); then an LLL ladder at every weight above what that form holds (all of them without one) — the ladder
-   weights, the eigen rungs (0.9 × each level, the midpoint of consecutive levels, each level), and the ladder weights shifted above EVERY digit level the column dependences hold (below a
-   level the lattice sees those dependences; a form between two levels is visible only just above the lower one) — with no early stop; then window steps from the best-ranked form at
-   weight = its digits + margin until no better-ranked form appears.  A candidate is accepted only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
+   and the ladder and rungs below are skipped); then an LLL ladder (:func:`schedule`) at every weight above what that
+   form holds (all of them without one) — the walk's own correct digits, ``required_digits``, one rung at each eigen
+   digit level, and one weight above EVERY digit level the column dependences hold (below a level the lattice sees
+   those dependences; a form between two levels is visible only just above the lower one) — with no early stop
+   except at the top eigen level; the eigen rungs always run (level ranking); then window steps from the best-ranked
+   form at weight = its digits + :func:`step_margin` until no better-ranked form appears.  A candidate is accepted
+   only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
 6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
@@ -65,7 +68,9 @@ JointForm = Tuple[Tuple[int, ...], Tuple[Tuple[int, ...], ...]]     # (q, (p_1, 
 
 
 class Reason(str, enum.Enum):
-    """Outcome of :func:`identify` (stored with the trajectory)."""
+    """
+    Outcome of :func:`identify` (stored with the trajectory).
+    """
     IDENTIFIED = "identified"
     RATIONAL_TARGET = "rational target"
     WALK_FAILED = "walk failed"
@@ -83,7 +88,17 @@ class Reason(str, enum.Enum):
 
 @dataclass(frozen=True)
 class IdentifySettings:
-    """Knobs of the pipeline (``search.IDENTIFY_*`` in the config)."""
+    """
+    Knobs of the pipeline (``search.IDENTIFY_*`` in the config).
+    :ivar required_digits: Digits the chosen form must hold at the fit depth.
+    :ivar depth_ladder: Fit depths tried in order (the walk continues from one to the next).
+    :ivar delta_depth_factor: Held-out depth / fit depth (δ is read at the held-out depth).
+    :ivar alpha: Accepted probability of one false identification in the scope of ``lattices``.
+    :ivar lattices: M, a conservative bound on the lattices searched in α's scope (a run).
+    :ivar convergence_fractions: Fractions f of N whose columns (with N−1 and N) enter the convergence check.
+    :ivar limit_diff_bound: RD's ``LIMIT_DIFF_ERROR_BOUND`` for the convergence check (rational).
+    The other fields are documented at their definitions below.
+    """
     required_digits: int = 1000
     depth_ladder: Tuple[int, ...] = (1000, 2000, 4000)
     delta_depth_factor: float = 1.25
@@ -122,8 +137,8 @@ class IdentifySettings:
 
 @dataclass(frozen=True)
 class EigenInfo:
-    """Exact Poincaré data of the trajectory (``identification.eigen``; pFq unless forced).
-
+    """
+    Exact Poincaré data of the trajectory (``identification.eigen``; pFq / Meijer-G unless forced).
     ``top_tie``: the top modulus is attained by ≥ 2 roots; with no lower level (``unit_levels`` empty) no form converges
     geometrically: stopped before any LLL.  ``unit_levels``: digit levels per walk step, log10|λ1/λk| for each distinct lower modulus
     (ascending); at depth N a form of level k holds ≈ N·unit_levels[k] digits, the last one ≈ the best form's.
@@ -132,13 +147,29 @@ class EigenInfo:
     unit_levels: Tuple[float, ...]
 
     def levels(self, depth: int) -> List[float]:
-        """:return: The digit levels at ``depth``."""
+        """
+        The digit levels at a depth.
+        :param depth: The walk depth N.
+        :return: N·unit_levels, ascending.
+        """
         return [depth * u for u in self.unit_levels]
 
 
 @dataclass
 class Identification:
-    """Result of :func:`identify`."""
+    """
+    Result of :func:`identify` (also of :func:`choose_best_delta`).
+    :ivar reason: The outcome.
+    :ivar form: The scalar form (p, q) (None for a joint target or when not identified).
+    :ivar delta: δ at the held-out depth (on the fit column for the LIReC engine).
+    :ivar fit_depth: The depth N the form was fitted at.
+    :ivar delta_depth: The depth δ was read at.
+    :ivar digits_fit: The form's correct digits at ``fit_depth``.
+    :ivar digits_delta: The form's correct digits at ``delta_depth``.
+    :ivar excess: The form's excess (digits beyond a chance relation) at the fit depth.
+    :ivar dependences: The column dependences found at the last fit depth.
+    :ivar vanishing_entries: Indices of column entries that vanish (dependences d = e_i or zero entries).
+    """
     reason: Reason
     form: Optional[Form] = None
     delta: Optional[float] = None
@@ -187,6 +218,9 @@ def _max_digits_bound(column: IntegerColumn, form: Form) -> float:
     """
     A precision above which a form's error must be resolved: digits ≤ (1 + μ)·log10 Q with μ < 3 for the constants
     RD targets (irrationality measures are below 3.6 where known), Q ≤ |q·a|.  Used only to stop precision escalation.
+    :param column: The column as integers.
+    :param form: (p, q).
+    :return: 4·log10 max(|q·a|, 2) + 100 digits.
     """
     return 4 * log10_int(max(abs(column.dot(form[1])), 2)) + 100
 
@@ -214,7 +248,6 @@ def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
 def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> bool:
     """
     Whether p·v/q·v tends to a rational number because of the column's dependences: rank[p; q; D] = rank D + 1.
-
     Basis: needed for rational targets (exact relations of a rational column pass every other check), which are now
     refused before any LLL; for an irrational L a truly rational-limit form holds ≲ μ·h digits (μ = L's irrationality
     measure, 10^h its coefficients) while significance demands ≥ 2k·h, so it is redundant whenever 2k > μ — measured:
@@ -234,15 +267,23 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> 
 
 
 def _int_rank(rows: Sequence[Sequence[int]]) -> int:
-    """Exact rank of an integer matrix (FLINT ``fmpz_mat``; ≈ 37× faster than sympy on these sizes — the rank safeguard
-    took 31 % of identification time with sympy, R44 (h))."""
+    """
+    Exact rank of an integer matrix (FLINT ``fmpz_mat``; ≈ 37× faster than sympy on these sizes — the rank safeguard
+    took 31 % of identification time with sympy, R44 (h)).
+    :param rows: The matrix rows (may be empty).
+    :return: The rank (0 for no rows).
+    """
     import flint
     return int(flint.fmpz_mat([list(r) for r in rows]).rank()) if rows else 0
 
 
 @functools.lru_cache(maxsize=256)
 def _deps_rank(deps: Tuple[Tuple[int, ...], ...]) -> int:
-    """rank D, cached: the dependences are fixed within one search while every candidate is checked against them."""
+    """
+    rank D, cached: the dependences are fixed within one search while every candidate is checked against them.
+    :param deps: The dependences as a tuple of tuples (hashable).
+    :return: rank D.
+    """
     return _int_rank(deps)
 
 
@@ -251,6 +292,7 @@ def _frozen(ics: Dict[int, IntegerColumn]) -> bool:
     A frozen walk: the column's direction is exactly the same at every checked depth (e.g. a pFq start keeping a
     parameter on a non-positive integer) — it approaches nothing, so it is stopped before any LLL.  Exact: two
     integer columns have the same direction iff a_i·b_j = a_j·b_i for all i, j (it suffices against one entry j).
+    :param ics: depth → integer column, for every checked depth.
     :return: True when frozen.
     """
     order = sorted(ics)
@@ -404,7 +446,12 @@ def is_column_dependence(ic: IntegerColumn, ic_shallow: IntegerColumn, d: Sequen
 
 
 def _top_level(eigen: Optional["EigenInfo"], depth: int) -> Optional[float]:
-    """:return: The top exact eigen digit level at ``depth`` (None without eigen data or levels)."""
+    """
+    The top exact eigen digit level at a depth.
+    :param eigen: Exact eigen data, or None.
+    :param depth: The walk depth N.
+    :return: The top level (None without eigen data or levels).
+    """
     levels = eigen.levels(depth) if eigen is not None else []
     return levels[-1] if levels else None
 
@@ -416,7 +463,11 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
     :func:`~dreamer.utils.identification.lattice.column_relations_ladder`), each relation kept when
     :func:`is_column_dependence`.  A combination of small dependences can hold far more digits than they do (4F3(½)
     shard 2070 at depth 4000: three hold 845 digits, a combination 2396) — the ladder meets its window too.
+    :param ic: The column at the fit depth N.
+    :param ic_shallow: The column at the shallowest convergence depth.
+    :param settings: Pipeline settings.
     :param top_level: The top exact eigen digit level at this depth, if known (caps the ladder).
+    :return: The dependences, in the order found.
     """
     out: List[Tuple[int, ...]] = []
     for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level)):
@@ -428,7 +479,12 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
 
 @dataclass(frozen=True)
 class _Member:
-    """One target constant of a (possibly joint) identification."""
+    """
+    One target constant of a (possibly joint) identification.
+    :ivar name: Member name ("L" for a scalar target).
+    :ivar expr: Its sympy value.
+    :ivar value: Its value as a float (for the norm in the significance count).
+    """
     name: str
     expr: sp.Expr
     value: float
@@ -436,7 +492,13 @@ class _Member:
 
 @dataclass
 class _Candidate:
-    """An accepted candidate: every member passed the single-constant checks (rule S)."""
+    """
+    An accepted candidate: every member passed the single-constant checks (rule S).
+    :ivar joint: The canonical form (q, (p_1, …, p_m)).
+    :ivar digits: Weakest member's digits at the fit depth.
+    :ivar excess: Weakest member's excess.
+    :ivar member_digits: Each member's digits at the fit depth.
+    """
     joint: JointForm
     digits: float                                # weakest member's digits at the fit depth
     excess: float                                # weakest member's excess
@@ -444,13 +506,20 @@ class _Candidate:
 
     @property
     def forms(self) -> List[Form]:
-        """:return: The per-member forms (p_j, q)."""
+        """
+        The per-member forms.
+        :return: The forms (p_j, q), in member order.
+        """
         q, ps = self.joint
         return [(p, q) for p in ps]
 
 
 def _canonical(joint: JointForm) -> JointForm:
-    """Integer tuples, primitive over the whole vector, oriented with the first non-zero entry of q positive."""
+    """
+    Integer tuples, primitive over the whole vector, oriented with the first non-zero entry of q positive.
+    :param joint: (q, (p_1, …, p_m)).
+    :return: The canonical joint form.
+    """
     q, ps = joint
     flat = [int(x) for x in q] + [int(x) for p in ps for x in p]
     g = math.gcd(*flat) or 1
@@ -461,9 +530,18 @@ def _canonical(joint: JointForm) -> JointForm:
 
 
 class _Search:
-    """Form search on one column (fit depth): acceptance checks, ladder, window steps — for m ≥ 1 members."""
+    """
+    Form search on one column (fit depth): acceptance checks, ladder, window steps — for m ≥ 1 members.
+    """
 
     def __init__(self, ic: IntegerColumn, members: Sequence[_Member], deps, settings: IdentifySettings):
+        """
+        Starts an empty search.
+        :param ic: The column at the fit depth.
+        :param members: The target members.
+        :param deps: The column's dependences (for the rank safeguard).
+        :param settings: Pipeline settings.
+        """
         self.ic, self.members, self.deps, self.settings = ic, list(members), deps, settings
         self.m = len(self.members)
         # Rule S: every member is one single-constant test, so M counts (trajectory, member) pairs.
@@ -480,9 +558,10 @@ class _Search:
     def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
         Structural checks → rank safeguard → significance, for EVERY member's form (p_j, q) (rule S: a genuine member
-        must not carry a chance one — ``significance/`` §11).  Returns the scored candidate or None.
-        :param joint: (q, (p_1, …, p_m)).
+        must not carry a chance one — ``significance/`` §11).  An accepted candidate is recorded in :attr:`seen`.
+        :param joint: (q, (p_1, …, p_m)) (canonicalised first).
         :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved).
+        :return: The scored candidate, or None when a check fails.
         """
         joint = _canonical(joint)
         q, ps = joint
@@ -508,7 +587,12 @@ class _Search:
         return cand
 
     def _generate(self, weight: int) -> List[JointForm]:
-        """Candidate forms holding to about ``weight`` digits, from the configured engine."""
+        """
+        Candidate forms holding to about ``weight`` digits, from the configured engine (LLL lattice; LIReC for a
+        scalar target, homogeneous PSLQ for a joint one).
+        :param weight: w.
+        :return: Joint forms (q, (p_1, …, p_m)), not yet checked.
+        """
         if self.settings.engine == "lirec":
             if self.m == 1:
                 from dreamer.utils.identification import lirec
@@ -521,8 +605,12 @@ class _Search:
         return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight)]
 
     def _pslq_joint(self, weight: int) -> List[JointForm]:
-        """The LIReC engine's joint generator: the dependency-aware homogeneous PSLQ recognition at ``weight``
-        digits."""
+        """
+        The LIReC engine's joint generator: the dependency-aware homogeneous PSLQ recognition at ``weight``
+        digits (at least 30).  The fit column serves as both the recognition and the verification column.
+        :param weight: w.
+        :return: At most one joint form; empty when recognition fails or raises.
+        """
         from dreamer.configs import config
         from dreamer.utils.joint.recognition import recognise_forms
         try:
@@ -561,7 +649,12 @@ class _Search:
         return [c for c in (self.accept((q, (p,)), 2 * weight + 100) for p, q in forms) if c is not None]
 
     def rank_key(self, c: _Candidate) -> float:
-        """How candidates compare on the fit column (``ranking``): excess by default, else digits."""
+        """
+        How candidates compare on the fit column: by excess when ``ranking`` is "excess", by digits otherwise
+        (including the default "level", whose final choice is :func:`_choose_by_level`).
+        :param c: A candidate.
+        :return: The key (larger is better).
+        """
         return c.excess if self.settings.ranking == "excess" else c.digits
 
     def ladder(self, weights: Sequence[int], above: Optional[float] = None,
@@ -590,9 +683,13 @@ class _Search:
     def window(self, best: _Candidate, steps: Optional[int] = None, stop_at: Optional[float] = None) -> _Candidate:
         """
         Window steps from the best-ranked form: LLL at weight = its digits + :func:`step_margin`, until no better-ranked
-        form appears (at most ``step_bound`` steps).  Starting from the form with the most digits instead can start above the genuine form, from a form
+        form appears (at most ``step_bound`` steps).  Starting from the form with the most digits instead can start
+        above the genuine form, from a form
         tuned along a dependence (4F3(½) shard 7590 at depth 2000).
+        :param best: The best-ranked candidate so far.
+        :param steps: The most steps (default :attr:`step_bound`).
         :param stop_at: Stop once the best form holds this many digits (the top eigen level: no form converges faster).
+        :return: The best-ranked candidate after the steps.
         """
         for _ in range(steps if steps is not None else self.step_bound):
             if stop_at is not None and best.digits >= stop_at:
@@ -691,7 +788,16 @@ def reported_score(column: IntegerColumn, form: Form, constant: sp.Expr, digits_
 
 def _reported_fields(best: _Candidate, ic_fit: IntegerColumn, ic_held: IntegerColumn, held_digits: float,
                      members: Sequence[_Member], settings: IdentifySettings) -> Dict[str, object]:
-    """The stored numbers of a scalar identification, rescored by :func:`reported_score` (path-independent)."""
+    """
+    The stored numbers of a scalar identification, rescored by :func:`reported_score` (path-independent).
+    :param best: The chosen candidate.
+    :param ic_fit: The column at the fit depth.
+    :param ic_held: The column at the held-out depth.
+    :param held_digits: The form's digits at the held-out depth (any path's value; hint for the precision).
+    :param members: The (single) target member.
+    :param settings: Pipeline settings (``delta_depth_factor`` for the line deficit).
+    :return: Keyword arguments of :class:`Identification` (digits, δ, excess, line deficit, …).
+    """
     mem, form = members[0], best.forms[0]
     s_fit = reported_score(ic_fit, form, mem.expr, best.digits)
     s_held = reported_score(ic_held, form, mem.expr, held_digits, with_delta=True)
@@ -747,6 +853,11 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     slower), so the slope between the shallowest checked depth and N, extended to the deepest rung, is an upper
     estimate — for every member (the weakest decides).  Saves the deeper walks of slow trajectories (e.g.
     Gompertz-class, ≈ 54 digits at 1000).
+    :param winner: The chosen (or strongest) candidate.
+    :param search: Its search (members).
+    :param cols: depth → integer column of the checked depths.
+    :param depths: The checked depths, ascending.
+    :param settings: Pipeline settings.
     :return: False when even that estimate stays below the required digits.
     """
     shallow, n = depths[0], max(depths)
@@ -833,8 +944,13 @@ def line_deficit(digits_fit: float, digits_held: float, factor: float) -> float:
 
 @dataclass(frozen=True)
 class _Held:
-    """A candidate on the held-out column: weakest member's digits, δ, largest member line deficit, and (scalar
-    target) log10 of the reduced denominator of p·v/q·v."""
+    """
+    A candidate on the held-out column (or, for the LIReC engine, on the fit column).
+    :ivar digits: Weakest member's digits.
+    :ivar delta: δ (scalar target; None when not computed).
+    :ivar deficit: Largest member line deficit.
+    :ivar log_den: log10 of the reduced denominator of p·v/q·v (scalar target; None when not computed).
+    """
     digits: float
     delta: Optional[float]
     deficit: float
@@ -846,7 +962,12 @@ def _held_scores(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Me
     """
     The held-out gain and significance of one candidate (every member gains digits at the deeper column and holds
     significantly for one fixed vector), WITHOUT the line rule; None when that fails.
+    :param ic_held: The column at the held-out depth.
+    :param cand: The candidate.
+    :param members: The target members.
+    :param settings: Pipeline settings (held-out ratio from :func:`held_settings`).
     :param with_delta: Also compute δ and the reduced denominator (a gcd of huge integers); False leaves them None.
+    :return: The held-out scores, or None.
     """
     fixed_bar = math.log10(settings.lattices * len(members) / settings.alpha)
     digits, delta, deficit, log_den = [], None, -math.inf, None
@@ -871,6 +992,11 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
     The held-out check of one candidate on the deeper column: every member gains digits there and holds
     significantly for one fixed vector (no look-elsewhere).
     Then the line rule: every member's deficit (:func:`line_deficit`) is at most its :func:`line_tolerance`.
+    :param ic_held: The column at the held-out depth.
+    :param cand: The candidate.
+    :param members: The target members.
+    :param settings: Pipeline settings (held-out ratio from :func:`held_settings`).
+    :param depth: The held-out depth (the depth of the joint δ row).
     :return: ``(digits, delta, deficit)`` — weakest member's digits, δ (scalar δ for m = 1; RD's joint δ otherwise)
         and the largest member deficit — or None when the check fails.
     """
@@ -902,7 +1028,12 @@ def _held_out(ic_held: IntegerColumn, cand: _Candidate, members: Sequence[_Membe
 
 
 def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[List[int]]:
-    """x − k·B for k = round(Babai coefficients) + {−1, 0, 1}^r (r = rank of B ≤ 3; Babai's point only above)."""
+    """
+    x − k·B for k = round(Babai coefficients) + {−1, 0, 1}^r when B has r ≤ 3 vectors; Babai's point only for more.
+    :param x: Integer vector.
+    :param basis: Linearly independent integer vectors B (may be empty).
+    :return: The points (x itself for an empty basis).
+    """
     import itertools
     if not basis:
         return [list(x)]
@@ -934,6 +1065,11 @@ def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[int]
     from fpylll.fplll.enumeration import EnumerationError
 
     def residual(c):
+        """
+        x minus the lattice point with coefficients ``c`` in the reduced basis.
+        :param c: Integer coefficients.
+        :return: The coset member.
+        """
         return [x[j] - sum(int(ci) * rows[i][j] for i, ci in enumerate(c)) for j in range(len(x))]
 
     # an upper bound: the lattice point at the rounded projection coefficients (exact rationals)
@@ -963,6 +1099,10 @@ def _exact_canonical(search: "_Search", win: _Candidate, columns: Sequence[Integ
     equivalent forms have the same ratio p·v/q·v at every depth — same digits, reduced denominator and δ — so the
     checks are unchanged (smaller coefficients only strengthen significance); the report no longer depends on which
     member the candidate pool or the digit margin produced (z3-apery, R44 (d)).  Scalar targets only.
+    :param search: The search (dependences, members; the moved form is re-accepted through it).
+    :param win: The chosen candidate.
+    :param columns: The columns on which a dependence must be exact.
+    :return: The canonical candidate, or ``win`` when nothing moves or the moved form is not accepted.
     """
     exact = [list(d) for d in search.deps if all(c.dot(d) == 0 for c in columns)]
     if not exact or search.m != 1:
@@ -1011,6 +1151,13 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).  Then the
        canonical member modulo the EXACT dependences (:func:`_exact_canonical`): the same form whatever the pool or the
        margin.
+    :param search: The search at the fit depth (its accepted candidates; more LLL calls run through it).
+    :param ics: depth → integer column of the checked depths.
+    :param ic_held: The column at the held-out depth.
+    :param depth: The fit depth N.
+    :param d_depth: The held-out depth.
+    :param settings: Pipeline settings (held-out ratio from :func:`held_settings`).
+    :param unit_levels: Exact digit levels per step (empty without eigen data).
     :return: The chosen candidate and its held-out scores, or None when no candidate passes.
     """
     members, m_digits = search.members, settings.digit_margin
@@ -1018,11 +1165,21 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     cache: Dict[JointForm, Optional[_Held]] = {}
 
     def held(c: _Candidate) -> Optional[_Held]:
+        """
+        Held-out scores of a candidate (memoised).
+        :param c: A candidate.
+        :return: Its :class:`_Held`, or None when it fails the held-out gain or significance.
+        """
         if c.joint not in cache:
             cache[c.joint] = _held_scores(ic_held, c, members, settings)
         return cache[c.joint]
 
     def passes(c: _Candidate) -> bool:
+        """
+        Held-out check, line rule (largest member tolerance) and convergence of every member.
+        :param c: A candidate.
+        :return: True when all pass.
+        """
         h = held(c)
         tol = None if h is None else max((line_tolerance(settings, f) for f in c.forms),
                                          key=lambda t: -math.inf if t is None else t)
@@ -1030,6 +1187,11 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                 and all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms))
 
     def rate(c: _Candidate) -> float:
+        """
+        Digits gained per step from N to the held-out depth.
+        :param c: A candidate that passes the held-out check.
+        :return: The rate.
+        """
         return (held(c).digits - c.digits) / (d_depth - depth)
 
     columns = list(ics.values()) + [ic_held]
@@ -1055,10 +1217,19 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     # 3. top convergence level; one LLL call at the level's own digits − margin returns its small members (4F3(½)
     # shard 690 at depth 8000: two forms of one level, only the larger returned by the other weights)
     def exact_level(c: _Candidate) -> int:
+        """
+        Index of the exact eigen level nearest the candidate's digits per step at the held-out depth.
+        :param c: A candidate that passes the held-out check.
+        :return: The level index.
+        """
         per_step = held(c).digits / d_depth
         return min(range(len(unit_levels)), key=lambda k: abs(unit_levels[k] - per_step))
 
     def top_level() -> List[_Candidate]:
+        """
+        The passing candidates of the top convergence level (by exact level, or by rate within the margin).
+        :return: The candidates (empty when none passes).
+        """
         pool = [c for c in search.seen.values() if passes(c)]
         if not pool:
             return []
@@ -1194,16 +1365,34 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
 
 
 def _flat(c: _Candidate) -> List[int]:
+    """
+    The candidate's coefficients as one list: the p's, then q.
+    :param c: A candidate.
+    :return: The flat integer list.
+    """
     q, ps = c.joint
     return [int(x) for p in ps for x in p] + [int(x) for x in q]
 
 
 def _height(c: _Candidate) -> int:
+    """
+    The candidate's height.
+    :param c: A candidate.
+    :return: Its largest |coefficient|.
+    """
     return max(abs(x) for x in _flat(c))
 
 
 def _smallest(cands: Sequence[_Candidate], held: Callable, margin: float, key: Callable) -> _Candidate:
-    """The smallest reduced denominator when it is smaller by more than ``margin`` digits, else the smallest ``key``."""
+    """
+    The smallest reduced denominator when it is smaller by more than ``margin`` digits, else the smallest ``key``
+    (among the candidates within ``margin`` of the smallest denominator, when denominators are known and differ).
+    :param cands: The candidates (non-empty).
+    :param held: Candidate → scores with ``log_den``.
+    :param margin: Digit margin.
+    :param key: Tie-break key.
+    :return: The chosen candidate.
+    """
     dens = [held(c).log_den for c in cands]
     if None not in dens and max(dens) - min(dens) > margin:
         cands = [c for c, d in zip(cands, dens) if d <= min(dens) + margin]
@@ -1211,13 +1400,22 @@ def _smallest(cands: Sequence[_Candidate], held: Callable, margin: float, key: C
 
 
 def _dep_digits(ic: IntegerColumn, d: Sequence[int]) -> float:
-    """Digits one dependence holds (inf when exact)."""
+    """
+    Digits one dependence holds (inf when exact).
+    :param ic: The column.
+    :param d: The dependence.
+    :return: log10 max|a| − log10 |d·a|.
+    """
     r = abs(ic.dot(d))
     return math.inf if r == 0 else log10_int(ic.amax) - log10_int(r)
 
 
 def _members(constant) -> List[_Member]:
-    """Scalar target → one member "L"; mapping name → value → one member per entry (a joint target)."""
+    """
+    Scalar target → one member "L"; mapping name → value → one member per entry (a joint target).
+    :param constant: A sympy value, or a mapping name → value.
+    :return: The members.
+    """
     if isinstance(constant, dict) or hasattr(constant, "items"):
         items = list(constant.items())
     else:
@@ -1239,11 +1437,20 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
        the smallest Euclidean norm among those holding its digits within the margin and converging.
     Without these the best-digits candidate is another representative of the same form (differing by a column
     dependence, δ within 0.002) on 9 of 216 multi-level trajectories (R42 README, arm A0n).
+    :param search: The search at the fit depth.
+    :param ics: depth → integer column of the checked depths.
+    :param depth: The fit depth N.
+    :param settings: Pipeline settings.
     :return: The chosen candidate and its scores at N (δ at N), or None when no candidate converges.
     """
     m_digits, ic, mem = settings.digit_margin, ics[depth], search.members[0]
 
     def converges(c: _Candidate) -> bool:
+        """
+        Whether every member's form converges (:func:`form_converges`).
+        :param c: A candidate.
+        :return: True when all converge.
+        """
         return all(form_converges(ics, f, settings.limit_diff_bound) for f in c.forms)
     # 2. family lattice
     k = search.ic.k
@@ -1257,6 +1464,11 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
     scores: Dict[JointForm, _Held] = {}
 
     def at_n(c: _Candidate) -> _Held:
+        """
+        The candidate's scores (digits, δ, reduced denominator) at N (memoised).
+        :param c: A candidate.
+        :return: The scores (deficit 0).
+        """
         if c.joint not in scores:
             s = score(ic, c.forms[0], mem.expr, int(2 * c.digits) + 100, with_delta=True)
             scores[c.joint] = _Held(s.digits, s.delta, 0.0,
@@ -1306,6 +1518,12 @@ def _identify_lirec(source: ColumnSource, members: Sequence[_Member], start: lis
     6. the convergence check, then :func:`_choose_at_fit`; δ on the fit column (no walk to 1.25N).
     Measured (``context/investigations/identify_lll/lirec_modes/``, arm A0gnr): paper benchmark 52 identified, all with
     LLL's form; multi-level CMF test 64 (26 = LLL's form); same-load time −9 % / +2 % against main's LIReC.
+    :param source: depths → exact walk columns.
+    :param members: The single target member.
+    :param start: The shard's cached forms as joint forms (q, (p,)).
+    :param settings: Pipeline settings.
+    :param eigen: Exact Poincaré data, or None.
+    :return: The identification (δ and digits on the fit column).
     """
     from dreamer.utils.identification import lirec
     lattices, best_seen = 0, None
@@ -1375,8 +1593,10 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :param settings: Pipeline settings.
     :param cached_forms: The shard's known forms (P4 start): (p, q) for a scalar target, (q, (p_1, …, p_m)) for a
         joint one; never a shortcut — always followed by window steps.
-    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, extra LLL rungs at
-        0.9 × each digit level above the ladder, and an early stop of the window search at the top level.
+    :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, one LLL
+        rung at each digit level (:func:`schedule`), an early stop of the ladder and window search at the top level, and
+        the level assignment of :func:`_choose_by_level`.
+    :raises ValueError: For an unknown ``engine`` or ``ranking``.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
     if settings.engine not in ("lll", "lirec"):

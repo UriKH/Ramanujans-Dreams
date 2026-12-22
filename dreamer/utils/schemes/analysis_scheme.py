@@ -9,13 +9,15 @@ from typing import Dict, List, Optional, Any
 
 class AnalyzerModScheme(Module):
     """
-    A template for a general analysis module which wraps analysis method(s).
+    A template for a general analysis module which wraps analysis method(s): it takes the extracted searchables
+    per constant and returns them prioritized for the search stage.
     """
     def __init__(self,
                  cmf_data: Dict[Constant, List[Searchable]],
                  name: Optional[str] = None, desc: Optional[str] = None, version: Optional[str] = None
                  ):
         """
+        Stores the searchables to analyze.
         :param cmf_data: Mapping from constants to a list of searchables.
         :param name: Optional name of the module
         :param desc: Optional description
@@ -27,7 +29,7 @@ class AnalyzerModScheme(Module):
     @abstractmethod
     def execute(self) -> Dict[Constant, List[Searchable]]:
         """
-        Preform analysis and return the results
+        Performs the analysis and returns the results.
         :return: A mapping from constants to a list of prioritized searchables
         """
         raise NotImplementedError
@@ -35,13 +37,13 @@ class AnalyzerModScheme(Module):
 
 class AnalyzerScheme(ABC):
     """
-    A template for a general analyzer.
+    A template for a general analyzer: searches each searchable and prioritizes them by the search results.
     """
 
     @abstractmethod
     def search(self) -> Dict[Searchable, DataManager]:
         """
-        Preform search and return the results (meant to be used by the execute method in AnalyzerModScheme)
+        Performs the search and returns the results (meant to be used by the execute method in AnalyzerModScheme).
         :return: A mapping from searchables to the search result.
         """
         raise NotImplementedError
@@ -51,6 +53,7 @@ class AnalyzerScheme(ABC):
         """
         Given a set of searchables and their search results, prioritize them.
         :param managers: A mapping from a searchable to its search result.
+        :param args: Extra arguments for the concrete analyzer.
         :return: The mapping from searchables to their prioritization object (e.g., a score or multiple scores).
         """
         raise NotImplementedError

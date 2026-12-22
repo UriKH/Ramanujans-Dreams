@@ -8,20 +8,36 @@ from dreamer.utils.logger import Logger
 
 class CatchErrorInModule:
     """
-    Wrapper class for catching errors in modules or other classes globally
+    Decorator for methods of modules (or other classes) that logs any exception raised by the method instead of
+    propagating it: the method then returns None, or, when ``fatal``, the program exits (in a Jupyter notebook, an
+    exception is raised instead of exiting).
     """
 
     def __init__(self, with_trace: bool = True, fatal: bool = False):
         """
+        Stores the error-handling options.
         :param with_trace: Print also the error trace
-        :param fatal: if True then exit else continue
+        :param fatal: If True, exit (``exit(1)``) after logging; otherwise continue and return None.
         """
         self.with_trace = with_trace
         self.fatal = fatal
 
     def __call__(self, func):
+        """
+        Wraps ``func`` (a method; its first argument is the instance or class) with the error handling.
+        :param func: The method to wrap.
+        :return: The wrapped method.
+        """
         @functools.wraps(func)
         def wrapper(mod, *args, **kwargs):
+            """
+            Calls the wrapped method and logs (with the module name and version) any exception it raises.
+            :param mod: The instance (or class) the method is called on.
+            :param args: Positional arguments of the method.
+            :param kwargs: Keyword arguments of the method.
+            :raises Exception: ``'Stopping...'`` when ``fatal`` and running inside IPython.
+            :return: The method's result, or None after a non-fatal exception.
+            """
             try:
                 return func(mod, *args, **kwargs)
             except Exception as e:
@@ -50,7 +66,7 @@ class CatchErrorInModule:
 
 class Module(ABC):
     """
-    The basic building block of the system is this module
+    The basic building block of the system: a named, versioned pipeline stage with an ``execute`` method.
     """
 
     def __init__(self,
@@ -58,7 +74,8 @@ class Module(ABC):
                  description: Optional[str] = None,
                  version: Optional[str] = None):
         """
-        :param name: Module name
+        Stores the module's identity.
+        :param name: Module name (default: the class name)
         :param description: Description of the module
         :param version: The version of the module
         """
@@ -69,6 +86,8 @@ class Module(ABC):
     @abstractmethod
     def execute(self, *args, **kwargs):
         """
-        Executes the module. The child classes specify the return value and arguments
+        Executes the module. The child classes specify the return value and arguments.
+        :param args: Arguments defined by the child class.
+        :param kwargs: Keyword arguments defined by the child class.
         """
         raise NotImplementedError

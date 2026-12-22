@@ -46,7 +46,11 @@ def chance_excess(digits: float, n: int, height: int, log10_xnorm: float) -> flo
 
 
 def _log10_norm(column: IntegerColumn) -> float:
-    """:return: log10(‖a‖₂ / max|a|) (cached on the column)."""
+    """
+    The column's norm ratio.
+    :param column: The column as integers.
+    :return: log10(‖a‖₂ / max|a|) (cached on the column).
+    """
     return column.log10_norm_ratio
 
 
@@ -61,7 +65,7 @@ def excess_from_score(column: IntegerColumn, form: Form, approx_digits: float, d
     :param approx_digits: D_r, correct digits of p·v/q·v.
     :param den_abs: |q·a|.
     :param constant_value: L as a float (only its magnitude enters, through ‖x‖₂).
-    :return: E.
+    :return: E (−inf when q·a = 0).
     """
     if den_abs == 0:
         return -math.inf
@@ -79,7 +83,7 @@ def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> floa
     :param form: (p, q).
     :param lint: round(L·10^P).
     :param precision: P (must be above the form's digits for an exact value; below it E is a lower bound).
-    :return: E (larger = more significant).
+    :return: E (larger = more significant; −inf when q·a = 0).
     """
     p, q = form
     coeffs = [int(c) for c in list(p) + list(q)]

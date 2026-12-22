@@ -14,19 +14,23 @@ import json
 
 
 class DBModScheme(Module):
+    """
+    A template for a database module: reads the CMFs (inspiration functions) stored for each constant.
+    """
     @classmethod
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def aggregate(cls, dbs: List["DBModScheme"],
                   constants: Optional[List[Constant] | Constant] = None,
                   close_after_exec: bool = False) -> DefaultDict[Constant, Set[CMFData]]:
         """
-        Aggregate results from multiple DBModConnector instances.
-        i.e., combine data from multiple databases
+        Aggregates results from multiple database modules, i.e., combines the CMFs of several databases per constant.
+        Errors are caught by ``CatchErrorInModule(fatal=True)``: they are logged and the program exits.
         :param dbs: A list of database instances given by System
         :param constants: A list of constants to search for. If None, search for constants defined in the configuration
                             file in 'configs.database.py'.
-        :param close_after_exec: Close the database after execution
-        :return: A dictionary mapping each constant to a list of CMFs and their respective shifts
+        :param close_after_exec: Close the database after execution (only drops the loop's reference to it)
+        :raises ValueError: When a module in ``dbs`` is not an instance of this class.
+        :return: A dictionary mapping each constant to a set of CMFs and their respective shifts
         """
         results = defaultdict(set)
         for db in SmartTQDM(dbs, desc='Extracting data from DBs', **sys_config.TQDM_CONFIG):
@@ -55,10 +59,12 @@ class DBModScheme(Module):
             exits_ok: bool = False
     ) -> Dict[str, Any]:
         """
-        Export a future command into JSON
+        Exports an ``append`` command for the given formatters into a JSON file, to be executed later with
+        ``DBScheme.from_json``.
         :param functions: A formatter or a list of formatters to export as JSON.
-        :param path: Path to export to.
-        :param exits_ok: If true, do not raise an error if the file already exists.
+        :param path: Path to export to (default ``command``; ``.json`` is appended when missing).
+        :param exits_ok: If true, do not raise an error if the file already exists (it is overwritten).
+        :raises FileExistsError: When the file exists and ``exits_ok`` is False.
         :return: The JSON object (dictionary).
         """
         path = path if path else 'command'
@@ -79,6 +85,10 @@ class DBModScheme(Module):
 
 
 class DBScheme(ABC):
+    """
+    The interface of a database of inspiration functions (formatters) per constant: select, insert, update,
+    replace, append, delete, clear, and run commands from JSON.
+    """
     @abstractmethod
     def select(self, constant: Constant) -> List[CMFData]:
         """
@@ -92,7 +102,7 @@ class DBScheme(ABC):
     def update(self, constant: Constant, funcs: List[Formatter] | Formatter, replace: bool = False) -> None:
         """
         Set the inspiration funcs corresponding to the given constant.
-        :param constant: The constant for which to retrieve the CMFs.
+        :param constant: The constant whose inspiration funcs are set.
         :param funcs: The collection of inspiration-funcs.
         :param replace: If true, replace the existing inspiration funcs.
         :raises ConstantAlreadyExists: If the constant already exists and replace is false.
@@ -122,7 +132,7 @@ class DBScheme(ABC):
     @abstractmethod
     def from_json(self, path: str) -> None:
         """
-        Execute commands via JSON. View the format in the JSONError class.
+        Execute commands via JSON. The format is shown in ``dreamer.loading.errors.FormattingError.bad_format_msg``.
         :param path: Path to the JSON file.
         """
         raise NotImplementedError

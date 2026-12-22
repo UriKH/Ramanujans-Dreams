@@ -72,11 +72,12 @@ _ACTIVE: ContextVar[Optional[Tuple[int, float]]] = ContextVar("lirec_pslq_bound"
 
 
 def acceptance_norm_bound(n: int, precision_digits: int, min_roi: float) -> int:
-    """Smallest integer above the Euclidean norm of any relation LIReC can accept.
+    """
+    Smallest integer above the Euclidean norm of any relation LIReC can accept.
 
-    ``⌈√n · 2^(B / min_roi)⌉ + 1`` with ``B = ⌊max(precision_digits, 15) · log₂ 10⌋``
-    (see the module docstring for the derivation).
-
+    At least ``⌈√n · 2^(B / min_roi)⌉ + 1`` with ``B = ⌊max(precision_digits, 15) · log₂ 10⌋``
+    (see the module docstring for the derivation); computed in exact integers as
+    ``⌊√(n · 4^⌈B / min_roi⌉)⌋ + 2``, i.e. ``2^(B / min_roi)`` is rounded up to ``2^⌈B / min_roi⌉``.
     :param n: Length of the PSLQ input vector.
     :param precision_digits: Smallest input precision (digits) of the ``poly_check`` call.
     :param min_roi: ``poly_check``'s acceptance threshold (> 0).
@@ -92,7 +93,12 @@ def acceptance_norm_bound(n: int, precision_digits: int, min_roi: float) -> int:
 
 def _bounded_poly_check(consts, degree=None, order=None, exponents=None, test_prec=15,
                         min_roi=2, verbose=False):
-    """``LIReC.poly_check`` with the acceptance bound active for its PSLQ call."""
+    """
+    ``LIReC.poly_check`` with the acceptance bound active for its PSLQ call: records the smallest input precision
+    and ``min_roi`` in ``_ACTIVE`` for :func:`_bounded_pslq` while the real ``poly_check`` runs. Parameters are
+    those of ``LIReC.lib.pslq_utils.poly_check``.
+    :return: What ``poly_check`` returns.
+    """
     digits = min(c.precision for c in consts) if consts else _MIN_PSLQ_DPS
     token = _ACTIVE.set((int(digits), float(min_roi)))
     try:
@@ -102,7 +108,11 @@ def _bounded_poly_check(consts, degree=None, order=None, exponents=None, test_pr
 
 
 def _bounded_pslq(x, tol=None, maxcoeff=1000, maxsteps=100, verbose=False):
-    """LIReC's ``pslq``; inside ``poly_check`` an infinite ``maxcoeff`` becomes the bound."""
+    """
+    LIReC's ``pslq``; inside ``poly_check`` an infinite ``maxcoeff`` becomes :func:`acceptance_norm_bound`.
+    Parameters are those of ``LIReC.lib.pslq_utils.pslq``.
+    :return: What ``pslq`` returns.
+    """
     active = _ACTIVE.get()
     if active is not None and mp.isinf(maxcoeff):
         maxcoeff = acceptance_norm_bound(len(x), *active)
@@ -110,7 +120,9 @@ def _bounded_pslq(x, tol=None, maxcoeff=1000, maxsteps=100, verbose=False):
 
 
 def install() -> None:
-    """Route LIReC's ``poly_check`` / ``pslq`` through the bound (idempotent)."""
+    """
+    Route LIReC's ``poly_check`` / ``pslq`` through the bound (idempotent).
+    """
     _pu.pslq = _bounded_pslq
     _pu.poly_check = _bounded_poly_check
     try:  # pcf.py holds its own reference (PCF rationality checks)
@@ -121,7 +133,9 @@ def install() -> None:
 
 
 def uninstall() -> None:
-    """Restore LIReC's own ``poly_check`` / ``pslq`` (for tests and comparisons)."""
+    """
+    Restore LIReC's own ``poly_check`` / ``pslq`` (for tests and comparisons).
+    """
     _pu.pslq = _REAL_PSLQ
     _pu.poly_check = _REAL_POLY_CHECK
     try:

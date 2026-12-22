@@ -7,8 +7,8 @@ from dreamer.utils.constants.constant import Constant
 
 
 class PostProcessModScheme(Module):
-    """Scheme for the post-process stage.
-
+    """
+    Scheme for the post-process stage.
     Post-process modules run after the Search stage finishes.  They read
     the JSONL files written by the searcher, reconstruct
     ``TrajectoryAttributesHandler`` for trajectories that still need
@@ -26,15 +26,21 @@ class PostProcessModScheme(Module):
         version: Optional[str] = None,
     ):
         """
+        Stores the searchables of the search stage.
         :param priorities: Mapping from constant → searchables produced by
             the search stage.  Each searchable carries its ``cmf`` and
             ``cmf_name``, so the post-process can look up CMF symbolic
             matrices without re-loading from disk.
+        :param name: Optional - the name of the module.
+        :param description: Optional - module description.
+        :param version: Optional - the module version.
         """
         super().__init__(name, description, version)
         self.priorities = priorities
 
     @abstractmethod
     def execute(self) -> None:
-        """Run the post-process stage end-to-end.  No return value."""
+        """
+        Runs the post-process stage end-to-end.
+        """
         raise NotImplementedError

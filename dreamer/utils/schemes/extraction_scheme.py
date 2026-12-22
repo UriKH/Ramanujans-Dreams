@@ -17,6 +17,7 @@ class ExtractionModScheme(Module):
                  name: Optional[str] = None, desc: Optional[str] = None, version: Optional[str] = None,
                  ):
         """
+        Stores the CMFs to extract searchables from.
         :param cmf_data: Mapping from constants to a list of CMFs and their shifts in start point.
         :param name: Optional name of the module
         :param desc: Optional description
@@ -28,7 +29,7 @@ class ExtractionModScheme(Module):
     @abstractmethod
     def execute(self) -> Optional[Dict[Constant, List[Searchable]]]:
         """
-        Preform extraction and return the results
+        Performs the extraction and returns the results.
         :return: A mapping from constants to a list of searchables.
         """
         raise NotImplementedError
@@ -41,6 +42,7 @@ class ExtractionScheme(ABC):
 
     def __init__(self, const: Constant, cmf_data: CMFData):
         """
+        Stores the constant and the CMF record.
         :param const: A constant to extract searchables for.
         :param cmf_data: The CMF to extract searchables from and extra data about the CMF required for extraction.
         """
@@ -51,6 +53,7 @@ class ExtractionScheme(ABC):
     def extract(self, *args) -> List[Searchable]:
         """
         Extracts searchables from the CMF matching the provided shift.
+        :param args: Extra arguments for the concrete extraction method.
         :return: A list of searchables found in the CMF.
         """
         raise NotImplementedError
