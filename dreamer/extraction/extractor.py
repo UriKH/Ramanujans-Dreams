@@ -289,7 +289,7 @@ class ShardExtractor(ExtractionScheme):
         # Populated by extract(); read by ShardExtractorMod.execute() so it
         # can backfill the CmfDTO row with the hyperplanes used to derive
         # the shards.
-        self.hyperplanes: Set[Hyperplane] = set()   # extract() stores the ordered list here
+        self.hyperplanes: List[Hyperplane] = []   # extract() stores the ordered list here
         # self.pool = create_pool() if extraction_config.PARALLELIZE else None
 
     @property
