@@ -366,6 +366,18 @@ class TestJsonlStorage:
         with pytest.raises(TypeError):
             Exporter.export(root=str(tmp_path), f_name="bad", fmt=Formats.JSONL, data=42)
 
+    def test_export_without_f_name_exists_ok_and_clean_exists(self, tmp_path):
+        """Without f_name: exists_ok=False writes into a new directory and raises only when it already exists;
+        clean_exists still rejects data that is not a dict or list, and leaves the existing directory untouched."""
+        root = tmp_path / "out"
+        Exporter.export(root=str(root), exists_ok=False, fmt=Formats.JSON, data=[{"a": 1}])
+        assert Importer.imprt(str(root / "1.json")) == {"a": 1}
+        with pytest.raises(FileExistsError):
+            Exporter.export(root=str(root), exists_ok=False, fmt=Formats.JSON, data=[{"a": 2}])
+        with pytest.raises(TypeError):
+            Exporter.export(root=str(root), clean_exists=True, fmt=Formats.JSON, data=42)
+        assert (root / "1.json").is_file()
+
     def test_import_skips_malformed_and_blank_lines(self, tmp_path):
         """A crash-truncated or corrupt line is skipped, not fatal; an empty file gives []."""
         path = tmp_path / "mixed.jsonl"

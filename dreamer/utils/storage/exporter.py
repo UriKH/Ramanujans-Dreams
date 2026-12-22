@@ -54,18 +54,16 @@ class Exporter:
         :param root: Directory in which to create the file(s); created when missing.
         :param f_name: Exported data file name, without extension.
         :param exists_ok: If false, raises when the target file (with ``f_name``) or directory (without it) exists.
-            Without ``f_name`` the check runs after ``root`` was created, so ``exists_ok=False`` always raises there.
-        :param clean_exists: Without ``f_name``: removes the directory with all its files first.
+        :param clean_exists: Without ``f_name``: removes the directory with all its files first (``exists_ok`` must
+            be true).
         :param fmt: The chosen format to export to.
         :param data: Data to export.
         :raises FileExistsError: When the target exists and ``exists_ok`` is false.
         :raises TypeError: When JSONL data is not iterable, or ``data`` is not a dict or list without ``f_name``.
         """
-        # make sure the root directory is valid
-        os.makedirs(root, exist_ok=True)
-
         # if as a single file named f_name
         if f_name:
+            os.makedirs(root, exist_ok=True)
             # cleanup if needed
             path = os.path.join(root, f_name + '.' + fmt.value)
             if os.path.exists(path) and not exists_ok:
@@ -96,13 +94,14 @@ class Exporter:
                             )
                             f.write(line + "\n")
         else:
+            if not isinstance(data, dict | list):
+                raise TypeError(f"data must be a dict or list, got {type(data)}")
             # cleanup if needed
             if os.path.isdir(root) and not exists_ok:
                 raise FileExistsError(f"File {root} already exists")
             elif os.path.exists(root) and clean_exists:
                 shutil.rmtree(root)
-            elif not isinstance(data, dict | list):
-                raise TypeError(f"data must be a dict or list, got {type(data)}")
+            os.makedirs(root, exist_ok=True)
 
             if isinstance(data, dict):
                 for i, (k, v) in enumerate(data.items()):
