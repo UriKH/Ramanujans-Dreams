@@ -27,9 +27,6 @@ if __name__ == '__main__':
             'EXPORT_CMFS': './CMFs',                                # export CMF as objects to directory: ./CMFs
             'EXPORT_ANALYSIS_PRIORITIES': './analysis priorities',  # export shards found in analysis into: ./analysis priorities
             'EXPORT_SEARCH_RESULTS': './search results',            # export the search results into: ./search results
-            'PATH_TO_SEARCHABLES': './spaces',                       # export all shard to this directory: ./spaces
-            'EXPORT_ANALYSIS_PRIORITIES_FORMAT': 'json',
-            'EXPORT_SEARCHABLES_FORMAT': 'json',
             'EXPORT_SEARCH_RESULTS_FORMAT': 'json',
             'OPTIMIZATION_OBJECTIVE': 'delta',
         },

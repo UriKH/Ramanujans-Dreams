@@ -11,10 +11,6 @@ class LogConfig(Configurable):
     Logging configuration (the module-level instance is ``logging_config``, also ``config.logging``); read by
     :class:`dreamer.utils.logger.Logger`.
     """
-    SLEEP_TO_PRINT: bool = field(
-        default=False,
-        metadata={"description": "Not read by any code at present (no effect)."},
-    )
     PROFILE: bool = field(
         default=False,
         metadata={"description": "Write one debug line per Logger.simple_timer block (debug lines go to the log file only, so this needs GENERATE_LOGS)."},

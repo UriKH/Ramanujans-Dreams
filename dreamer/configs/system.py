@@ -263,18 +263,6 @@ class SystemConfig(Configurable):
             )
         },
     )
-    PATH_TO_SEARCHABLES: str = field(
-        default='searchables.tempdir',
-        metadata={"description": "Not read by any code at present (no effect)."},
-    )
-    EXPORT_SEARCHABLES_FORMAT: str = field(
-        default='pkl',
-        metadata={"description": "Read only by System.__import_searchables, which nothing calls (no effect at present)."},
-    )
-    EXPORT_ANALYSIS_PRIORITIES_FORMAT: str = field(
-        default='pkl',
-        metadata={"description": "Not read by any code at present (no effect); priorities are always written as JSON."},
-    )
 
 
 sys_config: SystemConfig = SystemConfig()

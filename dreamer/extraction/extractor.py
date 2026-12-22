@@ -290,7 +290,6 @@ class ShardExtractor(ExtractionScheme):
         # can backfill the CmfDTO row with the hyperplanes used to derive
         # the shards.
         self.hyperplanes: List[Hyperplane] = []   # extract() stores the ordered list here
-        # self.pool = create_pool() if extraction_config.PARALLELIZE else None
 
     @property
     def symbols(self) -> List[sp.Symbol]:

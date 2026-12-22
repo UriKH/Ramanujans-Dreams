@@ -144,17 +144,6 @@ class SearchConfig(Configurable):
         metadata={"description": "Attributes computed for every trajectory the search stage evaluates, in the same pool task as its Tier-1 walk (rows whose Tier-1 is already stored get only the missing / stale ones, from a handler seeded with the stored values). Reused across runs per attribute fingerprint (system.REUSE_POLICY)."},
     )
 
-    USE_DELTA_PREDICTION: bool = field(
-        default=False,
-        metadata={"description": (
-            "Not read by any code at present (no effect). Intended: when True, use delta_prediction (eigenvalue-based) as the primary ranking "
-            "metric stored in the `delta` column for analysis and search, instead of the "
-            "regular walk-based delta.  The regular delta is always computed first because "
-            "it is needed to select the best eigenvalue pair for delta_prediction; both "
-            "values are computed, only the ranking metric changes."
-        )},
-    )
-
     # ============================== Genetic search settings ==============================
     # Number of evolutionary generations to run.
     GA_GENERATIONS: Callable[[int], int] | int = field(

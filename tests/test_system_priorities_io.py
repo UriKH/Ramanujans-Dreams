@@ -6,7 +6,7 @@ instead of full serialised Shard objects.  On import, shards are
 reconstructed from the matching ``<cmf>__shards.jsonl`` + formatter JSON in
 ``EXPORT_CMFS``.
 
-The old pickle / PATH_TO_SEARCHABLES paths have been removed.
+The old pickle paths have been removed.
 """
 
 from __future__ import annotations
