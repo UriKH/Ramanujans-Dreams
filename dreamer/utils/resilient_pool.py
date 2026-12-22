@@ -60,6 +60,10 @@ def _guarded_init(initializer, initargs, monitor_dir=None):
 
     With a run monitor active in the parent, ``monitor_dir`` is its run
     directory: the worker writes its own event file there.
+
+    :param initializer: The pool's real initializer (or None).
+    :param initargs: Its arguments.
+    :param monitor_dir: Optional run directory of the parent's monitor.
     """
     global _INIT_ERROR
     if monitor_dir:
@@ -83,6 +87,11 @@ def _measured_call(fn, args):
     The peak (``ru_maxrss``: KB on Linux, bytes on macOS) is what sizing
     decisions need — a walk's memory is mostly released after the task, so the
     worker's *current* RSS would hide it.
+
+    :param fn: The task function.
+    :param args: Its arguments.
+    :raises WorkerInitError: When this worker's initializer failed.
+    :return: ``(fn(*args), peak RSS of the worker in MB, run time in seconds)``.
     """
     import resource
     import sys as _sys
@@ -112,6 +121,11 @@ class _Task:
     __slots__ = ("fn", "args", "future", "suspicions", "result", "done", "seq")
 
     def __init__(self, fn: Callable, args: tuple, seq: int):
+        """
+        :param fn: The task function.
+        :param args: Its arguments.
+        :param seq: Submission number (orders resubmission after a recovery).
+        """
         self.fn = fn
         self.args = args
         self.future = None
@@ -125,6 +139,10 @@ class ResilientResult:
     """``AsyncResult``-like handle returned by :meth:`ResilientPool.apply_async`."""
 
     def __init__(self, pool: "ResilientPool", task: _Task):
+        """
+        :param pool: The pool that resolves the task.
+        :param task: The submitted task.
+        """
         self._pool = pool
         self._task = task
 
@@ -134,24 +152,19 @@ class ResilientResult:
         return t.done or (t.future is not None and t.future.done())
 
     def get(self, timeout: Optional[float] = None):
-        """Wait for and return the result, recovering from dead workers."""
+        """
+        Wait for and return the result, recovering from dead workers.
+        :param timeout: Seconds to wait per attempt (None = no limit); on expiry the executor's ``TimeoutError``
+            propagates.
+        :return: The task's result (or ``on_death``'s result for a task that kept killing its worker).
+        """
         return self._pool._resolve(self._task, timeout)
 
 
 class ResilientPool:
-    """Process pool with dead-worker recovery and memory-adaptive size (see module docstring).
-
-    :param processes: Worker count (>= 1).
-    :param initializer: Optional per-worker initializer.
-    :param initargs: Arguments for *initializer*.
-    :param on_death: Optional ``f(fn, args) -> result`` producing the result of a
-        task that kills its worker even when run alone.  ``None`` raises
-        :class:`WorkerDeathError`.
-    :param max_tasks_per_child: Recycle each worker after this many tasks
-        (``None`` = never).  Bounds slow memory growth of long-lived workers at
-        the cost of re-spawning (a ``dreamer`` import per new worker).
-    :param window: In-flight bound of ``imap`` / ``imap_unordered`` per worker.
-    :param name: Label used in the recovery warnings.
+    """
+    Process pool with dead-worker recovery and memory-adaptive size (see module docstring).
+    Registers itself with the run monitor and logs ``pool_*`` / ``worker_died`` / ``task_*`` events.
     """
 
     def __init__(
@@ -165,6 +178,21 @@ class ResilientPool:
         window: int = 2,
         name: str = "pool",
     ):
+        """
+        Start the pool. The worker count is *processes* capped by memory (``memory_worker_cap``); a memory-aware
+        pool that can grow starts with at most ``system.POOL_SLOW_START`` workers and grows later.
+        :param processes: Requested worker count (the cores; >= 1).
+        :param initializer: Optional per-worker initializer.
+        :param initargs: Arguments for *initializer*.
+        :param on_death: Optional ``f(fn, args) -> result`` producing the result of a
+            task that kills its worker even when run alone.  ``None`` raises
+            :class:`WorkerDeathError`.
+        :param max_tasks_per_child: Recycle each worker after this many tasks
+            (``None`` = never; ignored with the ``fork`` start method).  Bounds slow memory growth of long-lived
+            workers at the cost of re-spawning (a ``dreamer`` import per new worker).
+        :param window: In-flight bound of ``imap`` / ``imap_unordered`` per worker.
+        :param name: Label used in the recovery warnings and monitor events.
+        """
         from dreamer.configs import config
         from dreamer.utils.memory_budget import memory_worker_cap
         from dreamer.utils.mp_context import start_method
@@ -213,7 +241,10 @@ class ResilientPool:
         )
 
     def monitor_info(self) -> dict:
-        """State for the run monitor (read from the monitor thread; plain reads only)."""
+        """
+        State for the run monitor (read from the monitor thread; plain reads only).
+        :return: Name, worker counts, in-flight / completed tasks, deaths, resizes, peak memory, timings, pids.
+        """
         procs = getattr(self._executor, "_processes", None) or {}
         return {
             "name": self._name, "workers": self._processes, "requested": self._requested,
@@ -225,8 +256,12 @@ class ResilientPool:
         }
 
     def _note_duration(self, task: "_Task", seconds: float) -> None:
-        """Account a finished task's run time; a very long one leaves a ``slow_task`` event
-        (at most one per minute per pool — the count in between rides on the next one)."""
+        """
+        Account a finished task's run time; a task of at least ``monitor.SLOW_TASK_SECONDS`` leaves a ``slow_task``
+        event (at most one per minute per pool — the count in between rides on the next one).
+        :param task: The finished task.
+        :param seconds: Its run time in the worker.
+        """
         self.task_seconds += seconds
         self.longest_s = max(self.longest_s, seconds)
         from dreamer.configs import config
@@ -249,15 +284,20 @@ class ResilientPool:
         )
 
     def in_flight(self) -> int:
-        """Tasks submitted and not yet finished (running or queued)."""
+        """
+        Tasks submitted and not yet finished (running or queued).
+        :return: Their number.
+        """
         return sum(
             1 for t in list(self._outstanding.values())
             if not t.done and not (t.future is not None and t.future.done())
         )
 
     def idle_slots(self) -> int:
-        """Workers that would start a newly submitted task right away
-        (current worker limit minus tasks in flight; never negative)."""
+        """
+        Workers that would start a newly submitted task right away.
+        :return: Current worker limit minus tasks in flight (never negative).
+        """
         return max(0, self._processes - self.in_flight())
 
     # ------------------------------------------------------------------
@@ -268,6 +308,11 @@ class ResilientPool:
     _GROW_INTERVAL = 10.0
 
     def _new_executor(self, workers: int) -> ProcessPoolExecutor:
+        """
+        Build the underlying executor with the guarded initializer (and the monitor directory).
+        :param workers: Worker limit to start with.
+        :return: The executor (its call queue sized for the requested count, so the limit can grow in place).
+        """
         from dreamer.utils.mp_context import pool_context
         from dreamer.utils.monitoring import worker_run_dir
         kwargs = dict(
@@ -290,6 +335,11 @@ class ResilientPool:
         return ex
 
     def _submit(self, task: _Task) -> None:
+        """
+        Submit *task* to the executor, top up the worker processes, and check memory every
+        ``max(4, 2 x workers)`` submissions.
+        :param task: The task.
+        """
         task.future = self._executor.submit(_measured_call, task.fn, task.args)
         self._ensure_workers()
         self._submitted_since_check += 1
@@ -405,7 +455,12 @@ class ResilientPool:
         )
 
     def _shrink_drain(self, workers: int, reserve: float) -> None:
-        """Shrink without ever running more processes than before (see above)."""
+        """
+        Shrink without ever running more processes than before (see :meth:`_check_memory`): take back the waiting
+        tasks, let the running ones finish on the old executor, then resubmit the waiting ones to a new, smaller one.
+        :param workers: New worker count.
+        :param reserve: The memory reserve (MB), for the log message.
+        """
         import time
         from dreamer.utils.logger import Logger
         Logger.event(
@@ -459,7 +514,11 @@ class ResilientPool:
                 self._submit(t)
 
     def _run_isolated(self, task: _Task) -> None:
-        """Run a twice-suspected task alone; a third death marks it as failed."""
+        """
+        Run a twice-suspected task alone; a third death marks it as failed.
+        :param task: The suspected task.
+        :raises WorkerDeathError: When it kills its worker again and the pool has no ``on_death``.
+        """
         from dreamer.utils.logger import Logger
 
         Logger.event(
@@ -487,7 +546,12 @@ class ResilientPool:
         task.future = None
 
     def _resolve(self, task: _Task, timeout: Optional[float]):
-        """Block until *task* has a result, recovering from dead workers."""
+        """
+        Block until *task* has a result, recovering from dead workers.
+        :param task: The task.
+        :param timeout: Seconds to wait per attempt (None = no limit).
+        :return: Its result.
+        """
         while not task.done:
             try:
                 value, peak_mb, seconds = task.future.result(timeout=timeout)
@@ -508,7 +572,13 @@ class ResilientPool:
     # ------------------------------------------------------------------
 
     def apply_async(self, fn: Callable, args: tuple = ()) -> ResilientResult:
-        """Submit ``fn(*args)``; returns a handle with ``get()`` / ``ready()``."""
+        """
+        Submit ``fn(*args)``.
+        :param fn: A picklable function.
+        :param args: Its arguments.
+        :raises ValueError: When the pool is closed.
+        :return: A handle with ``get()`` / ``ready()``.
+        """
         if self._closed:
             raise ValueError("pool is closed")
         task = _Task(fn, tuple(args), self._seq)
@@ -525,6 +595,11 @@ class ResilientPool:
 
         ``chunksize`` is ignored (kept for ``multiprocessing.Pool`` compatibility); tasks are dispatched one by
         one (dynamic load balancing).
+
+        :param fn: A picklable function of one argument.
+        :param iterable: The inputs (consumed lazily, ``window x workers`` ahead).
+        :param chunksize: Ignored.
+        :return: Yields the results in input order.
         """
         it = iter(iterable)
         pending: Deque[ResilientResult] = deque()
@@ -542,7 +617,13 @@ class ResilientPool:
             yield pending.popleft().get()
 
     def imap_unordered(self, fn: Callable, iterable: Iterable, chunksize: int = 1) -> Iterator:
-        """Results of ``fn(x)`` as they complete, with a bounded in-flight window."""
+        """
+        Results of ``fn(x)`` as they complete, with a bounded in-flight window.
+        :param fn: A picklable function of one argument.
+        :param iterable: The inputs (consumed lazily, ``window x workers`` ahead).
+        :param chunksize: Ignored.
+        :return: Yields the results in completion order.
+        """
         from concurrent.futures import FIRST_COMPLETED, wait
 
         it = iter(iterable)
@@ -609,9 +690,19 @@ class ResilientPool:
         self._retire()
 
     def __enter__(self) -> "ResilientPool":
+        """
+        :return: The pool.
+        """
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        """
+        Close and join on a normal exit; terminate when the block raised.
+        :param exc_type: Exception type, or None.
+        :param exc: The exception, or None.
+        :param tb: Its traceback, or None.
+        :return: False (exceptions propagate).
+        """
         if exc_type is None:
             self.close()
             self.join()

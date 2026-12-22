@@ -1,3 +1,7 @@
+"""
+System-wide configuration (``config.system``): constants of the run, export directories, the optimisation
+objective, attribute reuse, and the core / memory budget of every process pool.
+"""
 from .configurable import Configurable
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
@@ -5,30 +9,33 @@ from typing import List, Dict, Any, Optional
 
 @dataclass
 class SystemConfig(Configurable):
+    """
+    System configuration (the module-level instance is ``sys_config``, also ``config.system``).
+    """
     # ============================== Arguments ==============================
     CONSTANTS: List[str] | str = field(
         default_factory=list,
-        metadata={"description": "Registered constants to search for when no runtime constants are provided."},
+        metadata={"description": "Registered constants to search for (names) when System.run is called without constants."},
     )
 
     # ============================== Printing and errors ==============================
     MODULE_ERROR_SHOW_TRACE: bool = field(
         default=True,
-        metadata={"description": "Whether stage-level module errors include full stack traces in logs."},
+        metadata={"description": "Whether errors caught by the stage modules (CatchErrorInModule) are logged with their stack trace. Read when the module classes are defined (at import), so set it before importing the modules."},
     )
     TQDM_CONFIG: Dict[str, Any] = field(
         default_factory=dict,
-        metadata={"description": "Progress-bar rendering options shared by SmartTQDM calls."},
+        metadata={"description": "Keyword arguments passed to every SmartTQDM progress bar. Set by __post_init__ (bar_format, ncols=100), which replaces any value given to the constructor."},
     )
     LOGGING_BUFFER_SIZE: int = field(
         default=150,
-        metadata={"description": "Width used by buffered log banners and separators."},
+        metadata={"description": "Width of the log banner lines (Logger.buffer_print)."},
     )
 
     # ============================== constant mapping ==============================
     USE_LIReC: bool = field(
         default=True,
-        metadata={"description": "Enable LIReC-backed identification when available."},
+        metadata={"description": "Passed by System to the search module as use_LIReC, which forwards it to its search methods."},
     )
 
     # ============================== optimization objective ==============================
@@ -47,6 +54,9 @@ class SystemConfig(Configurable):
     )
 
     def __post_init__(self):
+        """
+        Set ``TQDM_CONFIG`` to RD's progress-bar format (overwrites the constructor value).
+        """
         self.TQDM_CONFIG = {
             'bar_format': '{desc:<40}' + ' ' * 5 + '{bar} | {elapsed} {rate_fmt} ({percentage:.2f}%)',
             'ncols': 100
@@ -54,15 +64,15 @@ class SystemConfig(Configurable):
 
     DEFAULT_DIR_SUFFIX: str = field(
         default='tempdir',
-        metadata={"description": "Suffix that marks temporary export directories eligible for cleanup."},
+        metadata={"description": "After the search stage, EXPORT_SEARCH_RESULTS is removed when its extension (text after the last '.') equals this suffix and the directory is empty."},
     )
     EXPORT_CMFS: Optional[str] = field(
         default=None,
-        metadata={"description": "Optional directory path for exporting loaded CMFs before extraction."},
+        metadata={"description": "Directory for the loaded CMFs (per constant: <cmf>.json formatter files; cmfs.jsonl / cmf_families.jsonl) and their extracted shards (<cmf>__shards.jsonl). Shards are reloaded from here when System has no extractor, by extraction.LOAD_SHARD_CACHE, and to rebuild priorities. None = no export."},
     )
     EXPORT_ANALYSIS_PRIORITIES: Optional[str] = field(
         default=None,
-        metadata={"description": "Optional directory path for persisting analyzed shard priorities."},
+        metadata={"description": "Directory where the analysis stage writes each constant's prioritised shard ids (<const>/<cmf>.json). When System has no analyzers, priorities are read back from here (shards rebuilt from EXPORT_CMFS). None = not written."},
     )
     EXPORT_GRAPHS: str = field(
         default='graphs.tempdir',
@@ -76,11 +86,11 @@ class SystemConfig(Configurable):
     )
     EXPORT_SEARCH_RESULTS: str = field(
         default='search_results.tempdir',
-        metadata={"description": "Directory used by search stage to save discovered results and metadata."},
+        metadata={"description": "Directory of the per-shard trajectory records (<shard_id>.jsonl) written by the analysis and search stages. Kept across runs: stored attributes are reused (REUSE_POLICY)."},
     )
     EXPORT_SEARCH_RESULTS_FORMAT: str = field(
         default='pkl',
-        metadata={"description": "Format to save the discovered results and metadata ('pkl' or 'json')."},
+        metadata={"description": "Read only by the deprecated GeneticSearchMod (format of its result export: 'pkl' or 'json')."},
     )
     EXPORT_ANALYSIS_RESULTS: str = field(
         default='analysis_results.tempdir',
@@ -261,15 +271,15 @@ class SystemConfig(Configurable):
     )
     PATH_TO_SEARCHABLES: str = field(
         default='searchables.tempdir',
-        metadata={"description": "Default import directory for precomputed searchable shards."},
+        metadata={"description": "Not read by any code at present (no effect)."},
     )
     EXPORT_SEARCHABLES_FORMAT: str = field(
         default='pkl',
-        metadata={"description": "Format used to export/import extracted searchables ('pkl' or 'json')."},
+        metadata={"description": "Read only by System.__import_searchables, which nothing calls (no effect at present)."},
     )
     EXPORT_ANALYSIS_PRIORITIES_FORMAT: str = field(
         default='pkl',
-        metadata={"description": "Format used to export/import analysis priorities ('pkl' or 'json')."},
+        metadata={"description": "Not read by any code at present (no effect); priorities are always written as JSON."},
     )
 
 

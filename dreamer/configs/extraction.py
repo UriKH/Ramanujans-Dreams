@@ -1,3 +1,7 @@
+"""
+Configuration of the extraction stage (``config.extraction``): which shards of a CMF are found and how (exact
+lrs/MILP enumeration, heuristic ray shooting, or the legacy lattice scan), plus the start-point checks.
+"""
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -7,7 +11,7 @@ from .configurable import Configurable
 @dataclass
 class ExtractionConfig(Configurable):
     """
-    Extraction stage configurations
+    Extraction-stage configuration (the module-level instance is ``extraction_config``, also ``config.extraction``).
     """
     TRAJECTORY_CONSTRAINTS: Optional[Dict[str, int]] = field(
         default=None,
@@ -28,15 +32,15 @@ class ExtractionConfig(Configurable):
     )
     PARALLELIZE: bool = field(
         default=True,
-        metadata={"description": "Enable parallel shard extraction routines."},
+        metadata={"description": "Not read by any code at present (no effect); the extraction pools are sized by the *_WORKERS fields."},
     )
     INIT_POINT_MAX_COORD: int = field(
         default=2,
-        metadata={"description": "Maximum coordinate magnitude when searching for shard interior points."},
+        metadata={"description": "STRATEGY='legacy' only: the lattice scan for shard interior points covers coordinates in [-INIT_POINT_MAX_COORD, INIT_POINT_MAX_COORD] (shifted lattice)."},
     )
     IGNORE_DUPLICATE_SEARCHABLES: bool = field(
         default=False,
-        metadata={"description": "Skip duplicate searchables detected during extraction."},
+        metadata={"description": "Keep one shard per symmetry class: shards equivalent under the CMF family's symmetry (dreamer.extraction.v2.symmetry; the legacy scan uses pFq cone symmetries only) are dropped."},
     )
     STRATEGY: str = field(
         default="auto",
@@ -167,7 +171,7 @@ class ExtractionConfig(Configurable):
         metadata={
             "description": (
                 "Process count for the heuristic ray-shooting phases. 0 (default) = "
-                "all cores; 1 = in-process. Every ray batch / face subset draws "
+                "all allocated cores (dreamer.utils.allocation.available_cores); 1 = in-process. Every ray batch / face subset draws "
                 "from its own seeded stream and results merge in order, so the "
                 "found shards and witnesses are identical for any value."
             )
@@ -189,7 +193,7 @@ class ExtractionConfig(Configurable):
             "description": (
                 "Optional hard ceiling on samples processed by the heuristic "
                 "(safety cap).  None (default) = unlimited; the missing-mass "
-                "plateau and/or TIMEOUT_SECONDS govern instead.  Set a "
+                "plateau and/or HEURISTIC_TIMEOUT_SECONDS govern instead.  Set a "
                 "finite value only to bound a run regardless of saturation.  "
                 "Use HEURISTIC_TIMEOUT_SECONDS to time-budget the shoot instead."
             )

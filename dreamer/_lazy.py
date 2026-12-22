@@ -1,9 +1,9 @@
 """
 Lazy package exports (PEP 562).
 
-Package ``__init__`` modules used to import every submodule eagerly, so *any*
+Why: if package ``__init__`` modules imported every submodule eagerly, *any*
 ``import dreamer...`` — including the one a spawned pool worker does to unpickle
-its task function — loaded the whole package and its heavy optional
+its task function — would load the whole package and its heavy optional
 dependencies (pandas, numba, networkx, scipy.optimize, python-mip, ...):
 ~240 MB per worker against ~120 MB for what a trajectory computation needs.
 
@@ -21,7 +21,8 @@ from typing import Callable, Dict, List, Tuple
 
 
 def lazy_exports(package: str, exports: Dict[str, str]) -> Tuple[Callable, Callable, List[str]]:
-    """Build ``(__getattr__, __dir__, __all__)`` for a package.
+    """
+    Build ``(__getattr__, __dir__, __all__)`` for a package.
 
     :param package: The package's ``__name__``.
     :param exports: ``{name: "module.path"}`` for a submodule, or
@@ -30,6 +31,12 @@ def lazy_exports(package: str, exports: Dict[str, str]) -> Tuple[Callable, Calla
     :return: The module-level ``__getattr__``, ``__dir__`` and ``__all__``.
     """
     def __getattr__(name: str):
+        """
+        Import an exported name on first access and cache it on the package module.
+        :param name: The attribute requested from the package.
+        :raises AttributeError: When ``name`` is not an export.
+        :return: The submodule or attribute.
+        """
         target = exports.get(name)
         if target is None:
             raise AttributeError(f"module {package!r} has no attribute {name!r}")
@@ -41,6 +48,10 @@ def lazy_exports(package: str, exports: Dict[str, str]) -> Tuple[Callable, Calla
         return value
 
     def __dir__() -> List[str]:
+        """
+        List the package's attributes including the not-yet-imported exports.
+        :return: Sorted attribute names.
+        """
         import sys
         return sorted(set(vars(sys.modules[package])) | set(exports))
 

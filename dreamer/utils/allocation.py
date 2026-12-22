@@ -60,7 +60,11 @@ _UNIT_MB = {"b": 1 / 2**20, "kb": 1 / 1024, "mb": 1.0, "gb": 1024.0, "tb": 1024.
 # ---------------------------------------------------------------------------
 
 def scheduler(env: Optional[Dict[str, str]] = None) -> Optional[str]:
-    """Name of the batch scheduler this process runs under (``"pbs"``/``"slurm"``), else ``None``."""
+    """
+    Name of the batch scheduler this process runs under (``"pbs"``/``"slurm"``), else ``None``.
+    :param env: Environment to read (default ``os.environ``).
+    :return: ``"pbs"`` when ``$PBS_JOBID`` is set, ``"slurm"`` when ``$SLURM_JOB_ID`` is set, else None.
+    """
     env = os.environ if env is None else env
     if env.get("PBS_JOBID"):
         return "pbs"
@@ -70,7 +74,11 @@ def scheduler(env: Optional[Dict[str, str]] = None) -> Optional[str]:
 
 
 def _positive_int(value: Optional[str]) -> Optional[int]:
-    """``int(value)`` if it is a positive integer string, else ``None``."""
+    """
+    ``int(value)`` if it is a positive integer string, else ``None``.
+    :param value: A string (or None).
+    :return: The positive integer, or None.
+    """
     try:
         n = int(str(value).strip())
     except (TypeError, ValueError):
@@ -79,7 +87,11 @@ def _positive_int(value: Optional[str]) -> Optional[int]:
 
 
 def _slurm_cpus_per_node(value: Optional[str]) -> Optional[int]:
-    """First node's count from ``SLURM_JOB_CPUS_PER_NODE`` (e.g. ``"16"`` or ``"16(x2),8"``)."""
+    """
+    First node's count from ``SLURM_JOB_CPUS_PER_NODE`` (e.g. ``"16"`` or ``"16(x2),8"``).
+    :param value: The variable's value (or None).
+    :return: The first node's CPU count, or None.
+    """
     if not value:
         return None
     m = re.match(r"\s*(\d+)", value)
@@ -87,7 +99,11 @@ def _slurm_cpus_per_node(value: Optional[str]) -> Optional[int]:
 
 
 def scheduler_cores(env: Optional[Dict[str, str]] = None) -> Optional[int]:
-    """Cores the scheduler granted this job on this node, or ``None`` outside a job."""
+    """
+    Cores the scheduler granted this job on this node, or ``None`` outside a job.
+    :param env: Environment to read (default ``os.environ``).
+    :return: PBS ``$NCPUS``, or Slurm ``$SLURM_CPUS_PER_TASK`` / first node of ``$SLURM_JOB_CPUS_PER_NODE``.
+    """
     env = os.environ if env is None else env
     kind = scheduler(env)
     if kind == "pbs":
@@ -99,7 +115,10 @@ def scheduler_cores(env: Optional[Dict[str, str]] = None) -> Optional[int]:
 
 
 def affinity_cores() -> Optional[int]:
-    """Number of CPUs in this process' affinity mask (``None`` where unsupported, e.g. macOS)."""
+    """
+    Number of CPUs in this process' affinity mask.
+    :return: The mask size, or None where unsupported (e.g. macOS).
+    """
     try:
         return len(os.sched_getaffinity(0)) or None
     except (AttributeError, OSError):
@@ -111,16 +130,20 @@ def affinity_cores() -> Optional[int]:
 # ---------------------------------------------------------------------------
 
 def allocated_cores(env: Optional[Dict[str, str]] = None) -> int:
-    """Cores this process may use, ignoring ``system.TOTAL_CORES`` (see module docstring)."""
+    """
+    Cores this process may use, ignoring ``system.TOTAL_CORES`` (see module docstring).
+    :param env: Environment to read (default ``os.environ``).
+    :return: The smallest known of scheduler grant, affinity mask and ``os.cpu_count()`` (at least 1).
+    """
     known = [n for n in (scheduler_cores(env), affinity_cores(), os.cpu_count()) if n]
     return max(1, min(known)) if known else 1
 
 
 def available_cores() -> int:
-    """Core budget for the run's pools: ``system.TOTAL_CORES``, else :func:`allocated_cores`.
-
-    Single source of truth for every process pool (stage pools, eval pools,
-    extraction).  Floored at 1.
+    """
+    Core budget for the run's pools: ``system.TOTAL_CORES``, else :func:`allocated_cores`.
+    Single source of truth for every process pool (stage pools, eval pools, extraction).
+    :return: The number of cores, at least 1.
     """
     from dreamer.configs.system import sys_config
     total = getattr(sys_config, "TOTAL_CORES", None)
@@ -134,7 +157,11 @@ def available_cores() -> int:
 # ---------------------------------------------------------------------------
 
 def parse_pbs_size_mb(text: str) -> Optional[float]:
-    """Size in MB from a PBS size string (``"8gb"``, ``"8192mb"``, ``"1048576kb"``, ``"512"`` bytes)."""
+    """
+    Size in MB from a PBS size string (``"8gb"``, ``"8192mb"``, ``"1048576kb"``, ``"512"`` bytes).
+    :param text: The size string (binary units: 1 kb = 1024 b).
+    :return: Size in MB, or None when it does not parse.
+    """
     m = re.fullmatch(r"\s*(\d+)\s*([kmgt]?b)?\s*", str(text), re.I)
     if not m:
         return None
@@ -143,13 +170,21 @@ def parse_pbs_size_mb(text: str) -> Optional[float]:
 
 
 def parse_qstat_mem_mb(qstat_full: str) -> Optional[float]:
-    """``Resource_List.mem`` (MB) from ``qstat -f <jobid>`` output."""
+    """
+    ``Resource_List.mem`` (MB) from ``qstat -f <jobid>`` output.
+    :param qstat_full: Output of ``qstat -f``.
+    :return: Requested memory in MB, or None when absent.
+    """
     m = re.search(r"^\s*Resource_List\.mem\s*=\s*(\S+)", qstat_full, re.M)
     return parse_pbs_size_mb(m.group(1)) if m else None
 
 
 def _pbs_memory_mb(job_id: str) -> Optional[float]:
-    """The job's requested memory, read once with ``qstat -f`` (``None`` if unavailable)."""
+    """
+    The job's requested memory, read with ``qstat -f``.
+    :param job_id: The PBS job id.
+    :return: Memory in MB, or None if unavailable.
+    """
     try:
         out = subprocess.run(["qstat", "-f", job_id], capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
@@ -162,6 +197,9 @@ def scheduler_memory_mb(env: Optional[Dict[str, str]] = None) -> Optional[float]
 
     With the default environment the result is cached per process and exported
     to children in ``RD_ALLOCATED_MEMORY_MB``.
+
+    :param env: Environment to read (default ``os.environ``).
+    :return: Memory in MB (PBS ``Resource_List.mem``, Slurm ``$SLURM_MEM_PER_NODE`` or per-CPU × cores), or None.
     """
     global _mem_cache
     use_process_env = env is None
@@ -194,7 +232,10 @@ def scheduler_memory_mb(env: Optional[Dict[str, str]] = None) -> Optional[float]
 
 
 def allocated_memory_mb() -> Optional[float]:
-    """Memory budget for the run: ``system.MEMORY_LIMIT_MB``, else the scheduler's grant, else ``None``."""
+    """
+    Memory budget for the run: ``system.MEMORY_LIMIT_MB``, else the scheduler's grant, else ``None``.
+    :return: Budget in MB, or None (no budget: the machine's available memory applies).
+    """
     from dreamer.configs import config
     limit = getattr(config.system, "MEMORY_LIMIT_MB", None)
     if limit:
@@ -233,7 +274,10 @@ def limit_worker_threads() -> Dict[str, str]:
 
 
 def describe() -> str:
-    """One-line summary of the resolved allocation, for the run-start log."""
+    """
+    One-line summary of the resolved allocation, for the run-start log.
+    :return: E.g. ``scheduler=pbs cores=4 (scheduler=4, affinity=80, node=80) memory=8192 MB``.
+    """
     kind = scheduler() or "none"
     mem = allocated_memory_mb()
     return (

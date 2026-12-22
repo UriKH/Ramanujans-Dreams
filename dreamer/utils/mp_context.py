@@ -29,7 +29,11 @@ _preload_set = False
 
 
 def start_method() -> str:
-    """The start method pools should use (see module docstring)."""
+    """
+    The start method pools should use (see module docstring).
+    :raises ValueError: When ``system.POOL_START_METHOD`` names a method this platform lacks.
+    :return: ``system.POOL_START_METHOD``, or for ``"auto"`` ``"forkserver"`` on Linux and ``"spawn"`` elsewhere.
+    """
     from dreamer.configs import config
     choice = str(getattr(config.system, "POOL_START_METHOD", "auto") or "auto").lower()
     available = mp.get_all_start_methods()
@@ -50,6 +54,9 @@ def pool_context():
     the pool is the parallelism, and PBS sets ``OMP_NUM_THREADS`` to the whole
     allocation. It also hands the workers this process's result code version
     (:func:`dreamer.utils.run_environment.publish_result_code_version`), so all rows of a run agree.
+    With ``forkserver`` the server pre-imports the worker modules (set once per process).
+
+    :return: The ``multiprocessing`` context of :func:`start_method`.
     """
     global _preload_set
     from dreamer.utils.allocation import limit_worker_threads
@@ -86,6 +93,7 @@ def start_parent_watchdog(interval: float = 1.0) -> None:
     parent = os.getppid()
 
     def watch() -> None:
+        """Poll the parent pid; exit the process at once when it changed."""
         import time
         while True:
             time.sleep(interval)
