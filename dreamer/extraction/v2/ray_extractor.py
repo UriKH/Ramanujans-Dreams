@@ -1,7 +1,7 @@
 """
 Heuristic shard extractor -- *algebraic, vectorised* ray shooting.
 
-Spec: ``context/shard_extraction/FAST_RAY_SHOOTING_SPEC.md``.
+Spec: ``context/shard_extraction/FAST_RAY_SHOOTING_SPEC.md`` (main checkout).
 
 For each random integer direction ``v`` from the origin, the scalar
 "escape time" past every hyperplane is computed in closed form:
@@ -61,9 +61,10 @@ SignTuple = Tuple[int, ...]
 def _refine_worker(args):
     """Top-level (picklable) MILP refinement of one cell, for the pool.
 
-    Returns ``(key, point_or_None)``; ``None`` means the MILP found no
-    integer point (should not happen for a cell that already has a ray
-    witness, but the caller keeps the old witness if so).
+    :param args: ``(A, c, key)`` with ``key`` the cell's sign tuple.
+    :return: ``(key, point_or_None)``; ``None`` means the MILP found no
+        integer point (should not happen for a cell that already has a ray
+        witness, but the caller keeps the old witness if so).
     """
     A, c, key = args
     pt = find_integer_point(A, c, np.asarray(key, dtype=np.int64))
@@ -77,6 +78,9 @@ def integer_nullspace(A_sub: np.ndarray) -> List[np.ndarray]:
     divides out the gcd so each basis vector is primitive-integer.  An
     empty ``A_sub`` (no constraints) returns the standard basis -- the
     whole space is the nullspace.
+
+    :param A_sub: ``(k, D)`` integer matrix.
+    :return: List of primitive integer basis vectors (empty when the nullspace is ``{0}``).
     """
     d = A_sub.shape[1]
     if A_sub.shape[0] == 0:
@@ -105,6 +109,12 @@ def _shoot_from(
     finite ``t``; their sign at the witness is fixed by ``p`` instead.  This
     is exactly what lets face-aligned shooting reach the slab cells that
     share recession direction ``v`` -- sweeping ``p`` flips those signs.
+
+    :param p: Integer start point.
+    :param v: Integer direction.
+    :param A: Hyperplane matrix.
+    :param c: Hyperplane constants.
+    :return: The integer witness, or ``None``.
     """
     denom = A @ v                       # (N,)  A_i . v
     rhs = -(A @ p + c)                  # (N,)  -(A_i . p + c_i)
@@ -150,6 +160,10 @@ class _Budget:
     t_start: float = field(default_factory=time.time)
 
     def exhausted(self) -> bool:
+        """
+        Whether the deadline, the time budget or the ray cap is reached (sets ``cap_hit`` on the ray cap).
+        :return: ``True`` when the shoot must stop.
+        """
         now = time.time()
         if self.deadline is not None and now > self.deadline:
             return True
@@ -166,7 +180,11 @@ _PHASE_FACE = 1
 
 
 def _resolve_workers(workers: Optional[int]) -> int:
-    """``None``/``0`` → all allocated cores (:func:`dreamer.utils.allocation.available_cores`)."""
+    """
+    Resolve a worker count: ``None``/``0`` → all allocated cores (:func:`dreamer.utils.allocation.available_cores`).
+    :param workers: Requested count.
+    :return: A count ``>= 1``.
+    """
     if workers:
         return max(1, int(workers))
     from dreamer.utils.allocation import available_cores
@@ -177,12 +195,22 @@ _SHOOT_STATE: dict = {}
 
 
 def _shoot_init(extractor, A, c, base_seed) -> None:
-    """Pool initializer: keep the extractor, arrangement and base seed."""
+    """
+    Pool initializer: keep the extractor, arrangement and base seed.
+    :param extractor: The :class:`RayShootingExtractor` (pickled into the worker).
+    :param A: Hyperplane matrix.
+    :param c: Hyperplane constants.
+    :param base_seed: The extraction's base seed.
+    """
     _SHOOT_STATE.update(ex=extractor, A=A, c=c, base=base_seed)
 
 
 def _shoot_task(args):
-    """Worker task: one generic batch summary or one face subset's witnesses."""
+    """
+    Worker task: one generic batch summary or one face subset's witnesses.
+    :param args: ``(phase, index)``.
+    :return: The unit's result (see :meth:`_ShootRunner.ordered`).
+    """
     phase, index = args
     st = _SHOOT_STATE
     if phase == _PHASE_GENERIC:
@@ -203,12 +231,19 @@ class _ShootRunner:
     """
 
     def __init__(self, ex: "RayShootingExtractor", A: np.ndarray, c: np.ndarray, base_seed: int):
+        """
+        :param ex: The extractor whose units are computed (its ``workers`` and ``parallel_after_seconds`` apply).
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param base_seed: The extraction's base seed.
+        """
         self.ex, self.A, self.c, self.base = ex, A, c, base_seed
         self.workers = _resolve_workers(ex.workers)
         self.t_start = time.time()
         self.pool = None
 
     def _maybe_start_pool(self) -> None:
+        """Start the worker pool once ``parallel_after_seconds`` have passed (only when ``workers > 1``)."""
         if (
             self.pool is None
             and self.workers > 1
@@ -223,12 +258,19 @@ class _ShootRunner:
             )
 
     def _local(self, phase: int, index: int):
+        """Compute unit ``index`` of ``phase`` in this process."""
         if phase == _PHASE_GENERIC:
             return self.ex._generic_batch(self.A, self.c, self.base, index)
         return self.ex._face_subset(self.A, self.c, self.base, index)
 
     def ordered(self, phase: int, total: Optional[int]):
-        """Yield the units ``0, 1, 2, ...`` (``< total`` if given) of *phase* in order."""
+        """
+        Yield the units ``0, 1, 2, ...`` (``< total`` if given) of *phase* in order.
+        :param phase: ``_PHASE_GENERIC`` (units are ``(n_rays, summary)``) or ``_PHASE_FACE`` (units are witness
+            arrays).
+        :param total: Number of units, or ``None`` for an infinite stream.
+        :return: A generator of the units.
+        """
         from collections import deque
 
         index = 0            # next unit to yield
@@ -259,74 +301,6 @@ class _ShootRunner:
 class RayShootingExtractor(BaseExtractor):
     """
     Vectorised algebraic ray-shooting heuristic.
-
-    :param num_rays: Optional hard ceiling on the number of samples
-        processed (a safety cap).  ``None`` (default) = unlimited; the
-        missing-mass plateau and/or ``max_seconds`` govern instead.  Set a
-        finite value only to bound a run regardless of saturation.
-    :param max_seconds: Optional wall-clock budget (seconds) for the whole
-        shoot (all phases combined).  ``None`` (default) = no time cap.
-        This is the recommended primary limiter for high-D scans where the
-        space never saturates.
-    :param max_coord: Each ray direction / face-aligned offset is sampled
-        uniformly from ``[-max_coord, max_coord]^D``.
-    :param batch_size: Samples are processed in batches of this size; the
-        missing mass is assessed after each batch.
-    :param missing_mass: Stop a phase once its **missing-mass** estimate --
-        the Good-Turing ``f1 / n`` (fraction of samples that landed in a
-        cell seen exactly once) -- stays below this fraction for
-        ``plateau_patience`` consecutive batches.  This estimates the
-        probability that a fresh sample discovers a new cell, so it is
-        scale-invariant and robust to the "plateau then spike" failure of
-        a naive running-total ratio: a still-large reservoir keeps ``f1``
-        high and refuses to stop.  Default ``5e-4`` (stop at ~0.05% of
-        samples discovering new cells).  ``0`` disables early stopping.
-    :param plateau_patience: Number of *consecutive* sub-``missing_mass``
-        batches required before stopping a phase (default ``3``).  The
-        yield tail is lumpy, so a single low batch must not end the search.
-    :param seed: RNG seed for reproducibility.
-    :param face_aligned: When ``True``, run a second **face-aligned**
-        shooting phase after generic shooting to reach unbounded cells with
-        lower-dimensional recession cones (tubes/slabs) that origin rays
-        structurally miss.  Default ``False``.
-    :param face_subsets: Number of random hyperplane subsets to draw in the
-        face-aligned phase (each yields one or more nullspace directions).
-        Default ``200``.
-    :param face_offsets: Number of random integer start offsets to sweep
-        per nullspace direction.  Sweeping offsets flips the signs of the
-        subset's hyperplanes, enumerating the slab cells that share the
-        direction.  Default ``50``.
-    :param refine_witnesses: When ``True``, after discovery polish the ray
-        witnesses with the same MILP the exact extractor uses
-        (:func:`dreamer.extraction.v2.milp.find_integer_point`), which
-        returns the **L1-minimal** integer point of a cell.  To stay cheap
-        this is applied **selectively**: only cells whose ray witness has
-        ``L1 norm > refine_l1_threshold`` are recomputed.  Default
-        ``False`` keeps the solver-free fast path.
-    :param refine_l1_threshold: Only ray witnesses with L1 norm strictly
-        greater than this are refined (when ``refine_witnesses=True``).
-        ``0`` refines every cell.  Default ``50``.
-    :param refine_workers: Process count for the refinement MILPs (they are
-        independent per cell).  ``>1`` dispatches them across processes;
-        ``1`` (default) runs serially; ``None``/``0`` = all cores.
-    :param workers: Process count for the shooting phases.  ``None``/``0``
-        = all allocated cores (``system.TOTAL_CORES`` or the run's allocation); ``1``
-        (default) runs in-process.  Every ray batch / face subset draws from
-        its **own** seeded stream ``(seed, phase, index)`` and results are
-        merged strictly in index order, so the output is **identical for any
-        worker count**.
-    :param parallel_after_seconds: Start the worker pool only once the shoot
-        has run this long in-process (default ``3.0``) -- small arrangements
-        finish before paying the pool start-up.  Switching mid-phase does not
-        change the result (see ``workers``).
-    :param symmetry: Optional :class:`SymmetryStrategy` (canonical
-        teleportation).  When set, each witness is mapped into the
-        fundamental domain (``symmetry.apply``) before its cell signature
-        is taken, so symmetric shards collapse to one canonical
-        representative.  ``None`` (default) disables symmetry reduction.
-    :raises ValueError: For non-positive ``num_rays``/``max_coord``/
-        ``batch_size``/``max_seconds``/``face_subsets``/``face_offsets``, a
-        ``missing_mass`` outside ``[0, 1]``, or ``plateau_patience < 1``.
     """
 
     name = "heuristic"
@@ -355,6 +329,75 @@ class RayShootingExtractor(BaseExtractor):
         workers: Optional[int] = 1,
         parallel_after_seconds: float = 3.0,
     ):
+        """
+        :param num_rays: Optional hard ceiling on the number of samples
+            processed (a safety cap).  ``None`` (default) = unlimited; the
+            missing-mass plateau and/or ``max_seconds`` govern instead.  Set a
+            finite value only to bound a run regardless of saturation.
+        :param max_seconds: Optional wall-clock budget (seconds) for the whole
+            shoot (all phases combined).  ``None`` (default) = no time cap.
+            This is the recommended primary limiter for high-D scans where the
+            space never saturates.
+        :param max_coord: Each ray direction / face-aligned offset is sampled
+            uniformly from ``[-max_coord, max_coord]^D``.
+        :param batch_size: Samples are processed in batches of this size; the
+            missing mass is assessed after each batch.
+        :param missing_mass: Stop a phase once its **missing-mass** estimate --
+            the Good-Turing ``f1 / n`` (fraction of samples that landed in a
+            cell seen exactly once) -- stays below this fraction for
+            ``plateau_patience`` consecutive batches.  This estimates the
+            probability that a fresh sample discovers a new cell, so it is
+            scale-invariant and robust to the "plateau then spike" failure of
+            a naive running-total ratio: a still-large reservoir keeps ``f1``
+            high and refuses to stop.  Default ``5e-4`` (stop at ~0.05% of
+            samples discovering new cells).  ``0`` disables early stopping.
+        :param plateau_patience: Number of *consecutive* sub-``missing_mass``
+            batches required before stopping a phase (default ``3``).  The
+            yield tail is lumpy, so a single low batch must not end the search.
+        :param seed: RNG seed for reproducibility.
+        :param face_aligned: When ``True``, run a second **face-aligned**
+            shooting phase after generic shooting to reach unbounded cells with
+            lower-dimensional recession cones (tubes/slabs) that origin rays
+            structurally miss.  Default ``False``.
+        :param face_subsets: Number of random hyperplane subsets to draw in the
+            face-aligned phase (each yields one or more nullspace directions).
+            Default ``200``.
+        :param face_offsets: Number of random integer start offsets to sweep
+            per nullspace direction.  Sweeping offsets flips the signs of the
+            subset's hyperplanes, enumerating the slab cells that share the
+            direction.  Default ``50``.
+        :param refine_witnesses: When ``True``, after discovery polish the ray
+            witnesses with the same MILP the exact extractor uses
+            (:func:`dreamer.extraction.v2.milp.find_integer_point`), which
+            returns the **L1-minimal** integer point of a cell.  To stay cheap
+            this is applied **selectively**: only cells whose ray witness has
+            ``L1 norm > refine_l1_threshold`` are recomputed.  Default
+            ``False`` keeps the solver-free fast path.
+        :param refine_l1_threshold: Only ray witnesses with L1 norm strictly
+            greater than this are refined (when ``refine_witnesses=True``).
+            ``0`` refines every cell.  Default ``50``.
+        :param refine_workers: Process count for the refinement MILPs (they are
+            independent per cell).  ``>1`` dispatches them across processes;
+            ``1`` (default) runs serially; ``None``/``0`` = all cores.
+        :param workers: Process count for the shooting phases.  ``None``/``0``
+            = all allocated cores (``system.TOTAL_CORES`` or the run's allocation); ``1``
+            (default) runs in-process.  Every ray batch / face subset draws from
+            its **own** seeded stream ``(seed, phase, index)`` and results are
+            merged strictly in index order, so the output is **identical for any
+            worker count**.
+        :param parallel_after_seconds: Start the worker pool only once the shoot
+            has run this long in-process (default ``3.0``) -- small arrangements
+            finish before paying the pool start-up.  Switching mid-phase does not
+            change the result (see ``workers``).
+        :param symmetry: Optional :class:`SymmetryStrategy` (canonical
+            teleportation).  When set, each witness is mapped into the
+            fundamental domain (``symmetry.apply``) before its cell signature
+            is taken, so symmetric shards collapse to one canonical
+            representative.  ``None`` (default) disables symmetry reduction.
+        :raises ValueError: For non-positive ``num_rays``/``max_coord``/
+            ``batch_size``/``max_seconds``/``face_subsets``/``face_offsets``, a
+            ``missing_mass`` outside ``[0, 1]``, or ``plateau_patience < 1``.
+        """
         if num_rays is not None and num_rays <= 0:
             raise ValueError(f"num_rays must be positive or None, got {num_rays}")
         if max_seconds is not None and max_seconds <= 0:
@@ -408,6 +451,14 @@ class RayShootingExtractor(BaseExtractor):
         *,
         deadline: Optional[float] = None,
     ) -> ShardMapping:
+        """
+        Shoot rays (generic phase, then the face-aligned phase when enabled) and keep the smallest-L1 witness per
+        cell; optionally refine far-out witnesses with the MILP.
+        :param hyperplanes: Canonical hyperplanes; their order is the bit order of every encoding.
+        :param deadline: Optional wall-clock (``time.time()``) instant shared with ``max_seconds`` / ``num_rays``.
+        :return: A :data:`ShardMapping` of every cell reached.  Every witness lies past the last crossing of
+            its ray, so the rest of the ray stays in its cell and the cell is unbounded.
+        """
         if not hyperplanes:
             return {}
 
@@ -477,6 +528,12 @@ class RayShootingExtractor(BaseExtractor):
         The Good-Turing state (``counts``, ``stats``, ``low_streak``) is
         local to this call -- that is what makes stopping *per-strategy*:
         each phase judges saturation on its own sampling distribution.
+        :param batches: The phase's stream of ``(n_samples, summary)``.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param out: The global shard mapping (mutated).
+        :param budget: The shared budget (``shot`` is advanced).
+        :param l1_cache: Optional witness-L1 cache kept in sync with ``out``.
         """
         counts: Dict[SignTuple, int] = {}
         stats = _GTStats()
@@ -509,11 +566,24 @@ class RayShootingExtractor(BaseExtractor):
 
     @staticmethod
     def _batch_rng(base_seed: int, phase: int, index: int) -> np.random.Generator:
-        """Independent, reproducible stream for one batch / face subset."""
+        """
+        Independent, reproducible stream for one batch / face subset.
+        :param base_seed: The extraction's base seed.
+        :param phase: Phase id.
+        :param index: Unit index.
+        :return: A generator seeded by ``SeedSequence([base_seed, phase, index])``.
+        """
         return np.random.default_rng(np.random.SeedSequence([base_seed, phase, index]))
 
     def _generic_batch(self, A: np.ndarray, c: np.ndarray, base_seed: int, index: int):
-        """One generic origin-shot batch: ``(n_rays, summary)``."""
+        """
+        One generic origin-shot batch.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param base_seed: The extraction's base seed.
+        :param index: Batch index.
+        :return: ``(n_rays, summary)`` with the :meth:`_summarize` result.
+        """
         rng = self._batch_rng(base_seed, _PHASE_GENERIC, index)
         V = self._sample_rays(rng, A.shape[1], self.batch_size)
         return int(V.shape[0]), self._summarize(self._shoot(V, A, c), A, c)
@@ -526,6 +596,11 @@ class RayShootingExtractor(BaseExtractor):
         ``face_offsets`` random integer offsets ``p`` along ``v`` and ``−v``:
         a slab cell sharing ``v`` is unbounded at both ends, and a ray along
         ``v`` reaches only one of them.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param base_seed: The extraction's base seed.
+        :param index: Subset index.
+        :return: The witnesses.
         """
         rng = self._batch_rng(base_seed, _PHASE_FACE, index)
         N, D = A.shape
@@ -550,6 +625,10 @@ class RayShootingExtractor(BaseExtractor):
 
         :meth:`_run_phase` stops pulling once the phase saturates or the
         budget is hit, so the stream is simply abandoned.
+        :param A: Hyperplane matrix (unused; the runner holds it).
+        :param c: Hyperplane constants (unused; the runner holds them).
+        :param runner: The unit runner.
+        :return: A generator of ``(n_rays, summary)``.
         """
         yield from runner.ordered(_PHASE_GENERIC, total=None)
 
@@ -564,6 +643,10 @@ class RayShootingExtractor(BaseExtractor):
         (sign fixed by ``p``); the rest fix their sign by ``sign(A_i . v)``
         -- so sweeping ``p`` enumerates the slab cells sharing recession
         direction ``v``.  Terminates when the subsets are exhausted.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param runner: The unit runner.
+        :return: A generator of ``(n_witnesses, summary)``.
         """
         D = A.shape[1]
         buf = np.zeros((0, D), dtype=np.int64)
@@ -596,7 +679,12 @@ class RayShootingExtractor(BaseExtractor):
         old witness untouched, so refinement can only improve the map.
 
         When ``refine_workers > 1`` and there are enough cells to amortise
-        the pool, the (independent) MILPs are dispatched across processes.
+        the pool, the (independent) MILPs are dispatched across processes
+        (that path does not check ``deadline``).
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param out: The shard mapping (mutated).
+        :param deadline: Optional wall-clock deadline for the serial path.
         """
         to_refine = [
             key for key, pt in out.items()
@@ -624,7 +712,13 @@ class RayShootingExtractor(BaseExtractor):
         out: ShardMapping,
         keys: List[SignTuple],
     ) -> None:
-        """Refine ``keys`` across a process pool (each MILP is independent)."""
+        """
+        Refine ``keys`` across a process pool (each MILP is independent).
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param out: The shard mapping (mutated).
+        :param keys: The cells to refine.
+        """
         tasks = [(A, c, key) for key in keys]
         refine_workers = _resolve_workers(self.refine_workers)
         chunksize = max(1, len(tasks) // (refine_workers * 4))
@@ -657,6 +751,10 @@ class RayShootingExtractor(BaseExtractor):
         prevents "fat rays" -- e.g. ``(2, 4)`` and ``(1, 2)`` collapse
         to the same direction with witness magnitude halved, which
         cascades into faster trajectory walks downstream.
+        :param rng: Random generator.
+        :param d: Dimension.
+        :param n_rays: Rays to draw (fewer survive if all-zero rows persist after 8 rerolls).
+        :return: The primitive integer rays.
         """
         V = rng.integers(
             -self.max_coord, self.max_coord + 1, size=(n_rays, d), dtype=np.int64
@@ -701,6 +799,10 @@ class RayShootingExtractor(BaseExtractor):
           clipped to ``>= 1`` so a negative ``t_escape`` (all crossings
           behind origin) still steps forward along ``v`` rather than
           backwards.
+        :param V: ``(R, D)`` integer rays.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :return: ``(R', D)`` integer witnesses of the kept rays.
         """
         # (R, N) = (R, D) @ (D, N)
         M = V @ A.T
@@ -754,7 +856,13 @@ class RayShootingExtractor(BaseExtractor):
         When ``counts``/``stats`` are supplied, also maintain the phase's
         Good-Turing accumulator in O(1) per landed sample: a cell's first
         landing creates a singleton (``f1 += 1``); its second removes it
-        (``f1 -= 1``); ``n`` counts every landed sample.
+        (``f1 -= 1``); ``n`` counts every landed sample.  (Used only by tests.)
+        :param points: ``(R, D)`` integer witnesses.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
+        :param out: The shard mapping (mutated).
+        :param counts: Optional per-cell hit counts.
+        :param stats: Optional Good-Turing accumulator.
         """
         self._merge_summary(self._summarize(points, A, c), out, counts, stats)
 
@@ -770,6 +878,9 @@ class RayShootingExtractor(BaseExtractor):
         in batch order with :meth:`_merge_summary` is therefore exactly
         equivalent to feeding every point one by one in order.
 
+        :param points: ``(R, D)`` integer witnesses.
+        :param A: Hyperplane matrix.
+        :param c: Hyperplane constants.
         :return: ``(signs, witnesses, counts)`` -- ``(k, N)`` int8 sign rows,
             ``(k, D)`` int64 witnesses and ``(k,)`` int64 hit counts, one row
             per distinct cell, in order of each cell's first appearance.
@@ -828,6 +939,11 @@ class RayShootingExtractor(BaseExtractor):
         leaving 1 stops being one (``f1 -= 1``); ``n`` counts every landing.
         Because ``f1`` depends only on the final per-cell counts, folding a
         batch's counts at once equals folding its points one by one.
+        :param summary: ``(signs, witnesses, counts)`` from :meth:`_summarize`.
+        :param out: The shard mapping (mutated).
+        :param counts: Optional per-cell hit counts.
+        :param stats: Optional Good-Turing accumulator.
+        :param l1_cache: Optional witness-L1 cache.
         """
         signs, witnesses, hits = summary
         if signs.shape[0] == 0:
