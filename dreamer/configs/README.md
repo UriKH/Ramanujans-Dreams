@@ -245,7 +245,7 @@ See the [graphing README](../graphing/README.md) for what each artefact means.
 | `GENERATE_LOGS` / `LOG_FILENAME` | Enable + locate the debug log file. |
 | `PROFILE` / `PROFILE_SUMMARY` | Per-timer profiling output. |
 | `WATCHDOG_ENABLED` / `WATCHDOG_*_SECONDS` | Hang-detection warnings for long-running trajectory/attribute computations. |
-| `EXCEPTION_SHOW_TRACE` / `DEBUG_SHOW_TRACE` | Include stack traces in logs. |
+| `EXCEPTION_SHOW_TRACE` / `DEBUG_SHOW_TRACE` | Attach the traceback to exception-level / debug-level log lines written while an exception is being handled (both default `False`; debug lines need `GENERATE_LOGS`). |
 
 ## `monitor`
 

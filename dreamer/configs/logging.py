@@ -29,11 +29,11 @@ class LogConfig(Configurable):
     )
     EXCEPTION_SHOW_TRACE: bool = field(
         default=False,
-        metadata={"description": "Attach the traceback when the deprecated Searchable trajectory computation logs an exception."},
+        metadata={"description": "Attach the traceback to every exception-level log line written while an exception is being handled (Logger.log; also the deprecated Searchable trajectory computation)."},
     )
     DEBUG_SHOW_TRACE: bool = field(
         default=False,
-        metadata={"description": "Not read by any code at present (no effect)."},
+        metadata={"description": "Attach the traceback to every debug-level log line written while an exception is being handled (Logger.log; debug lines go to the log file only, so this needs GENERATE_LOGS)."},
     )
     WATCHDOG_ENABLED: bool = field(
         default=True,

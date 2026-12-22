@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import platform
+import sys
 import threading
 from enum import Enum, auto
 from contextlib import contextmanager
@@ -363,7 +364,9 @@ class Logger:
         ``GENERATE_LOGS``; ``fatal`` logs at CRITICAL with the stack and exits the process (``exit(1)``).
         :param msg_prefix: Text put before the message (e.g. ``'\n'``).
         :param in_function: Append `` in <name of the function that created the Logger>``.
-        :param add_stack_trace: Attach the current exception's traceback (``debug`` and ``exception`` levels).
+        :param add_stack_trace: Attach the current exception's traceback (``debug`` and ``exception`` levels). Without
+        it, the traceback is still attached while an exception is being handled when ``logging.DEBUG_SHOW_TRACE``
+        (``debug``) or ``logging.EXCEPTION_SHOW_TRACE`` (``exception``) is on.
         """
         self.__class__._ensure_backend_configured()
         if not self.condition:
@@ -376,7 +379,9 @@ class Logger:
         match self.level:
             case Logger.Levels.debug:
                 if logging_config.GENERATE_LOGS:
-                    sys_logger.debug(final_msg, exc_info=add_stack_trace)
+                    sys_logger.debug(
+                        final_msg, exc_info=self._attach_trace(add_stack_trace, logging_config.DEBUG_SHOW_TRACE)
+                    )
             case Logger.Levels.message:
                 sys_logger.log(MESSAGE_LEVEL, final_msg)
             case Logger.Levels.info:
@@ -384,10 +389,22 @@ class Logger:
             case Logger.Levels.warning:
                 sys_logger.warning(final_msg)
             case Logger.Levels.exception:
-                sys_logger.error(final_msg, exc_info=add_stack_trace)
+                sys_logger.error(
+                    final_msg, exc_info=self._attach_trace(add_stack_trace, logging_config.EXCEPTION_SHOW_TRACE)
+                )
             case Logger.Levels.fatal:
                 sys_logger.critical(f"{final_msg} in {self.calling_function_name} -> exiting", exc_info=True)
                 exit(1)
+
+    @staticmethod
+    def _attach_trace(add_stack_trace: bool, show_trace_flag: bool) -> bool:
+        """
+        Decide whether a log line gets the current exception's traceback.
+        :param add_stack_trace: The caller asked for the traceback explicitly.
+        :param show_trace_flag: The level's config flag (``DEBUG_SHOW_TRACE`` / ``EXCEPTION_SHOW_TRACE``).
+        :return: True when asked explicitly, or when the flag is on and an exception is being handled.
+        """
+        return bool(add_stack_trace) or (bool(show_trace_flag) and sys.exc_info()[0] is not None)
 
     @staticmethod
     def log_exec(func):
