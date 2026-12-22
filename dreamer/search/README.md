@@ -113,7 +113,6 @@ matches); also `on a cached walk`, `failed`, `outside the cone` when non-zero.
 | `searchers/` | The **stage modules** (one per method) — the external interface wired into `System`: `hedgehog_scan_mod.py`, `small_angle_mod.py`, `genetic_search_mod.py`, `annealing_mod.py`, `gradient_ascent_mod.py`, `spsa_adam_mod.py`, plus the shared `micro_climb_finalize.py` and `shard_concurrency.py` (concurrent shard scheduler, used by simulated annealing). |
 | `methods/` | The **algorithms** themselves. `hedgehog_scan.py` (the `SerialSearcher` reused by analysis), and one sub-package per optimiser: `small_angle/`, `genetic_search/`, `annealing/`, `gradient_ascent/`. |
 | `methods/flatland/` | Shared direction-space machinery: `geometry.py`, `lattice.py`, `seed.py`, `discrete_local_max.py`, `evaluator.py`, `parallel_eval.py`. |
-| `errors.py` | Search-specific exceptions (e.g. `SearchStalled`). |
 
 > Note: `methods/genetic.py` + `searchers/genetic_mod.py` are a legacy (V1)
 > genetic searcher kept for reference; the pipeline uses `GeneticSearchModV2`.

@@ -2,7 +2,7 @@
 Legacy GA searcher module (deprecated; use :class:`GeneticSearchModV2`).
 """
 import os
-from typing import List, Optional, Callable
+from typing import List
 
 from dreamer.configs.system import sys_config
 from dreamer.search.methods.genetic import GeneticSearchMethod
