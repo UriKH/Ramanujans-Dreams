@@ -39,8 +39,8 @@ class Constant:
     def value_mpmath(self):
         """
         The mpmath value of the constant: the explicit ``value_mpmath`` if one was given, otherwise the sympy value
-        evaluated with mpmath at the current precision (computed once and cached). If the conversion fails, a
-        warning is printed and ``mpf(0)`` is returned.
+        evaluated with mpmath at the current precision (computed once and cached).
+        :raises ValueError: When the sympy value cannot be evaluated with mpmath.
         :return: The mpmath value of the constant.
         """
         if hasattr(self, '_explicit_mpmath'):
@@ -48,8 +48,7 @@ class Constant:
         try:
             return sp.lambdify([], self.value_sympy, modules=['mpmath'])()
         except Exception as e:
-            print(f"Warning: Could not auto-convert {self.name} to mpmath. Error: {e}")
-            return mp.mpf(0)
+            raise ValueError(f"Could not convert constant {self.name} to mpmath: {e}") from e
 
     def __mul__(self, other):
         """

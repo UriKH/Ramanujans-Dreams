@@ -72,3 +72,11 @@ def test_sqrt_and_power_register_once():
     assert sqrt(pi) is sqrt(pi) is Constant.get_constant("sqrt(pi)")
     assert power(pi, 3) is power(pi, 3) is Constant.get_constant("pi^3")
     assert power(pi, 3).value_sympy == sp.pi ** 3
+
+
+def test_value_mpmath_failed_conversion_raises():
+    """A sympy value mpmath cannot evaluate raises a ValueError naming the constant instead of returning 0
+    (R72 I9)."""
+    c = Constant("_test_unconvertible", sp.Function("f")(1))   # undefined function: lambdify fails
+    with pytest.raises(ValueError, match="_test_unconvertible"):
+        c.value_mpmath
