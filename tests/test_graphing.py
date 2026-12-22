@@ -176,3 +176,16 @@ class TestGrapherIO:
         files = os.listdir(str(tmp_path / "out"))
         assert "bumpiness.csv" in files
         assert any(f.startswith("hist_delta_") for f in files)
+
+
+def test_graph_file_names_stay_short_for_big_shards(tmp_path):
+    """A 6F5 / 8F7 shard encoding has ~73 signs: the graph file name must stay within the filesystem limit, be
+    deterministic, and distinct encodings must get distinct names (R80: 'File name too long' killed the graph stage)."""
+    from dreamer.graphing.grapher import _safe
+    enc_a = "(" + ", ".join(["1", "-1"] * 37) + ")"
+    enc_b = "(" + ", ".join(["-1", "1"] * 37) + ")"
+    name_a = f"hist_delta__{_safe('pFq_6_5_1__0_0_0_0_0_0_0_0_0_0_0__4ed4420b6d70c303')}__{_safe('zeta-5')}__shard_{_safe(enc_a)}.png"
+    assert len(name_a) <= 200
+    assert _safe(enc_a) == _safe(enc_a) and _safe(enc_a) != _safe(enc_b)
+    (tmp_path / name_a).write_bytes(b"x")                     # the filesystem accepts it
+    assert _safe("short_name") == "short_name"               # short names unchanged
