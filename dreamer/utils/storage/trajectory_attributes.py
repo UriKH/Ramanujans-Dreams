@@ -6,7 +6,6 @@ fingerprint, and :func:`build_trajectory_dtos`, which turns a handler into one s
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 from functools import cached_property
@@ -15,7 +14,7 @@ from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 import sympy as sp
 from sympy.abc import n
 
-from ramanujantools import LinearRecurrence, Matrix, Limit, linear_recurrence
+from ramanujantools import LinearRecurrence, Matrix, Limit
 from dreamer.utils.constants.high_precision import delta_from_error, high_precision, log_of_integer, resolved_error
 from dreamer.utils.constants.constant import is_joint_value
 from dreamer.utils.logger import Logger
@@ -1046,13 +1045,8 @@ class TrajectoryAttributesHandler:
         """
         def _build():
             """Builds the recurrence from the unsimplified typed matrix."""
-            # sp.cancel() commented out: LinearRecurrence extracts recurrence
-            # coefficients correctly from the unsimplified symbolic matrix.
-            # Re-enable here if symbolic simplification is needed for Tier-2 attributes.
-            # if hasattr(tmat, 'applyfunc'):
-            #     tmat = tmat.applyfunc(sp.cancel)
-            # elif hasattr(tmat, 'matrix'):
-            #     tmat.matrix = tmat.matrix.applyfunc(sp.cancel)
+            # No sp.cancel() here: LinearRecurrence extracts recurrence coefficients correctly from the
+            # unsimplified symbolic matrix.
             return LinearRecurrence(self.trajectory_matrix_typed)
         return self.__get("linear_recurrence", _build)
 
@@ -1959,13 +1953,13 @@ class TrajectoryAttributesHandler:
         return all(diff < search_config.LIMIT_DIFF_ERROR_BOUND for diff in diffs), limits
 
     def precision_at(self, depth: Optional[int] = None) -> int:
-        # TODO: just compute the error (log())
         """
         Number of correct decimal digits at the given depth, from ``Limit.precision()`` (which compares the last two
         walk steps).
         :param depth: Walk depth (default: the handler's walk depth).
         :return: The digits, or None when the trajectory is not identified or the walk fails.
         """
+        # TODO: just compute the error (log())
         depth = depth or self._depth
         def compute():
             """The first Limit's precision, or None."""

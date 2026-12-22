@@ -11,7 +11,7 @@ neither has to import the other.
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Optional
+from typing import Dict
 
 import sympy as sp
 from ramanujantools import Position

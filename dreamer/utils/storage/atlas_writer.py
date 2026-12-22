@@ -36,7 +36,6 @@ from dreamer.utils.constants.constant import Constant
 from dreamer.utils.storage.dtos import CmfDTO, CmfFamilyDTO, ShardDTO
 from dreamer.utils.storage.trajectory_attributes import (
     _pq_to_jsonsafe,
-    _stable_id,
     derive_cmf_and_shard_ids,
 )
 from dreamer.utils.types import CMFData

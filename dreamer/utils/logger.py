@@ -5,7 +5,6 @@ above go to the console (through ``Logger.print_func``, so tqdm bars are not bro
 monitor (``dreamer.utils.monitoring``) adds its own handler to copy log lines and structured events into the run's
 event log.
 """
-import functools
 import time
 import inspect
 import logging
@@ -21,7 +20,6 @@ from dreamer.configs.logging import logging_config
 
 # Custom level between INFO (20) and WARNING (30) for plain messages (printed without a "[LEVEL]" prefix).
 MESSAGE_LEVEL = 25
-INFORM_LEVEL = 26
 logging.addLevelName(MESSAGE_LEVEL, "MESSAGE")
 
 
@@ -405,29 +403,6 @@ class Logger:
         :return: True when asked explicitly, or when the flag is on and an exception is being handled.
         """
         return bool(add_stack_trace) or (bool(show_trace_flag) and sys.exc_info()[0] is not None)
-
-    @staticmethod
-    def log_exec(func):
-        """
-        Decorator: log entry to and exit from ``func`` (with its run time) at debug level.
-        :param func: The function to wrap.
-        :raises Exception: When ``func`` is not callable.
-        :return: The wrapped function.
-        """
-        if not callable(func):
-            raise Exception('Function is not callable, bad decorator')
-
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            """Call ``func`` between an entry and an exit debug line."""
-            Logger(f'-> Entered: {func.__name__}', Logger.Levels.debug).log()
-            start = time.time()
-            res = func(*args, **kwargs)
-            end = time.time()
-            Logger(f'<- Exited: {func.__name__} [in {end - start:.6f} seconds]', Logger.Levels.debug).log()
-            return res
-
-        return wrapper
 
     @staticmethod
     def buffer_print(total: int, text: str, char: str):

@@ -206,7 +206,6 @@ def measured_worker_baseline_mb() -> float:
     """
     global _measured_worker_mb
     if _measured_worker_mb is None:
-        import multiprocessing as mp
         from concurrent.futures import ProcessPoolExecutor
         try:
             from dreamer.utils.mp_context import pool_context

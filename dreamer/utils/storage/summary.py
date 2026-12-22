@@ -143,13 +143,12 @@ def _finite_float(v) -> Optional[float]:
 # CMF metadata sidecar
 # ---------------------------------------------------------------------------
 
-def _load_cmf_metadata(export_cmfs_root: Optional[str], constant_name: str) -> Dict[str, dict]:
+def _load_cmf_metadata(export_cmfs_root: Optional[str]) -> Dict[str, dict]:
     """
     Reads the CMF records from the flat ``<root>/cmfs.jsonl``.
     Empty when the file or directory is missing — the summary then shows only the per-shard data with no family /
     shift annotations.
     :param export_cmfs_root: The ``EXPORT_CMFS`` root, or None.
-    :param constant_name: Unused (all CMFs are stored together in one file).
     :return: ``{cmf_id: cmf_dict}``.
     """
     if not export_cmfs_root:
@@ -583,7 +582,7 @@ def build_summary_markdown(
 
     sections: List[str] = []
     for const_name in sorted(data.keys()):
-        cmf_metadata = _load_cmf_metadata(export_cmfs_root, const_name)
+        cmf_metadata = _load_cmf_metadata(export_cmfs_root)
         sections.append(
             _render_per_constant_section(
                 const_name, data[const_name], cmf_metadata, label
