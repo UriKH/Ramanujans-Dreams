@@ -1,3 +1,4 @@
+"""Legacy serial-scan analyzer (deprecated; use :class:`AnalyzerModV1`)."""
 from dreamer.extraction import shard
 from dreamer.utils.schemes.analysis_scheme import AnalyzerScheme
 from dreamer.utils.schemes.searchable import Searchable
@@ -20,7 +21,8 @@ analysis_config = config.analysis
 class Analyzer(AnalyzerScheme):
     """
     The analyzer is an implementation of a method to perform a small search of sorts and
-    prioritize the Shards according to relevance.
+    prioritize the Shards according to relevance. Deprecated: constructing it emits a deprecation warning;
+    use :class:`~dreamer.analysis.analyzers.serial_scan.analyzer_mod.AnalyzerModV1`.
     """
 
     def __init__(self, const: Constant, shards: List[Shard]):
@@ -34,8 +36,9 @@ class Analyzer(AnalyzerScheme):
 
     def search(self) -> Dict[Shard, DataManager]:
         """
-        Preforms a small search inside the shards
-        :return: The results per shard
+        Performs a small search inside every shard (from its interior point) and keeps the shards whose
+        identified share exceeds ``analysis.IDENTIFY_THRESHOLD`` and that have a best delta.
+        :return: The search results of the kept shards.
         """
         managers = {}
 
@@ -99,7 +102,8 @@ class Analyzer(AnalyzerScheme):
         """
         Prioritizes the searchables according to how big is their delta and the CMF dimension
         :param managers: A mapping from a searchable to its search result.
-        :param ranks: Number of delta ranks (we divide the interval [-1, 0^+] into #ranks).
+        :param ranks: Number of delta ranks (we divide the interval [-1, 0] into ``ranks`` equal parts). A value
+            below 3 is only logged; it is still used as given.
         :return: A mapping from searchables to their prioritization object:
             ``{'delta_rank':<rank>,'dim':<searchable-dim>}``
         """
@@ -108,6 +112,13 @@ class Analyzer(AnalyzerScheme):
                    'continuing to prevent data loss', Logger.Levels.exception).log()
 
         def match_rank(n: int, num):
+            """
+            1-based index of the first boundary of ``-1, -1 + 1/n, …, 0`` that is ``>= num`` (binary search);
+            ``n + 1`` when ``num > 0``.
+            :param n: Number of ranks.
+            :param num: The delta.
+            :return: The rank, in ``1 … n + 1``.
+            """
             step = 1 / n
             ranks = [-1 + k * step for k in range(n + 1)]
             left = 0
