@@ -1,7 +1,11 @@
-"""Discrete orthogonal-neighbour hill-climb — the lattice local-maximum certificate.
+"""
+Discrete orthogonal-neighbour hill-climb — the lattice local-maximum certificate.
 
-Shared by the gradient-based flatland search methods (Gradient Ascent, Hybrid
-SPSA).  A continuous / stochastic ascent realises each direction through
+:func:`discrete_hill_climb` ends the gradient-based flatland search methods
+(Gradient Ascent, Hybrid SPSA); :func:`discrete_micro_climb` /
+:func:`parallel_micro_climb` are the micro-hill-climb finalization run after any
+search method (``dreamer.search.searchers.micro_climb_finalize``).  Scores are the
+signed active objective (δ by default; "δ" below).  A continuous / stochastic ascent realises each direction through
 :func:`snap_to_trajectory`, so its objective ``δ(snap(d))`` is piecewise-constant
 on the integer lattice: when the continuous loop stops, the returned trajectory
 is only a *true* local maximum **at the lattice resolution** if no minimal integer
@@ -34,7 +38,8 @@ def orthogonal_neighbours(
     max_norm: float,
     traj_norm: str,
 ) -> List[np.ndarray]:
-    """Return the in-cone, length-capped ``±1`` orthogonal neighbours of ``z``.
+    """
+    Return the in-cone, length-capped ``±1`` orthogonal neighbours of ``z``.
 
     Builds the ``2·d_flat`` candidates (one coordinate ``±1``, a *raw* minimal
     integer step — not GCD-reduced — so the move is the smallest faithful lattice
@@ -66,7 +71,8 @@ def evaluate_neighbours(
     eval_ctx: dict,
     pool=None,
 ) -> List[Tuple[float, bool]]:
-    """Evaluate a neighbour batch, optionally across a per-shard process pool.
+    """
+    Evaluate a neighbour batch, optionally across a per-shard process pool.
 
     :param neighbours: Admissible neighbour vectors.
     :param eval_ctx: Evaluation context for :func:`evaluate_in_flatland`.
@@ -90,11 +96,12 @@ def discrete_hill_climb(
     pool=None,
     on_local_max: Optional[Callable[[np.ndarray, float], None]] = None,
 ) -> Tuple[np.ndarray, float]:
-    """Greedily climb the ``2·d_flat`` minimal integer neighbours until a local max.
+    """
+    Greedily climb the ``2·d_flat`` minimal integer neighbours until a local max.
 
     Repeatedly evaluates the in-cone, length-capped orthogonal neighbours of
-    ``cur_z`` and moves to the strictly-best one (δ greater than the current by
-    more than ``improve_threshold``).  When no neighbour strictly improves, ``cur_z``
+    ``cur_z`` and moves to the best identified one that beats the current δ by
+    more than ``improve_threshold``.  When no neighbour strictly improves, ``cur_z``
     is the true discrete local maximum at the lattice resolution and the climb stops.
 
     Calling this once at the end of an ascent is the local-maximum *certificate*:
@@ -112,7 +119,8 @@ def discrete_hill_climb(
         better (a neighbour must beat ``cur_delta`` by more than this to be taken).
     :param pool: Optional per-shard process pool for the neighbour batch.
     :param on_local_max: Optional callback ``(z, delta)`` invoked once when the
-        discrete local maximum is reached (for caller-specific logging).
+        discrete local maximum is reached (for caller-specific logging); not called
+        when the climb stops because no admissible neighbour exists.
     :return: ``(z, delta)`` at the discrete local maximum.
     """
     while True:
@@ -139,7 +147,8 @@ def discrete_hill_climb(
 
 
 def primitive_ray_key(z: np.ndarray, geom: FlatlandGeometry) -> Tuple[int, ...]:
-    """Canonical identity of the trajectory ``z`` realises: its primitive real ray.
+    """
+    Canonical identity of the trajectory ``z`` realises: its primitive real ray.
 
     δ depends only on a trajectory's *ray angle*, so scaled copies (``z`` and
     ``2z``) and any two flatland vectors mapping to the same GCD-reduced real
@@ -155,7 +164,8 @@ def primitive_ray_key(z: np.ndarray, geom: FlatlandGeometry) -> Tuple[int, ...]:
 
 
 def doublings_to_resolution(center_len: float, max_norm: float) -> int:
-    """Number of angular-resolution-doubling levels to reach the max-length cap.
+    """
+    Number of angular-resolution-doubling levels to reach the max-length cap.
 
     The probe ``2^j · center ± e_i`` deviates from ``center`` by an angle
     ``≈ 1/(2^j · |center|)``; the lattice cannot resolve a finer angle than
@@ -181,7 +191,8 @@ def resolution_probe_rays(
     traj_norm: str,
     visited: Optional[Set[Tuple[int, ...]]] = None,
 ) -> List[np.ndarray]:
-    """Phase-B angular-resolution probes for the center ``z`` — the full fan.
+    """
+    Phase-B angular-resolution probes for the center ``z`` — the full fan.
 
     Sweeps the doubling levels ``j = 1 … K`` (``K`` from
     :func:`doublings_to_resolution`, i.e. up to the **max-length resolution**) and,
@@ -252,7 +263,8 @@ def discrete_micro_climb(
     visited: Optional[Set[Tuple[int, ...]]] = None,
     on_local_max: Optional[Callable[[np.ndarray, float], None]] = None,
 ) -> Tuple[np.ndarray, float]:
-    """Discrete micro-hill-climb with angular resolution doubling (Phase A + B).
+    """
+    Discrete micro-hill-climb with angular resolution doubling (Phase A + B).
 
     The lattice endgame run as the assurance finalization of *any* search method:
 
@@ -344,7 +356,8 @@ def discrete_micro_climb(
 # ---------------------------------------------------------------------------
 
 class _Climb:
-    """Mutable per-anchor state for :func:`parallel_micro_climb`.
+    """
+    Mutable per-anchor state for :func:`parallel_micro_climb`.
 
     Advanced one *round* at a time so many climbs can share a single evaluation
     batch.  Mirrors :func:`discrete_micro_climb`: phase ``"A"`` is the greedy ±1
@@ -356,6 +369,11 @@ class _Climb:
     __slots__ = ("center", "delta", "phase", "visited", "done")
 
     def __init__(self, center: np.ndarray, delta: float):
+        """
+        Start a climb in phase A at the anchor.
+        :param center: Anchor flatland vector.
+        :param delta: Score at the anchor.
+        """
         self.center = center
         self.delta = delta
         self.phase = "A"
@@ -370,11 +388,18 @@ def _advance_climb(
     geom: FlatlandGeometry,
     improve_threshold: float,
 ) -> None:
-    """Advance one climb by a single round from its candidates' ``(δ, identified)``.
+    """
+    Advance one climb by a single round from its candidates' ``(δ, identified)``.
 
     Exactly the per-step logic of :func:`discrete_hill_climb` (phase A) and the
     Phase-B body of :func:`discrete_micro_climb` (phase B), applied to one round's
-    worth of already-evaluated candidates.
+    worth of already-evaluated candidates.  Updates *c* in place.
+
+    :param c: The climb to advance.
+    :param cands: The candidates evaluated for it this round (±1 neighbours or the fan).
+    :param results: ``(δ, identified)`` per candidate, aligned with *cands*.
+    :param geom: Flatland geometry (for primitive-ray keys).
+    :param improve_threshold: Minimum δ gain for a move to count as better.
     """
     if c.phase == "A":
         best_z, best_delta = c.center, c.delta
@@ -409,7 +434,8 @@ def parallel_micro_climb(
     improve_threshold: float,
     pool=None,
 ) -> List[Tuple[np.ndarray, float]]:
-    """Micro-climb many anchors concurrently — one saturated batch per round.
+    """
+    Micro-climb many anchors concurrently — one saturated batch per round.
 
     Semantically identical to calling :func:`discrete_micro_climb` on each anchor
     with its own fresh ``visited`` set: every climb's move depends only on its own

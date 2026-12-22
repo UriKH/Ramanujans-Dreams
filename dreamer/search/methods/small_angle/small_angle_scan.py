@@ -1,7 +1,7 @@
 """
 Small Angle Search — per-shard local hill-climb on the trajectory *direction*.
 
-See ``context/SEARCH_ALGORITHMS.md``.  The method:
+The method:
 
 0. Conditions the shard into flatland space (:class:`FlatlandGeometry`).
 1. Draws a small reservoir of candidate trajectories from the shard sampler,
@@ -10,31 +10,27 @@ See ``context/SEARCH_ALGORITHMS.md``.  The method:
    :class:`NoInitialIdentification` is raised (caught by the module).
 2. Computes δ for the current direction (attributes are computed in the *real*
    shard space).
-3. Probes the ±1 perturbations of each flatland coordinate; keeps those that
-   stay inside the shard cone and re-centers on the best δ.
-4. If no perturbation stays inside, doubles the trajectory length (no GCD
-   reduction) and retries.  Stops at ``SA_MAX_DEPTH`` iterations or after
-   ``SA_PATIENCE`` iterations without δ improvement above ``SA_IMPROVE_THRESHOLD``.
+3. Probes the raw ±1 perturbations of each flatland coordinate; keeps those that
+   stay inside the shard cone and re-centers on the best δ (even when it is not
+   an improvement).
+4. If no perturbation stays inside (or every walk failed), doubles the trajectory
+   length (no GCD reduction) and retries, at most ``SA_MAX_DOUBLINGS`` times in a
+   row.  Stops at ``SA_MAX_DEPTH`` iterations or after ``SA_PATIENCE`` iterations
+   without δ improvement of at least ``SA_IMPROVE_THRESHOLD``.
 
 This method is iterative/stateful (δ at one step decides the next), so unlike the
-hedgehog searcher it computes δ inline via :class:`TrajectoryAttributesHandler`
-and pushes one DTO per evaluated trajectory to an injected ``sink`` callable.
+hedgehog searcher it computes δ inline (:func:`evaluate_in_flatland`) and pushes
+one ``(trajectory, constant)`` DTO per newly evaluated trajectory to an injected
+``sink`` callable.
 
-Walk-reuse
-----------
-The expensive step is building ``TrajectoryAttributesHandler`` (the matrix walk).
-Once a handler is built its walk matrices are cached internally; calling
-``compute_for_constant(B)`` on the same handler is cheap.  :meth:`_evaluate`
-therefore accepts an optional *handler_cache* dict (keyed by ``trajectory_id``)
-shared across all per-constant climbs for the same shard.  This means:
-
-* Within a single run, if constant-A's climb evaluates trajectory T and constant-
-  B's climb later encounters T, the walk is **not** repeated — ``compute_for_constant``
-  is called on the already-built handler, and a merged DTO (containing both
-  constants' Tier-1 data) is emitted so the JSONL record is complete.
-
-* Across runs (from JSONL): if the flat ``(trajectory, constant)`` row for this
-  constant already carries its ``delta`` it is returned immediately, no handler built.
+Walk-reuse (see :func:`evaluate_in_flatland`)
+---------------------------------------------
+* Across runs (from the store): if the flat ``(trajectory, constant)`` row for
+  this constant is fresh and already carries the objective, it is scored
+  immediately, no handler built.
+* Within a run: the *handler_cache* (keyed by ``trajectory_id``) is shared by
+  all per-constant climbs of the shard, so a trajectory another constant already
+  walked only gets this constant's values computed.
 """
 
 from typing import Callable, Dict, List, Optional, Tuple
@@ -64,6 +60,7 @@ class NoInitialIdentification(Exception):
 
     def __init__(self, shard_id: str, constant: Constant):
         """
+        Build the message from the shard and the constant.
         :param shard_id: Identifier of the shard with no identifying seed.
         :param constant: Constant that could not be identified.
         """
@@ -76,7 +73,7 @@ class NoInitialIdentification(Exception):
 
 
 class SmallAngleSearch(SearchMethod):
-    """Local hill-climb search over trajectory directions, single constant."""
+    """Local hill-climb search over the flatland trajectory directions of one shard, for a single constant."""
 
     def __init__(
         self,
@@ -85,6 +82,7 @@ class SmallAngleSearch(SearchMethod):
         use_LIReC: bool = True,
     ):
         """
+        Store the shard and the constant.
         :param space: The shard to search in.
         :param constant: The (single) constant this climb optimises δ for.
         :param use_LIReC: Use LIReC to identify constants within the shard.
@@ -97,10 +95,13 @@ class SmallAngleSearch(SearchMethod):
     # ------------------------------------------------------------------
 
     def search(self, starts=None):
-        """Standalone entry point: collect emitted DTOs into a list and return them.
+        """
+        Standalone entry point: run :meth:`run` with an empty store and return the emitted items.
 
         The module drives :meth:`run` directly with the worker-pool sink; this
         wrapper exists for the abstract-method contract and for testing.
+        :param starts: Unused; present for :class:`SearchMethod` interface compliance.
+        :return: List of emitted ``(None, const_sympy, dto)`` tuples.
         """
         collected: list = []
         self.run(
@@ -129,31 +130,38 @@ class SmallAngleSearch(SearchMethod):
         initial_trajectory: Optional[Position] = None,
         stats=None,
     ) -> None:
-        """Run the hill-climb for a single constant, emitting DTOs to *sink*.
+        """
+        Run the hill-climb for a single constant, emitting DTOs to *sink*.
 
+        :param constant: The constant to optimise δ for.
+        :param cmf_id: Parent CMF identifier (forwarded to DTOs).
+        :param shard_id: Shard identifier (forwarded to DTOs).
+        :param shard_encoding_str: Shard encoding string (forwarded to DTOs).
+        :param sink: Callable receiving ``(None, const_sympy, dto)`` tuples.
+        :param seen_trajectories: Mutable ``{trajectory_id: {constant: record}}`` cache of evaluated rows.
         :param handler_cache: Optional dict shared across all per-constant climbs
             for the same shard.  Maps ``trajectory_id → handler`` so that
             trajectories already evaluated (for another constant or in a previous
             step) skip the expensive walk and reuse ``compute_for_constant`` only.
-            Callers (``SmallAngleSearchMod._run_shard``) should create one dict per
-            shard and pass it to every constant's ``run()`` call.
+            Callers (``SmallAngleSearchMod``) should create one cache per
+            shard and pass it to every constant's ``run()`` call.  ``None`` creates one.
         :param geom: Pre-built :class:`FlatlandGeometry` for the shard (built once
             per shard by the module, shared across constants).  ``None`` builds it
             here (standalone path).
         :param start: Pre-fetched interior start :class:`Position`.  ``None``
             fetches it here.
-        :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`;
-            each step's in-cone perturbation batch is walked across worker
-            processes.  ``None`` evaluates serially.
+        :param pool: Optional persistent per-shard eval pool; each step's in-cone
+            perturbation batch is walked across worker processes.  ``None``
+            evaluates serially.
         :param initial_trajectory: Optional user-supplied seed direction.  Defaults
             to the shard's ``selected_trajectory``.  When valid (a non-zero recession
             direction) it seeds the climb instead of the reservoir; an invalid one
             falls back to reservoir seeding (see :func:`resolve_injected_seed`).
-
-        :raises NoInitialIdentification: if no reservoir seed identifies *constant*.
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
+        :raises NoInitialIdentification: If no valid initial trajectory is given and no reservoir seed identifies
+            *constant*.
         """
         if handler_cache is None:
             handler_cache = make_handler_cache()
@@ -223,7 +231,15 @@ class SmallAngleSearch(SearchMethod):
     def _select_seed(
         self, geom: FlatlandGeometry, ctx: dict, shard_id: str, constant: Constant
     ) -> np.ndarray:
-        """Pick the first reservoir trajectory (ascending L2 norm) that identifies."""
+        """
+        Pick the first of ``SA_RESERVOIR_SIZE`` reservoir trajectories (ascending L2 norm) that identifies.
+        :param geom: Flatland geometry of the shard.
+        :param ctx: Evaluation context for :meth:`_evaluate`.
+        :param shard_id: Shard identifier (for the exception).
+        :param constant: The constant to identify.
+        :raises NoInitialIdentification: If no reservoir trajectory identifies *constant*.
+        :return: The flatland seed vector.
+        """
         trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
             search_config.SA_RESERVOIR_SIZE
         )
@@ -247,12 +263,18 @@ class SmallAngleSearch(SearchMethod):
     def _best_inside_perturbation(
         self, z: np.ndarray, ctx: dict, pool=None
     ) -> Tuple[Optional[np.ndarray], float]:
-        """Evaluate all in-shard ±1 perturbations; return the best (z, δ).
+        """
+        Evaluate all in-shard ±1 perturbations; return the best (z, δ).
 
         Every in-cone perturbation is evaluated and the global-best δ is kept
         (no first-improvement break).  With a *pool* the whole in-cone batch is
         walked across worker processes in one shot; otherwise each candidate is
         evaluated serially via :meth:`_evaluate`.
+        :param z: Current flatland direction.
+        :param ctx: Evaluation context for :meth:`_evaluate`.
+        :param pool: Optional per-shard eval pool.
+        :return: ``(best_z, best_score)``, or ``(None, -inf)`` when no perturbation is inside the cone or every
+            walk failed.
         """
         geom: FlatlandGeometry = ctx["geom"]
         cands = [
@@ -292,10 +314,13 @@ class SmallAngleSearch(SearchMethod):
         handler_cache: Dict[str, "TrajectoryAttributesHandler"],
         stats=None,
     ) -> Tuple[float, bool]:
-        """Compute δ/identified for *constant* and direction *z*, emitting a DTO.
+        """
+        Compute δ/identified for *constant* and direction *z*, emitting a DTO.
 
-        Delegates to the shared :func:`evaluate_in_flatland` helper (Cases A/B/C
-        walk-reuse).  See that function's docstring for full details.
+        Delegates to the shared :func:`evaluate_in_flatland` helper with this
+        search's shard; the keyword arguments are that function's (see there).
+        :param z: Flatland direction.
+        :return: ``(score, identified)``.
         """
         return evaluate_in_flatland(
             z,

@@ -3,9 +3,9 @@ Shared flatland trajectory evaluator.
 
 Provides :func:`evaluate_in_flatland` — the walk-reuse logic shared by
 SmallAngleSearch, GeneticSearch, SimulatedAnnealingSearch, and the gradient
-methods.  Each evaluates a flatland integer vector ``z`` for **one constant**,
+methods.  It evaluates a flatland integer vector ``z`` for **one constant**,
 emits the flat per-``(trajectory, constant)`` :class:`TrajectoryDTO` to a
-``sink``, and returns ``(score, identified)`` — where ``score`` is the signed
+``sink`` as ``(None, const_sympy, dto)``, and returns ``(score, identified)`` — where ``score`` is the signed
 "higher is better" value of the active optimisation objective.
 """
 
@@ -37,7 +37,10 @@ search_config = config.search
 
 
 def active_objective() -> str:
-    """The system-wide optimisation objective the search stage scores against."""
+    """
+    The system-wide optimisation objective the search stage scores against.
+    :return: ``config.system.OPTIMIZATION_OBJECTIVE`` (e.g. ``"delta"``).
+    """
     return config.system.OPTIMIZATION_OBJECTIVE
 
 
@@ -46,11 +49,16 @@ def active_objective() -> str:
 #: :func:`dreamer.utils.storage.optimization_objectives.score_record` so the
 #: evaluator, the analysis-stage ranking, and the finalization all score records
 #: identically.  ``None`` ⇒ the objective column is absent (recompute).
+#: (Not referenced anywhere at present; callers use ``score_record`` directly.)
 _score_from_record = score_record
 
 
 def _dto_record(dto) -> dict:
-    """The flat dict form of *dto* (JSON-native types) for the in-memory cache."""
+    """
+    The flat dict form of *dto* (JSON-native types) for the in-memory cache.
+    :param dto: A :class:`TrajectoryDTO`.
+    :return: The row as a dict, exactly as it would be stored.
+    """
     return json.loads(dto.to_json_line())
 
 
@@ -63,13 +71,20 @@ def flatland_trajectory_key(
     shard_id: str,
     shard_encoding_str: str,
 ) -> Tuple[object, str, str]:
-    """Compute the cache key for a flatland direction *z* without walking it.
+    """
+    Compute the cache key for a flatland direction *z* without walking it.
 
     Centralises the (primitive direction → ``trajectory_id`` + Tier-1
     fingerprint) derivation so the serial :func:`evaluate_in_flatland` and the
     batched parallel evaluators agree exactly on how a trajectory is identified
     and when a cached record is stale.
 
+    :param z: Flatland integer vector (any scaling; it is GCD-reduced first).
+    :param geom: Flatland geometry of the shard.
+    :param shard: The shard (its CMF, CMF name and walk type enter the id / fingerprint).
+    :param start: Start point of the trajectory.
+    :param shard_id: Shard identifier.
+    :param shard_encoding_str: Shard encoding string.
     :return: ``(direction, trajectory_id, current_fp)`` — the primitive
         real-space direction, its (constant-independent) trajectory id, and the
         current Tier-1 config fingerprint.
@@ -87,7 +102,9 @@ def flatland_trajectory_key(
 
 
 class EvalStats:
-    """How a search method's evaluations of one ``(shard, constant)`` were served.
+    """
+    How a search method's evaluations of one ``(shard, constant)`` were served; also tracks the best score and
+    announces improvements as ``new_best`` monitoring events.
 
     Every evaluation of a direction lands in exactly one bucket:
 
@@ -102,11 +119,6 @@ class EvalStats:
       fingerprint no longer matches the configuration);
     * ``failed`` — the walk or its evaluation raised;
     * ``outside`` — the direction left the cone (never walked).
-
-    :param seen_trajectories: The method's ``{trajectory_id: {constant: record}}``
-        cache **as loaded from the store**, before the method runs — rows present
-        now count as ``reused`` later, rows added during the run as ``revisited``.
-    :param constant_name: The constant being searched.
     """
 
     _FIELDS = ("reused", "revisited", "cached_walk", "new", "stale", "failed", "outside")
@@ -117,6 +129,13 @@ class EvalStats:
     BEST_MIN_SECONDS = 10.0
 
     def __init__(self, seen_trajectories: dict, constant_name: str):
+        """
+        Snapshot which trajectories already have a row for the constant.
+        :param seen_trajectories: The method's ``{trajectory_id: {constant: record}}``
+            cache **as loaded from the store**, before the method runs — rows present
+            now count as ``reused`` later, rows added during the run as ``revisited``.
+        :param constant_name: The constant being searched.
+        """
         self._stored = {tid for tid, by_const in seen_trajectories.items() if constant_name in by_const}
         self.counts = dict.fromkeys(self._FIELDS, 0)
         self.constant_name = constant_name
@@ -125,7 +144,11 @@ class EvalStats:
         self._best_announced_at = 0.0
 
     def note_score(self, score: float) -> None:
-        """Track the best finite score; announce improvements as ``new_best`` events."""
+        """
+        Track the best finite score; announce an improvement as a ``new_best`` event when it gains at least
+        ``BEST_MIN_GAIN`` or ``BEST_MIN_SECONDS`` passed since the last announcement (the first is always announced).
+        :param score: Signed objective score of one evaluation (``None`` / non-finite are ignored).
+        """
         if score is None or not math.isfinite(score) or (self.best is not None and score <= self.best):
             return
         self.best = score
@@ -139,11 +162,20 @@ class EvalStats:
                              evaluations=self.total)
 
     def scored(self, trajectory_id: str) -> None:
-        """A fresh row answered the evaluation (no walk)."""
+        """
+        Count an evaluation answered by a fresh row (no walk): ``reused`` when the row was in the store before the
+        run, else ``revisited``.
+        :param trajectory_id: Id of the trajectory.
+        """
         self.counts["reused" if trajectory_id in self._stored else "revisited"] += 1
 
     def walked(self, trajectory_id: str, *, cached_walk: bool, ok: bool) -> None:
-        """A walk (new, or on a cached handler) was evaluated."""
+        """
+        Count an evaluation that needed a walk (new, or on a cached handler).
+        :param trajectory_id: Id of the trajectory (a new walk of a stored one also counts as ``stale``).
+        :param cached_walk: Whether the walk came from the handler cache.
+        :param ok: Whether the walk and its evaluation succeeded (else counted as ``failed``).
+        """
         if not ok:
             self.counts["failed"] += 1
         elif cached_walk:
@@ -154,16 +186,26 @@ class EvalStats:
                 self.counts["stale"] += 1
 
     def add(self, field: str, n: int = 1) -> None:
-        """Count *n* evaluations in *field* (``revisited`` / ``failed`` / ``outside``)."""
+        """
+        Count *n* evaluations in *field*.
+        :param field: One of the counter names (in practice ``revisited`` / ``failed`` / ``outside``).
+        :param n: Number of evaluations.
+        """
         self.counts[field] += n
 
     @property
     def total(self) -> int:
-        """Number of evaluations counted (``stale`` is a subset of ``new``)."""
+        """
+        Number of evaluations counted (``stale`` is a subset of ``new`` and is not added again).
+        :return: The total count.
+        """
         return sum(v for k, v in self.counts.items() if k != "stale")
 
     def summary(self) -> str:
-        """One line: ``N evaluations → a reused · b revisited · … · f new``."""
+        """
+        One-line summary of the counts.
+        :return: ``N evaluations → a reused · b revisited · … · f new`` (zero optional buckets left out).
+        """
         c = self.counts
         parts = [f"{c['reused']} reused", f"{c['revisited']} revisited"]
         if c["cached_walk"]:
@@ -178,7 +220,8 @@ class EvalStats:
 
 def log_eval_stats(method: str, shard_id: str, constant_name: str, stats: "EvalStats",
                    lookahead: Optional[dict] = None) -> None:
-    """Log the per-``(shard, constant)`` reuse summary of a search method.
+    """
+    Log the per-``(shard, constant)`` reuse summary of a search method and emit it as an ``eval_stats`` event.
 
     Same vocabulary as the analysis / hedgehog plan lines (``reused`` · ``new``).
 
@@ -217,7 +260,8 @@ def evaluate_in_flatland(
     handler_cache: Dict[str, "TrajectoryAttributesHandler"],
     stats: Optional[EvalStats] = None,
 ) -> Tuple[float, bool]:
-    """Compute the objective score / identified for *constant* at flatland *z*.
+    """
+    Compute the objective score / identified for *constant* at flatland *z*.
 
     Returns ``(score, identified)``, where ``score`` is the **signed** value of
     ``system.OPTIMIZATION_OBJECTIVE`` oriented so *larger is always better*.  For
@@ -233,8 +277,26 @@ def evaluate_in_flatland(
       run) → reuse it, compute only this constant.
     * **New** — build the handler, full walk.
 
+    A newly computed row is emitted to *sink* as ``(None, const_sympy, dto)`` and
+    stored in *seen_trajectories*; the handler (without its walk products) goes to
+    *handler_cache*.  A failed walk scores ``(-inf, False)``.
+
     Runs single-threaded in the main process (batch parallelism is process-based;
     see :func:`flatland.parallel_eval.evaluate_batch`), so no locking is needed.
+
+    :param z: Flatland integer vector to evaluate.
+    :param geom: Flatland geometry of the shard.
+    :param shard: The shard (its CMF is walked).
+    :param start: Start point of the walk.
+    :param constant: The constant to score against.
+    :param cmf_id: Parent CMF identifier (written to the DTO).
+    :param shard_id: Shard identifier (written to the DTO).
+    :param shard_encoding_str: Shard encoding string (written to the DTO).
+    :param sink: Callable receiving each new row.
+    :param seen_trajectories: ``{trajectory_id: {constant: record}}`` cache; updated in place.
+    :param handler_cache: ``{trajectory_id: TrajectoryAttributesHandler}`` walk cache; updated in place.
+    :param stats: Optional :class:`EvalStats` to count how the evaluation was served.
+    :return: ``(score, identified)``; ``score`` is ``-inf`` when the walk failed or the objective is missing.
     """
     # Always walk the GCD-reduced (primitive) ray: the objective depends on the
     # direction's angle, not its length, so scaled/doubled copies of ``z`` share a

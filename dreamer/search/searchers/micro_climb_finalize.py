@@ -3,7 +3,7 @@ Universal discrete micro-hill-climb finalization for the search stage.
 
 Every search method (Gradient Ascent, Hybrid SPSA, Simulated Annealing, Genetic,
 Small Angle) writes its evaluated trajectories to a per-shard JSONL.  When
-``search_config.ENABLE_MICRO_HILL_CLIMB`` is on, each method's per-shard runner
+``search_config.ENABLE_MICRO_HILL_CLIMB`` is on (the default), each method's per-shard runner
 calls :func:`finalize_best_trajectories` once the search has finished and the
 JSONL is flushed.  This is a *method-agnostic assurance pass*: it picks the
 best-δ trajectory of the shard for each identified constant — and any trajectory
@@ -34,8 +34,8 @@ is a pure scheduling change — the per-climb result is identical to a sequentia
 ``discrete_micro_climb`` per anchor — and the shared walk cache
 (``seen_trajectories`` + ``handler_cache``) still walks each ray once.
 
-Off by default ⇒ this module is never entered and the search is byte-identical
-to its pre-finalization behaviour.
+With ``ENABLE_MICRO_HILL_CLIMB = False`` :func:`finalize_best_trajectories`
+returns at once and the search output contains only the method's own rows.
 """
 
 from __future__ import annotations
@@ -80,7 +80,8 @@ _TIE_DECIMALS = 2
 def _best_records_for_constant(
     seen: dict, constant_name: str, objective_name: str,
 ) -> Tuple[float, List[dict]]:
-    """Best objective score and the records tied with it (to ``_TIE_DECIMALS``).
+    """
+    Best objective score and the records tied with it (to ``_TIE_DECIMALS``).
 
     Scans the flushed per-shard records for identified trajectories of
     *constant_name* with a finite **signed** objective score (oriented so larger
@@ -91,6 +92,9 @@ def _best_records_for_constant(
     not just one).  Ranking follows the active objective, but identification stays
     a hard prerequisite regardless of the objective.
 
+    :param seen: ``{trajectory_id: {constant: record}}`` rows of the shard.
+    :param constant_name: The constant.
+    :param objective_name: The active objective.
     :return: ``(max_score, best_records)``; ``(-inf, [])`` when none qualify.
     """
     candidates: List[Tuple[float, dict]] = []
@@ -133,7 +137,9 @@ def finalize_best_trajectories(
     shard_encoding_str: str,
     output_path: str,
 ) -> None:
-    """Run the micro-hill-climb assurance endgame on a shard's best trajectories.
+    """
+    Run the micro-hill-climb assurance endgame on a shard's best trajectories; refined rows are appended to the
+    shard's JSONL.
 
     No-op unless ``search_config.ENABLE_MICRO_HILL_CLIMB`` is set.  Must be called
     *after* the search's own ``worker_pool`` has closed (so the JSONL is flushed)

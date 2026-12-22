@@ -1,3 +1,6 @@
+"""
+Legacy GA searcher module (deprecated; use :class:`GeneticSearchModV2`).
+"""
 import os
 from typing import List, Optional, Callable
 
@@ -16,7 +19,8 @@ from dreamer.utils.deprecation import warn_deprecated
 
 class GeneticSearchMod(SearcherModScheme):
     """
-    Searcher module that executes GA trajectory optimization per searchable shard.
+    Searcher module that executes GA trajectory optimization per searchable shard (deprecated; superseded by
+    :class:`dreamer.search.searchers.genetic_search_mod.GeneticSearchModV2`).
     """
 
     def __init__(
@@ -41,8 +45,8 @@ class GeneticSearchMod(SearcherModScheme):
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
         """
-        Run GA search for each searchable and export results as serialized DataManager chunks.
-        :return: None.
+        Run GA search for each searchable and export its DataManager as one chunk per shard to
+        ``EXPORT_SEARCH_RESULTS/<constant name>`` (the directory is cleaned first).
         """
         if not self.searchables:
             return

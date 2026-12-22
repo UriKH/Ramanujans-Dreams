@@ -1,11 +1,11 @@
 """
 SimulatedAnnealingMod — search-stage module driving :class:`SimulatedAnnealingSearch`.
 
-Modelled on :class:`SmallAngleSearchMod` (the modern DTO/JSONL pipeline).
 For each unique shard (deduplicated by ``shard_id`` across all constants) it
 opens a ``worker_pool`` writing ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` and
-runs simulated annealing **once per identified constant**.  A constant whose
-reservoir produces no initial identification is logged and skipped.
+runs simulated annealing **once per identified constant**, then the micro-climb
+finalization and the shard consolidation pass.  A constant for which no seed
+identifies is logged and skipped.
 
 Shards are independent searches, so when the cores allow, several run at once,
 each in its own process with its own eval pool (``ANNEAL_CONCURRENT_SHARDS``,
@@ -53,6 +53,7 @@ class SimulatedAnnealingMod(SearcherModScheme):
 
     def __init__(self, priorities, use_LIReC: bool = True):
         """
+        Register the module with its searchables.
         :param priorities: ``Dict[Constant, List[Shard]]`` — shards that passed
             analysis for each constant.
         :param use_LIReC: Whether to use LIReC for constant identification.
@@ -67,7 +68,10 @@ class SimulatedAnnealingMod(SearcherModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
-        """Run the search over all unique shards."""
+        """
+        Run the search over all unique shards — sequentially, or several shard processes at once when
+        :func:`plan_shards` allows (failed shards are logged as a warning).
+        """
         if not self.searchables:
             return
 
@@ -103,6 +107,11 @@ class SimulatedAnnealingMod(SearcherModScheme):
         # died seeds from that part only (see run_annealing_shard), so it searches as
         # if it had not been interrupted.
         def size_now(sid: str) -> int:
+            """
+            Current size in bytes of a shard's JSONL.
+            :param sid: Shard id.
+            :return: The size, 0 when the file is missing.
+            """
             path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{sid}.jsonl")
             return os.path.getsize(path) if os.path.exists(path) else 0
         jobs = [(shard_id, (shard, list(shard_identified[shard_id]), self.use_LIReC, size_now(shard_id)))
@@ -126,19 +135,27 @@ class SimulatedAnnealingMod(SearcherModScheme):
         shard: Shard,
         identified_consts: List[Constant],
     ) -> None:
-        """Run SA for each identified constant of a single shard."""
+        """
+        Run SA for each identified constant of a single shard (sequential path).
+        :param shard: The shard.
+        :param identified_consts: Constants the shard passed analysis for.
+        """
         run_annealing_shard(shard, identified_consts, self.use_LIReC)
 
 
 def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: bool,
                         seed_upto: Optional[int] = None) -> str:
-    """Run SA for each identified constant of a single shard (whole per-shard pipeline).
+    """
+    Run SA for each identified constant of a single shard (whole per-shard pipeline).
 
     Builds the shard's geometry, eval pool and result writer, runs every
     constant, then the micro-climb finalisation.  Module-level so a shard
     process of a concurrent run (:mod:`shard_concurrency`) executes exactly the
     code the sequential loop runs.
 
+    :param shard: The shard to search.
+    :param identified_consts: Constants the shard passed analysis for.
+    :param use_LIReC: Whether to use LIReC for identification.
     :param seed_upto: Size in bytes of the shard's JSONL before its first attempt.
         SA seeds come only from that part of the file, so a re-run after a killed
         attempt searches exactly as the uninterrupted run (the attempt's rows still

@@ -5,7 +5,7 @@ Approximation for macro-navigation and a discrete orthogonal-neighbour
 hill-climb for micro-navigation.
 
 This is a **separate** search method from :class:`GradientAscentSearch`
-(``grad_ascent_scan.py``); that module is left untouched.  Both ascend δ over the
+(``grad_ascent_scan.py``).  Both ascend δ over the
 real-valued flatland direction and realise each direction as the angle-best,
 length-capped, in-cone integer trajectory (:func:`snap_to_trajectory`).  They
 differ in *how the gradient is obtained and how the discrete endgame is played*:
@@ -90,6 +90,7 @@ class NoInitialIdentification(Exception):
 
     def __init__(self, shard_id: str, constant: Constant):
         """
+        Build the message from the shard and the constant.
         :param shard_id: Id of the shard whose reservoir produced no identification.
         :param constant: The constant that could not be seeded.
         """
@@ -102,7 +103,8 @@ class NoInitialIdentification(Exception):
 
 
 class HybridSPSASearch(SearchMethod):
-    """Hybrid SPSA + Adam macro-navigation with a discrete-neighbour fallback.
+    """
+    Hybrid SPSA + Adam macro-navigation with a discrete-neighbour fallback.
 
     Single constant per instance, mirroring :class:`GradientAscentSearch`.  Unlike
     that method, an unidentified / stalled region is never fatal: the search
@@ -113,6 +115,7 @@ class HybridSPSASearch(SearchMethod):
 
     def __init__(self, space: Shard, constant: Constant, use_LIReC: bool = True):
         """
+        Store the shard and the constant and reset the diagnostics (the RNG is re-seeded per :meth:`run`).
         :param space: The shard to search in.
         :param constant: The (single) constant this search optimises δ for.
         :param use_LIReC: Use LIReC to identify constants within the shard.
@@ -130,10 +133,11 @@ class HybridSPSASearch(SearchMethod):
     # ------------------------------------------------------------------
 
     def search(self, starts=None):
-        """Standalone entry point — collect emitted DTOs into a list.
+        """
+        Standalone entry point — run :meth:`run` with an empty store and collect the emitted items into a list.
 
         :param starts: Unused; present for the :class:`SearchMethod` interface.
-        :return: The list of ``(traj_matrix, const_sympy, dto)`` items emitted.
+        :return: The list of ``(None, const_sympy, dto)`` items emitted.
         """
         collected: list = []
         self.run(
@@ -162,31 +166,34 @@ class HybridSPSASearch(SearchMethod):
         initial_trajectory: Optional[Position] = None,
         stats=None,
     ) -> None:
-        """Run the hybrid SPSA + Adam ascent for a single constant.
+        """
+        Run the hybrid SPSA + Adam ascent for a single constant, then the discrete ±1 hill-climb. Sets
+        ``self.best_delta``, ``self.used_discrete_fallback`` (the macro phase stalled) and ``self.macro_steps``.
 
         :param constant: The constant whose δ is maximised.
         :param cmf_id: Structural id of the parent CMF.
         :param shard_id: Structural id of the shard being searched.
         :param shard_encoding_str: ±1 sign-encoding string of the shard.
-        :param sink: Callable receiving ``(traj_matrix, const_sympy, dto)`` items.
+        :param sink: Callable receiving ``(None, const_sympy, dto)`` items.
         :param seen_trajectories: On-disk/in-memory trajectory cache (walk reuse).
-        :param handler_cache: Per-shard handler cache for cross-constant walk reuse.
+        :param handler_cache: Per-shard handler cache for cross-constant walk reuse; ``None`` creates one.
         :param geom: Pre-built :class:`FlatlandGeometry` for the shard (built once
             per shard by the module, shared across constants).  ``None`` builds it
             here (standalone path).
         :param start: Pre-fetched interior start :class:`Position`.  ``None``
             fetches it here.
-        :param pool: Optional persistent per-shard :class:`multiprocessing.Pool`;
+        :param pool: Optional persistent per-shard eval pool;
             the discrete-fallback ``2D``-neighbour batch is walked across worker
             processes.  ``None`` evaluates serially.
         :param initial_trajectory: Optional user-supplied seed direction.  Defaults
             to the shard's ``selected_trajectory``.  When valid (a non-zero recession
             direction) it seeds the optimiser instead of the reservoir; an invalid
             one falls back to reservoir seeding (see :func:`resolve_injected_seed`).
-        :raises NoInitialIdentification: If no reservoir seed identifies *constant*.
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
+        :raises NoInitialIdentification: If no valid initial trajectory is given and no reservoir seed identifies
+            *constant*.
         """
         if handler_cache is None:
             handler_cache = make_handler_cache()
@@ -374,8 +381,9 @@ class HybridSPSASearch(SearchMethod):
 
     @staticmethod
     def _min_lattice_angle(max_norm: float) -> float:
-        """Smallest angle that flips a length-≤``L`` trajectory to a distinct lattice
-        direction: ``θ_min = arcsin(1/L²)`` (``sin θ ≈ 1/L²``).
+        """
+        Smallest angle that flips a length-≤``L`` trajectory to a distinct lattice
+        direction: ``θ_min = arcsin(1/L²)`` (``sin θ ≈ 1/L²``; ``L`` is clamped to at least 1).
 
         :param max_norm: Trajectory norm cap ``L`` (``SEARCH_MAX_TRAJ_LEN``).
         :return: ``θ_min`` in radians (always finite and > 0).
@@ -391,7 +399,8 @@ class HybridSPSASearch(SearchMethod):
         geom: FlatlandGeometry,
         max_norm: float,
     ) -> Optional[np.ndarray]:
-        """Estimate ∇δ from a single simultaneous perturbation (two δ-evaluations).
+        """
+        Estimate ∇δ from a single simultaneous perturbation (two δ-evaluations).
 
         Draws a Rademacher ``Δ``, realises ``u ± c_k·Δ`` (``u`` the unit current
         direction) as integer trajectories, evaluates both, and returns
@@ -440,7 +449,7 @@ class HybridSPSASearch(SearchMethod):
         units; applied to ``d`` itself (the seed's flatland length) the turn would shrink by ``‖d‖``, and the stall test
         (step norm vs. the minimal angle) would compare a length with an angle.  Only the angle of the result is used.
         :param d: Current continuous direction (non-zero).
-        :param step_vec: Adam's step ``η·Δ``.
+        :param step_vec: The applied Adam step ``SPSA_LR · update``.
         :return: ``u + step_vec``.
         """
         norm = float(np.linalg.norm(d))
@@ -457,7 +466,8 @@ class HybridSPSASearch(SearchMethod):
         shard_id: str,
         constant: Constant,
     ) -> np.ndarray:
-        """Pick the shortest reservoir trajectory (ascending L2 norm) that identifies.
+        """
+        Pick the shortest of ``SPSA_RESERVOIR_SIZE`` reservoir trajectories (ascending L2 norm) that identifies.
 
         :param geom: Flatland geometry.
         :param eval_ctx: Evaluation context for :func:`evaluate_in_flatland`.

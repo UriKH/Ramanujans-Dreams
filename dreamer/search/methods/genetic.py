@@ -1,3 +1,10 @@
+"""
+Legacy genetic trajectory search (deprecated; use :class:`dreamer.search.methods.genetic_search.GeneticSearch`).
+
+Evolves a population of integer trajectories inside one shard: elites survive, children come from uniform
+crossover of elites plus a Numba-compiled mutation, and children that leave the shard are replaced by freshly
+sampled valid trajectories.
+"""
 import random
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple, cast
@@ -44,7 +51,8 @@ def _to_position(data: Dict[Any, Any]) -> Position:
 
 def _crossover_positions(parent1: Position, parent2: Position, canonical_keys: List[Any]) -> Tuple[Position, Position]:
     """
-    Perform one-point crossover over unified coordinate keys.
+    Perform one-point crossover over unified coordinate keys (not used by :class:`GeneticSearchMethod`, which uses
+    the vectorised uniform crossover in ``_vectorized_crossover``).
     :param parent1: First parent trajectory.
     :param parent2: Second parent trajectory.
     :param canonical_keys: List of keys that are shared between trajectories.
@@ -76,7 +84,8 @@ def _mutate_position(
     refine_coord_prob: float,
 ) -> Position:
     """
-    Apply either coarse refinement or per-coordinate mutation to a trajectory.
+    Apply either coarse refinement or per-coordinate mutation to a trajectory (scalar version of
+    :func:`_batch_mutate_population`; not called by :class:`GeneticSearchMethod`).
     :param pos: Input trajectory to mutate.
     :param max_step: Max absolute integer mutation step for non-refine mode.
     :param mutation_prob: Per-coordinate mutation probability.
@@ -112,7 +121,16 @@ def _batch_mutate_population(
         refine_coord_prob: float
 ) -> np.ndarray:
     """
-    Compiled Numba function to mutate an entire population matrix instantly.
+    Mutate every row of a population matrix (Numba-compiled). Per row: with probability ``refine_prob`` the row is
+    doubled and each coordinate is moved by ±1 with probability ``refine_coord_prob`` (at least one coordinate is
+    moved), which refines the direction on a finer lattice; otherwise each coordinate is moved by a uniform integer in
+    ``[-max_step, max_step]`` with probability ``mutation_prob``.
+    :param pop_matrix: Integer population matrix, one trajectory per row.
+    :param mutation_prob: Per-coordinate mutation probability in standard mode.
+    :param max_step: Maximal absolute integer step in standard mode.
+    :param refine_prob: Probability of refine mode for a row.
+    :param refine_coord_prob: Per-coordinate ±1 probability in refine mode.
+    :return: A new matrix of the same shape with the mutated rows.
     """
     pop_size, dim = pop_matrix.shape
     new_matrix = np.empty_like(pop_matrix)
@@ -144,7 +162,12 @@ def _batch_mutate_population(
 
 
 def _positions_to_matrix(positions: List[Position], keys: List[Any]) -> np.ndarray:
-    """Bridge: Convert a list of Position dictionaries to a 2D NumPy array."""
+    """
+    Convert a list of Positions to an int64 matrix (missing keys become 0).
+    :param positions: Trajectories to convert.
+    :param keys: Column order (symbols).
+    :return: Matrix of shape ``(len(positions), len(keys))``.
+    """
     matrix = np.zeros((len(positions), len(keys)), dtype=np.int64)
     for i, pos in enumerate(positions):
         for j, key in enumerate(keys):
@@ -153,13 +176,19 @@ def _positions_to_matrix(positions: List[Position], keys: List[Any]) -> np.ndarr
 
 
 def _matrix_to_positions(matrix: np.ndarray, keys: List[Any]) -> List[Position]:
-    """Bridge: Convert a 2D NumPy array back to a list of Position dictionaries."""
+    """
+    Convert an integer matrix back to Positions.
+    :param matrix: One trajectory per row.
+    :param keys: Symbol of each column.
+    :return: One Position per row.
+    """
     return [Position([(keys[j], int(val)) for j, val in enumerate(row)]) for row in matrix]
 
 
 class GeneticSearchMethod(SearchMethod):
     """
-    Genetic trajectory search over a shard-constrained search space.
+    Genetic trajectory search over a shard-constrained search space (deprecated; superseded by
+    :class:`dreamer.search.methods.genetic_search.GeneticSearch`). Hyperparameters come from ``search_config.GA_*``.
     """
 
     def __init__(
@@ -174,17 +203,16 @@ class GeneticSearchMethod(SearchMethod):
         use_LIReC: bool = True,
     ):
         """
-        Initialize GA hyperparameters and storage dependencies.
+        Initialize GA hyperparameters (from ``search_config.GA_*``) and storage dependencies.
         :param space: Search space (Shard) that defines validity and trajectory evaluation.
         :param constant: Target constant metadata associated with this search.
         :param data_manager: Optional pre-existing DataManager for result sharing/caching.
         :param share_data: Whether to share storage with sibling search methods.
         :param find_limit: If true, compute the limit of the trajectory matrix.
-        :param find_eigen_values: If ture, compute the eigenvalues of the trajectory matrix.
+        :param find_eigen_values: If true, compute the eigenvalues of the trajectory matrix.
         :param find_gcd_slope: If true, compute the GCD slope.
         :param use_LIReC: Forwarded flag for trajectory evaluation backend.
-        :raises ValueError: If key GA hyperparameters are outside valid ranges.
-        :return: None.
+        :raises ValueError: If the population size is below 2 or the number of generations is below 1.
         """
         warn_deprecated("GeneticSearchMethod", "dreamer.search.methods.genetic_search.GeneticSearch")
         super().__init__(space, constant, use_LIReC, data_manager, share_data)
@@ -264,11 +292,12 @@ class GeneticSearchMethod(SearchMethod):
 
     def _sample_valid_trajectories(self, *, count: int, template_pos: Position) -> List[Position]:
         """
-        Sample valid trajectories that satisfy the shard's linear constraints.
+        Sample valid trajectories that satisfy the shard's linear constraints, in up to
+        ``max(3, GA_MAX_RETRIES + 1)`` sampling rounds. Logs a warning (does not raise) when fewer than ``count`` are
+        found.
         :param count: Number of valid trajectories to sample.
-        :param template_pos: Template trajectory signature used by the sampler API.
-        :raises ValueError: If not enough valid trajectories can be sampled.
-        :return: List of valid trajectories with requested length.
+        :param template_pos: Unused; kept for the call signature.
+        :return: Up to ``count`` valid trajectories.
         """
         if count <= 0:
             return []
@@ -300,7 +329,11 @@ class GeneticSearchMethod(SearchMethod):
         return sampled[:count]
 
     def _get_valid_repair_trajectory(self, template_pos: Position) -> Position:
-        """Pops a fresh valid trajectory from the buffer, refilling if empty."""
+        """
+        Pop a fresh valid trajectory from the buffer, refilling it with ``_buffer_chunk_size`` samples when empty.
+        :param template_pos: Forwarded to :meth:`_sample_valid_trajectories` (unused there).
+        :return: A valid trajectory.
+        """
         if not self._valid_trajectory_buffer:
             # Batch sample a large chunk at once to minimize orchestrator overhead
             self._valid_trajectory_buffer = self._sample_valid_trajectories(
@@ -324,9 +357,9 @@ class GeneticSearchMethod(SearchMethod):
 
     def _compute_missing_search_data(self, pairs: List[Tuple[Position, Position]]) -> None:
         """
-        Compute and cache missing SearchData entries for (trajectory, start) pairs.
+        Compute and cache missing SearchData entries for (trajectory, start) pairs, in a process pool when
+        ``search_config.PARALLEL_SEARCH`` is on and more than one pair is missing.
         :param pairs: List of trajectory/start pairs to evaluate.
-        :return: None.
         """
         missing_pairs = [pair for pair in pairs if SearchVector(pair[1], pair[0]) not in self.data_manager]
         if not missing_pairs:
@@ -363,6 +396,15 @@ class GeneticSearchMethod(SearchMethod):
     def _vectorized_crossover(
             self, elite_count: int, children_needed: int, elite_matrix: np.ndarray, next_pop_matrix: np.ndarray
     ) -> np.ndarray:
+        """
+        Fill the non-elite rows of the next population: uniform crossover of two random elites per child (each
+        coordinate taken from the first parent with probability ``crossover_prob``), then batch mutation.
+        :param elite_count: Number of elite rows (kept unchanged at the top of ``next_pop_matrix``).
+        :param children_needed: Number of children to create (``pop_size - elite_count``).
+        :param elite_matrix: Elite trajectories, one per row.
+        :param next_pop_matrix: Next population matrix; rows from ``elite_count`` on are overwritten in place.
+        :return: ``next_pop_matrix``.
+        """
         # Vectorized Crossover: Randomly pick parents from the elite pool
         parent1_indices = np.random.randint(0, elite_count, size=children_needed)
         parent2_indices = np.random.randint(0, elite_count, size=children_needed)
@@ -394,7 +436,9 @@ class GeneticSearchMethod(SearchMethod):
         template_pos: Position,
     ) -> List[Dict[str, Any]]:
         """
-        Evaluate pending individuals and batch-resample invalid deltas.
+        Evaluate pending individuals and batch-resample invalid deltas: individuals whose δ is missing or not a
+        number get replaced by freshly sampled valid trajectories, for up to ``GA_MAX_RETRIES`` rounds (stopping
+        early after ``GA_MAX_NO_IMPROVEMENT_COUNT_RETRY`` rounds that sampled the same number of trajectories).
         :param population: Population entries with trajectory, delta, and SearchData payload.
         :param start: Shared start point for this population evaluation.
         :param template_pos: Template trajectory used when repairs/resampling are required.
@@ -477,10 +521,12 @@ class GeneticSearchMethod(SearchMethod):
         template_trajectory: Optional[Position] = None,
     ) -> DataManager:
         """
-        Run the GA loop and return all evaluated vectors in the data manager.
+        Run the GA loop and return all evaluated vectors in the data manager. Stops early after
+        ``max(0.1 * generations, 5)`` generations whose best δ changed by less than 1e-7.
         :param starts: Optional start point(s) for trajectory evaluation.
         :param template_trajectory: Optional explicit template trajectory for initialization.
-        :return: DataManager populated with trajectory evaluation results.
+        :return: DataManager populated with trajectory evaluation results (an empty one when no valid trajectory
+            could be sampled).
         """
         start_point = self._resolve_start(starts)
         template = self._resolve_template(template_trajectory)
