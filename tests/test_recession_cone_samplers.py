@@ -55,3 +55,23 @@ def test_harvest_meets_the_quota_with_distinct_directions(sampler_cls):
     and were removed afterwards: 100 asked → 80 returned (paper finalization, BEHAVIOR_BUGS #6)."""
     rays = np.asarray(sampler_cls(-A_PRIME, max_useful_norm=60.0, rng_seed=7).harvest(100), dtype=np.int64)
     assert len(np.unique(rays, axis=0)) == len(rays) >= 100
+
+
+def test_bank_membership_is_a_hash_table():
+    """The bank check is a hash lookup (O(1) per candidate): with a linear scan a 100,000-direction harvest took
+    11 s instead of 0.6 s (PR #47 timing, ``context/investigations/finalize/pr47_perf/``).  Every direction is
+    banked once; duplicates are refused, also when their hashes collide in a small table."""
+    from dreamer.extraction.samplers.discrete_raycaster import _bank_insert, _bank_table
+    assert len(_bank_table(5)) >= 10 and len(_bank_table(5)) & (len(_bank_table(5)) - 1) == 0   # power of two
+    harvest = np.zeros((6, 3), dtype=np.int64)
+    table = np.full(8, -1, dtype=np.int64)                      # small: collisions are certain
+    rows = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (2, 1, 1), (1, 2, 3)]
+    count = 0
+    for v in rows:
+        v = np.array(v, dtype=np.int64)
+        assert _bank_insert(harvest, table, count, v)
+        harvest[count] = v
+        count += 1
+    for v in rows:
+        assert not _bank_insert(harvest, table, count, np.array(v, dtype=np.int64))
+    assert _bank_insert(harvest, table, count, np.array((3, 1, 1), dtype=np.int64))
