@@ -106,3 +106,26 @@ class TestConfigConsistency:
                 assert with_metadata[section_name][key]["value"] == value
                 assert with_metadata[section_name][key]["description"].strip()
 
+
+
+# ---------------------------------------------------------------------------
+# 4. Aggregating several DB modules
+# ---------------------------------------------------------------------------
+class TestDBAggregate:
+
+    def test_aggregate_merges_same_constant_from_two_dbs(self, const_pi, log2):
+        """Two DB modules returning the same constant are merged into one set per constant (R72 I2: the old code
+        added a list to a set and exited the program)."""
+        from dreamer.utils.schemes.db_scheme import DBModScheme
+
+        class _FakeDB(DBModScheme):
+            def __init__(self, data):
+                super().__init__()
+                self.data = data
+
+            def execute(self, constants=None):
+                return self.data
+
+        dbs = [_FakeDB({const_pi: ["a", "b"]}), _FakeDB({const_pi: ["b", "c"], log2: ["d"]})]
+        results = DBModScheme.aggregate(dbs, [const_pi, log2])
+        assert results == {const_pi: {"a", "b", "c"}, log2: {"d"}}
