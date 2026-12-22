@@ -211,13 +211,53 @@ def test_system_loads_shards_from_jsonl_without_extractor(monkeypatch, tmp_path)
     assert captured["shard_dict"][pi][0].cmf_name == actual_cmf_name
 
 
-def test_compact_analysis_results_preference_cycle_raises_specific_error():
-    """Three analyzers with cyclic rankings (Condorcet: a>b>c, b>c>a, c>a>b) give a majority cycle; the merge
-    raises the informative ``PreferenceCycleError`` (not a bare ``Exception``) naming the constant."""
-    import pytest
-    from dreamer.analysis.errors import AnalysisError, PreferenceCycleError
-
+def test_compact_analysis_results_single_analyzer_keeps_its_order():
+    """One analyzer: the consensus is exactly its own ranking."""
     compact = System._System__compact_analysis_results
-    with pytest.raises(PreferenceCycleError, match="pi") as info:
-        compact([{"pi": ["a", "b", "c"]}, {"pi": ["b", "c", "a"]}, {"pi": ["c", "a", "b"]}])
-    assert isinstance(info.value, AnalysisError)
+    assert compact([{"pi": ["c", "a", "d", "b"]}]) == {"pi": ["c", "a", "d", "b"]}
+
+
+def test_compact_analysis_results_agreeing_analyzers_keep_their_order():
+    """Two analyzers with the same ranking: the consensus is that ranking."""
+    compact = System._System__compact_analysis_results
+    assert compact([{"pi": ["b", "c", "a"]}, {"pi": ["b", "c", "a"]}]) == {"pi": ["b", "c", "a"]}
+
+
+def test_compact_analysis_results_majority_wins_each_pair():
+    """Three analyzers with an acyclic majority (a>b 3:0, a>c 2:1, c>b 2:1) give a, c, b — the order the old
+    topological sort gave when it had no cycle."""
+    compact = System._System__compact_analysis_results
+    rankings = [{"pi": ["a", "b", "c"]}, {"pi": ["a", "c", "b"]}, {"pi": ["c", "a", "b"]}]
+    assert compact(rankings) == {"pi": ["a", "c", "b"]}
+
+
+def test_compact_analysis_results_preference_cycle_gives_defined_deterministic_order():
+    """Three analyzers with cyclic rankings (Condorcet: a>b>c, b>c>a, c>a>b) tie on pair wins and on Borda sums;
+    the merge does not raise and falls back to the stable id (here the string), independent of the input order."""
+    compact = System._System__compact_analysis_results
+    rankings = [{"pi": ["a", "b", "c"]}, {"pi": ["b", "c", "a"]}, {"pi": ["c", "a", "b"]}]
+    assert compact(rankings) == {"pi": ["a", "b", "c"]}
+    assert compact(list(reversed(rankings))) == {"pi": ["a", "b", "c"]}
+
+
+def test_compact_analysis_results_cycle_broken_by_borda_then_pair_wins():
+    """A 4-shard profile whose majority graph has a cycle among b, c, d below a: a wins all pairs, the cycle
+    members tie on pair wins and are ordered by Borda position sum (lower first)."""
+    compact = System._System__compact_analysis_results
+    rankings = [
+        {"pi": ["a", "b", "c", "d"]},
+        {"pi": ["a", "c", "d", "b"]},
+        {"pi": ["d", "a", "b", "c"]},
+    ]
+    # pairs: a>b 3:0, a>c 3:0, a>d 2:1, b>c 2:1, c>d 2:1, d>b 2:1 -> wins a=3, b=c=d=1
+    # Borda sums: b=1+3+2=6, c=2+1+3=6, d=3+2+0=5 -> d, then b, c by id
+    assert compact(rankings) == {"pi": ["a", "d", "b", "c"]}
+
+
+
+def test_compact_analysis_results_two_way_tie_uses_stable_id_not_hash():
+    """Two analyzers disagreeing on a pair (formerly broken by ``hash()``, which varies with PYTHONHASHSEED) give
+    the stable-id order whichever ranking comes first."""
+    compact = System._System__compact_analysis_results
+    assert compact([{"pi": ["b", "a"]}, {"pi": ["a", "b"]}]) == {"pi": ["a", "b"]}
+    assert compact([{"pi": ["a", "b"]}, {"pi": ["b", "a"]}]) == {"pi": ["a", "b"]}

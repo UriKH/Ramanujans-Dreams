@@ -6,7 +6,6 @@ from collections import defaultdict
 from ramanujantools.cmf import CMF
 from functools import partial
 from typing import List, Dict, Optional, Type, Union, Set, Any, Iterable
-import networkx as nx
 from itertools import combinations
 import os
 import json as _json
@@ -14,7 +13,6 @@ import math
 
 from dreamer.utils.schemes.searchable import Searchable
 from dreamer.utils.schemes.analysis_scheme import AnalyzerModScheme
-from dreamer.analysis.errors import PreferenceCycleError
 from dreamer.utils.schemes.db_scheme import DBModScheme
 from dreamer.loading.funcs.formatter import Formatter
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
@@ -786,52 +784,50 @@ class System:
         return best_record, record_raw_value(best_record, objective_name)
 
     @staticmethod
+    def __stable_shard_key(searchable: Searchable) -> str:
+        """
+        Deterministic tie-break key of a searchable, independent of ``hash()`` / ``PYTHONHASHSEED``.
+        :param searchable: The shard (or other searchable) to key.
+        :return: The shard's stable ``shard_id`` when it has one, otherwise its string form.
+        """
+        try:
+            return derive_cmf_and_shard_ids(searchable)[1]
+        except (AttributeError, TypeError, ValueError):
+            return str(searchable)
+
+    @staticmethod
     def __compact_analysis_results(dicts: List[Dict[Constant, List[Searchable]]]) -> Dict[Constant, List[Searchable]]:
         """
-        Merge the priority lists of several analyzers into one consensus order per constant: for every pair of
-        shards, the one ranked ahead by more analyzers comes first (ties broken by hash), and the resulting
-        tournament is sorted topologically.
+        Merge the priority lists of several analyzers into one consensus order per constant by pairwise wins
+        (Copeland): for every pair of shards, the one ranked ahead by more analyzers wins the pair. Shards are
+        sorted by number of pair wins (descending), ties by Borda position sum over the rankings (lower first; a
+        shard missing from a ranking counts as placed after its last entry), then by the shard's stable id. The
+        order is always defined (also when the majority preferences form a cycle) and does not depend on
+        ``hash()``. When the majority preferences are acyclic it equals their unique topological order.
         :param dicts: A list of mappings from constant to its prioritized shards (one per analyzer).
         :return: Mapping from constant to its consensus shard order.
-        :raises PreferenceCycleError: When the pairwise preferences contain a cycle (possible with two or more analyzers
-            whose rankings disagree, since majority and hash tie-breaks need not be transitive).
         """
         all_keys = set().union(*dicts)
         result = {}
 
         for key in all_keys:
             lists = [d[key] for d in dicts if key in d]
-            prefs = defaultdict(int)
             searchables = set().union(*lists)
+            positions = [{s: idx for idx, s in enumerate(lst)} for lst in lists]
 
-            # Count preferences
-            for lst in lists:
-                for i, a in enumerate(lst[:-1]):
-                    for j, b in enumerate(lst[i + 1:]):
-                        prefs[(a, b)] += 1  # (j - i) * 1. / len(lst)
-
-            G = nx.DiGraph()
-            G.add_nodes_from(searchables)
+            wins = defaultdict(int)
             for a, b in combinations(searchables, 2):
-                if prefs[(a, b)] > prefs[(b, a)]:
-                    G.add_edge(a, b)
-                elif prefs[(a, b)] < prefs[(b, a)]:
-                    G.add_edge(b, a)
-                else:
-                    if hash(a) > hash(b):
-                        G.add_edge(a, b)
-                    else:
-                        G.add_edge(b, a)
+                a_ahead = sum(1 for pos in positions if pos.get(a, len(pos)) < pos.get(b, len(pos)))
+                b_ahead = sum(1 for pos in positions if pos.get(b, len(pos)) < pos.get(a, len(pos)))
+                if a_ahead > b_ahead:
+                    wins[a] += 1
+                elif b_ahead > a_ahead:
+                    wins[b] += 1
 
-            try:
-                consensus = list(nx.topological_sort(G))
-            except nx.NetworkXUnfeasible:
-                cycle = [a for a, _ in nx.find_cycle(G)]
-                raise PreferenceCycleError(
-                    f'analyzer priorities for {key} form a preference cycle over {len(cycle)} shard(s) '
-                    f'({len(lists)} analyzer ranking(s) disagree); no consensus order exists: {cycle}'
-                ) from None
-            result[key] = consensus
+            borda = {s: sum(pos.get(s, len(pos)) for pos in positions) for s in searchables}
+            result[key] = sorted(
+                searchables, key=lambda s: (-wins[s], borda[s], System.__stable_shard_key(s))
+            )
         return result
 
     @staticmethod
