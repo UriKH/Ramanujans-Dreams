@@ -38,6 +38,21 @@ def _canon(p, q) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
     return tuple(s * x for x in p), tuple(s * x for x in q)
 
 
+def joint_forms_not_checked(merged: Dict[str, Dict[str, dict]]) -> set:
+    """
+    Distinct identified joint forms of one shard, which the self-check does not verify yet (R77; R78 is the check).
+    :param merged: The shard's rows, ``{trajectory_id: {constant: row}}`` (merge-on-read).
+    :return: Keys ``(constant, form)`` of the identified joint rows (``joint_forms`` set, no ``p_vector``/``q_vector``).
+    """
+    import json
+    out = set()
+    for by_const in merged.values():
+        for rec in by_const.values():
+            if rec.get("identified") and rec.get("joint_forms") and not rec.get("p_vector"):
+                out.add((rec.get("constant"), json.dumps(rec["joint_forms"], sort_keys=True, default=str)))
+    return out
+
+
 def rows_to_verify(merged: Dict[str, Dict[str, dict]]) -> List[dict]:
     """
     The rows to check in one shard: for each (constant, form), the identified row with the best δ.

@@ -320,17 +320,22 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         One task per (shard, constant, form), on the form's best-δ row; each result is a patch (``verified`` and its
         numbers); a failure is also a ``form_verification_failed`` warning event.  Nothing is deleted.
         """
-        from dreamer.post_process.verify_forms import failure_message, rows_to_verify
+        from dreamer.post_process.verify_forms import failure_message, joint_forms_not_checked, rows_to_verify
         Logger(Logger.buffer_print(sys_config.LOGGING_BUFFER_SIZE, 'Post-process: form verification', '='),
                Logger.Levels.message).log()
         tasks: List[VerifyTask] = []
+        joint_unchecked = 0
         for path in self._shard_paths():
             merged = load_seen_trajectories(path, omit_values_over=SLIM_VALUE_CHARS)
+            joint_unchecked += len(joint_forms_not_checked(merged or {}))
             for record in rows_to_verify(merged or {}):
                 if record.get("cmf_id") not in self._cmf_lookup:
                     continue
                 tasks.append(VerifyTask(path, record.get("cmf_id"), {k: record.get(k) for k in _VERIFY_FIELDS},
                                         self._constant_sympy(record)))
+        if joint_unchecked:
+            Logger(f"Form verification: {joint_unchecked} joint form{'s' if joint_unchecked != 1 else ''} not checked "
+                   f"(the deep-walk check of joint forms is not supported yet).", Logger.Levels.info).log()
         if not tasks:
             return
         failed = 0

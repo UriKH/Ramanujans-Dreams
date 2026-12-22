@@ -22,7 +22,8 @@ digits, `H` its largest coefficient. The verdict is appended to the row
 `verify_delta`); a failure is also a `form_verification_failed` warning event.
 Nothing is deleted, and a form already checked is not checked again. Cost: one
 deeper walk per distinct form. Switch off with
-`config.configure(post_process={'VERIFY_FORMS': False})`.
+`config.configure(post_process={'VERIFY_FORMS': False})`. Joint-constant forms
+(one `p` per constant) are not checked yet; the stage logs how many it skipped.
 
 ---
 
