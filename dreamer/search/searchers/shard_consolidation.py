@@ -1,6 +1,6 @@
 """
 Shard consolidation pass: every identified trajectory of a shard is offered the shard's distinct forms after the
-shard's search (ledger R2 (w), (y); user 2026-11-26).
+shard's search (ledger R2).
 
 Why: the shard cache hands the forms found so far to the next trajectory's search as starting candidates, so with
 parallel workers a trajectory sees only the forms found before it.  A form found on one trajectory can be the better
@@ -14,19 +14,18 @@ How:
 * while searching, :func:`record_columns` writes, per identified (trajectory, constant) row, the integer walk columns
   the pipeline used (0.9N, 0.95N, N−1, N and the held-out depth), the settings, the eigen levels and the column's
   dependences (when small; they spare the LLL ladder) to a temporary file
-  ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory (user: "Use a temporary file
-  so nothing is stored in memory"); one file per row, so parallel workers never share a file;
+  ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory; one file per row, so
+  parallel workers never share a file;
 * after the shard's search, :func:`consolidate_shard` takes the shard's forms from its JSONL, ranked by the best δ any
-  row reached with them — all of them by default (user 2026-12-05: "No cap — set the default to 0"; the knob
-  ``search.CONSOLIDATION_MAX_FORMS`` caps them) —, and offers every row the ones other than its own (its own is already scored:
-  the stored δ) through :func:`~dreamer.utils.identification.pipeline.choose_best_delta`: a form enters only if it
-  passes every check an LLL candidate passes on that row's own columns (structural, significance — which charges for
-  the coefficient size —, required digits, convergence, held-out, line rule); the highest δ wins, and the row is
-  changed only when it beats the row's own δ (by more than float rounding) — a row's δ never drops (user 2026-12-05: "delta should never become
-  worse for a trajectory with a good form!").  Rows run on the searcher's process pool when it passes one (user
-  2026-12-05: "Parallelize the consolidation pass").  A changed row gets a patch line appended to the shard JSONL
-  (readers merge by (trajectory_id, constant), later lines win); the temporary folder is removed.  The pass is a
-  run-monitor task ("consolidation shard …", one step per row; rows / forms / changed / failed as metrics).
+  row reached with them — all of them by default (``search.CONSOLIDATION_MAX_FORMS`` > 0 caps them) —, and offers
+  every row the ones other than its own (its own is already scored: the stored δ) through
+  :func:`~dreamer.utils.identification.pipeline.choose_best_delta`: a form enters only if it passes every check an
+  LLL candidate passes on that row's own columns (structural, significance — which charges for the coefficient
+  size —, required digits, convergence, held-out, line rule); the highest δ wins, and the row is changed only when
+  it beats the row's own δ (by more than float rounding) — a row's δ never drops.  Rows run on the searcher's
+  process pool when it passes one.  A changed row gets a patch line appended to the shard JSONL (readers merge by
+  (trajectory_id, constant), later lines win); the temporary folder is removed.  The pass is a run-monitor task
+  ("consolidation shard …", one step per row; rows / forms / changed / failed as metrics).
 
 Cost: ~0.5–2 MB per identified row on disk at depths 1000–4000 (columns of 10^4–10^5 digits); per row and offered
 form a few big-integer products (FLINT) and, for a form passing the cheap checks, one gcd; no walk, no LLL call when
@@ -53,7 +52,11 @@ MIN_DELTA_GAIN = 1e-9
 
 
 def consolidation_dir(output_path: str) -> str:
-    """:return: The temporary folder of a shard's JSONL file."""
+    """
+    The temporary folder of a shard's JSONL file.
+    :param output_path: The shard's JSONL path.
+    :return: ``output_path + ".consolidate"``.
+    """
     return output_path + ".consolidate"
 
 
@@ -73,6 +76,11 @@ def start_consolidation(output_path: str) -> None:
 
 
 def _safe(name: str) -> str:
+    """
+    A file-name-safe version of *name* (other characters become ``_``; at most 120 characters).
+    :param name: Trajectory id or constant name.
+    :return: The safe name.
+    """
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:120]
 
 
@@ -126,12 +134,25 @@ def record_columns(handler, result, *, output_path: str, trajectory_id: str, con
 
 
 def _canon(form) -> tuple:
+    """
+    Canonical form ``(p, q)``: integer tuples with the sign fixed so that the first non-zero entry of ``q + p`` is
+    positive (``(p, q)`` and ``(-p, -q)`` are the same form).
+    :param form: ``(p, q)`` coefficient sequences.
+    :raises TypeError: If a coefficient is not integer-like.
+    :raises ValueError: If a coefficient is not integer-like.
+    :return: The canonical ``(p, q)``.
+    """
     p, q = (tuple(int(x) for x in f) for f in form)
     s = 1 if next((x for x in q + p if x), 1) > 0 else -1
     return tuple(s * x for x in p), tuple(s * x for x in q)
 
 
 def _load(path: str) -> dict:
+    """
+    Read one row file written by :func:`record_columns`.
+    :param path: The ``.pkl`` file.
+    :return: The stored record.
+    """
     with open(path, "rb") as fh:
         return pickle.load(fh)
 
@@ -240,7 +261,7 @@ def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
         Logger(f"Shard consolidation {shard}: {len(files)} rows, {n_forms} forms offered", Logger.Levels.info).log()
         tasks = ((os.path.join(folder, f), table) for f in files)
         patches, errors = [], 0
-        # a monitor task (user 2026-12-05: "add the monitor task too"): one step per finished row
+        # a run-monitor task: one step per finished row
         with monitoring.shard(shard[:-len(".jsonl")] if shard.endswith(".jsonl") else shard,
                               total=len(files), label="consolidation") as node:
             node.metric(rows=len(files), forms=n_forms, changed=0, failed=0)

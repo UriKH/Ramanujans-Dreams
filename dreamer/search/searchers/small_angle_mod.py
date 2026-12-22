@@ -1,12 +1,12 @@
 """
 SmallAngleSearchMod — search-stage module driving :class:`SmallAngleSearch`.
 
-Modelled on :class:`SearcherModV1` (the modern DTO/JSONL pipeline), NOT on the
-older ``GeneticSearchMod`` which predates the DTO refactor.  For each unique
-shard (deduplicated by ``shard_id`` across all constants) it opens a
-``worker_pool`` writing ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` and runs the
-Small Angle hill-climb **once per identified constant**.  A constant whose
-reservoir produces no initial identification is logged and skipped.
+Deprecated (see the class).  For each unique shard (deduplicated by ``shard_id``
+across all constants) it opens a ``worker_pool`` writing
+``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` and runs the Small Angle hill-climb
+**once per identified constant**, then the micro-climb finalization and the
+shard consolidation pass.  A constant whose reservoir produces no initial
+identification is logged and skipped.
 """
 
 import os
@@ -67,7 +67,7 @@ class SmallAngleSearchMod(SearcherModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
-        """Run the search over all unique shards."""
+        """Run the search over all unique shards, one after another."""
         if not self.searchables:
             return
 
@@ -95,7 +95,12 @@ class SmallAngleSearchMod(SearcherModScheme):
         shard: Shard,
         identified_consts: List[Constant],
     ) -> None:
-        """Run the hill-climb for each identified constant of a single shard."""
+        """
+        Run the hill-climb for each identified constant of a single shard, then the micro-climb finalization and
+        the consolidation pass.
+        :param shard: The shard.
+        :param identified_consts: Constants the shard passed analysis for.
+        """
         cmf_id, shard_id, shard_encoding_str = derive_cmf_and_shard_ids(shard)
         Logger(
             f"Starting Small Angle search on shard {shard_id} (cmf={cmf_id})",
@@ -105,9 +110,9 @@ class SmallAngleSearchMod(SearcherModScheme):
         seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
         start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
-        # Shared across all constant-runs for this shard so that trajectories
-        # evaluated for one constant reuse their walk matrices when a second
-        # constant's climb encounters the same trajectory.
+        # Shared across all constant-runs for this shard so that a trajectory
+        # walked for one constant is not walked again when a second constant's
+        # climb encounters it.
         handler_cache = make_handler_cache()
 
         # Flatland geometry (LLL/BKZ) + interior start built once per shard

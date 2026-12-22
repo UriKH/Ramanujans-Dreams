@@ -1,10 +1,10 @@
 """
 GeneticSearchModV2 — search-stage module driving :class:`GeneticSearch`.
 
-Modelled on :class:`SmallAngleSearchMod` (the modern DTO/JSONL pipeline).
 For each unique shard (deduplicated by ``shard_id`` across all constants) it
 opens a ``worker_pool`` writing ``EXPORT_SEARCH_RESULTS/<shard_id>.jsonl`` and
-runs the genetic search **once per identified constant**.  A constant whose
+runs the genetic search **once per identified constant**, then the micro-climb
+finalization and the shard consolidation pass.  A constant whose
 shard produces no initial in-cone population is logged and skipped.
 """
 
@@ -45,6 +45,7 @@ class GeneticSearchModV2(SearcherModScheme):
 
     def __init__(self, priorities, use_LIReC: bool = True):
         """
+        Register the module with its searchables.
         :param priorities: ``Dict[Constant, List[Shard]]`` — shards that passed
             analysis for each constant.
         :param use_LIReC: Whether to use LIReC for constant identification.
@@ -59,7 +60,7 @@ class GeneticSearchModV2(SearcherModScheme):
 
     @CatchErrorInModule(with_trace=sys_config.MODULE_ERROR_SHOW_TRACE, fatal=True)
     def execute(self) -> None:
-        """Run the search over all unique shards."""
+        """Run the search over all unique shards, one after another."""
         if not self.searchables:
             return
 
@@ -87,7 +88,12 @@ class GeneticSearchModV2(SearcherModScheme):
         shard: Shard,
         identified_consts: List[Constant],
     ) -> None:
-        """Run the genetic search for each identified constant of a single shard."""
+        """
+        Run the genetic search for each identified constant of a single shard, then the micro-climb finalization
+        and the consolidation pass.
+        :param shard: The shard.
+        :param identified_consts: Constants the shard passed analysis for.
+        """
         cmf_id, shard_id, shard_encoding_str = derive_cmf_and_shard_ids(shard)
         Logger(
             f"Starting Genetic search on shard {shard_id} (cmf={cmf_id})",
