@@ -8,7 +8,13 @@ from contextlib import contextmanager
 
 
 def _json_ready(data: Any) -> Any:
-    """Recursively convert supported objects to JSON-serializable payloads."""
+    """
+    Recursively converts supported objects to JSON-serializable payloads: objects with ``to_json`` (or
+    ``to_json_obj``) are converted by it, dict keys become strings, tuples become lists; anything else is returned
+    unchanged.
+    :param data: Object to convert.
+    :return: The JSON-ready payload.
+    """
     if hasattr(data, "to_json"):
         return data.to_json()
     if hasattr(data, "to_json_obj"):
@@ -24,7 +30,7 @@ def _json_ready(data: Any) -> Any:
 
 class Exporter:
     """
-    A utility class for exporting data into files as pickle or JSON
+    A utility class for exporting data into files as pickle, JSON or JSON-Lines.
     """
 
     @classmethod
@@ -40,12 +46,20 @@ class Exporter:
         """
         Exports data into a file in a specific format.
         Note that there is no checking that the data could be written in this format.
-        :param root: Directory, in which to create the new file.
-        :param f_name: Exported data file name.
-        :param exists_ok: If false throws an error if the directory already exists.
-        :param clean_exists: Removes all files from the directory if it already exists.
+        With ``f_name`` the data goes into one file ``<root>/<f_name>.<fmt>``. Without it, ``data`` must be a dict or
+        list and each element is exported recursively into its own file in ``root`` (named ``<key>_<i>`` for a dict,
+        ``<i>`` for a list, counted from 1).
+        For JSONL, ``data`` is an iterable of records; each is written with its ``to_json_line()`` when it has one,
+        otherwise as ``json.dumps`` of its JSON-ready form.
+        :param root: Directory in which to create the file(s); created when missing.
+        :param f_name: Exported data file name, without extension.
+        :param exists_ok: If false, raises when the target file (with ``f_name``) or directory (without it) exists.
+            Without ``f_name`` the check runs after ``root`` was created, so ``exists_ok=False`` always raises there.
+        :param clean_exists: Without ``f_name``: removes the directory with all its files first.
         :param fmt: The chosen format to export to.
         :param data: Data to export.
+        :raises FileExistsError: When the target exists and ``exists_ok`` is false.
+        :raises TypeError: When JSONL data is not iterable, or ``data`` is not a dict or list without ``f_name``.
         """
         # make sure the root directory is valid
         os.makedirs(root, exist_ok=True)
@@ -108,11 +122,15 @@ class Exporter:
     ) -> Generator[Callable[[Any, Optional[str]], None], None, None]:
         """
         Context manager for exporting a stream of data chunks.
-        Yields a function that accepts data and writes it to a new file in the sequence.
+        Yields a function ``write_chunk(data, path_inject=None)`` that writes ``data`` to the next file
+        ``chunk_<n>`` (``n`` counted from 0, zero-padded to 10 digits), in ``root`` or in its sub-directory
+        ``path_inject``.
         :param root: Directory to store the streamed data in.
-        :param exists_ok: If true, does not raise an error if the directory already exists.
-        :param clean_exists: If true, removes all files from the already existing directory.
+        :param exists_ok: If false, raises when the directory exists and is not empty.
+        :param clean_exists: If true, removes the already existing directory with all its files first.
         :param fmt: Format to save the data in.
+        :raises FileExistsError: When the directory exists, is not empty, and ``exists_ok`` is false.
+        :return: Context manager yielding the chunk writer.
         """
         # Prepare the directory
         if os.path.exists(root):
@@ -129,6 +147,11 @@ class Exporter:
         chunk_id = 0
 
         def write_chunk(data: Any, path_inject: Optional[str] = None) -> None:
+            """
+            Writes one chunk to the next numbered file.
+            :param data: Data of the chunk.
+            :param path_inject: Optional sub-directory of ``root`` to write the chunk into.
+            """
             nonlocal chunk_id
 
             filename = f"chunk_{chunk_id:010d}"

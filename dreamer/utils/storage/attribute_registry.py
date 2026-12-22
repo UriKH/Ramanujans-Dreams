@@ -5,13 +5,14 @@ A dictionary maps an attribute name (the public, config-facing string) to a
 function that, given a fully constructed ``TrajectoryAttributesHandler``,
 returns a JSON-serialisable value.
 
-The pipeline stages — analysis (Tier-1), search (Tier-2, in the same task as
-Tier-1) and post-process (Tier-3) — read their own ordered list of attribute *specs* from
+The pipeline stages — search (Tier-2, in the same task as the Tier-1 walk) and
+post-process (Tier-3) — read their own ordered list of attribute *specs* from
 config and call ``compute_attributes(handler, specs)``.  Each spec is either
 a bare attribute name (always compute) or a ``(name, predicate)`` tuple where
-``predicate`` is either a callable on the handler or a string key into
-``PREDICATES`` (e.g. ``"if_identified"``).  The predicate gates the
-computation: if it returns ``False``, the attribute is silently skipped.
+``predicate`` is a callable on the handler, a grammar string (see
+:mod:`dreamer.utils.storage.predicate_specs`) or a key into ``PREDICATES``
+(e.g. ``"if_identified"``).  The predicate gates the computation: if it
+returns ``False``, the attribute is silently skipped.
 
 Adding a new attribute takes one line in :data:`ATTRIBUTE_REGISTRY` plus, if
 needed, a new method on the handler.
@@ -36,12 +37,18 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 def _opt_float(value) -> float | None:
-    """Return ``float(value)`` or ``None`` when the value is None."""
+    """
+    :param value: Value or None.
+    :return: ``float(value)``, or ``None`` when the value is None.
+    """
     return None if value is None else float(value)
 
 
 def _opt_int(value) -> int | None:
-    """Return ``int(value)`` or ``None`` when the value is None."""
+    """
+    :param value: Value or None.
+    :return: ``int(value)``, or ``None`` when the value is None.
+    """
     return None if value is None else int(value)
 
 
@@ -49,10 +56,13 @@ _FLOAT_STR_DIGITS = 30  # significant-digit cap for mpmath/sympy floats in JSONL
 
 
 def _numeric_str(value, n: int = _FLOAT_STR_DIGITS) -> str:
-    """Stringify *value* with at most *n* significant digits for float types.
-
-    mpmath ``mpf``/``mpc`` objects use ``mp.nstr``; sympy ``Float`` uses
-    ``str(round(v, n))``.  All other types fall back to plain ``str()``.
+    """
+    Stringifies a value with at most ``n`` significant digits for float types.
+    mpmath ``mpf``/``mpc`` objects use ``mp.nstr``; sympy ``Float`` uses ``str(Float(v, n))``. All other types fall
+    back to plain ``str()``.
+    :param value: The value.
+    :param n: Maximum significant digits.
+    :return: The string.
     """
     try:
         import mpmath as mp
@@ -72,7 +82,11 @@ def _numeric_str(value, n: int = _FLOAT_STR_DIGITS) -> str:
 
 
 def _list_of_str(values) -> list[str]:
-    """Stringify each element with limited precision for numeric types."""
+    """
+    Stringifies each element with limited precision for numeric types (see :func:`_numeric_str`).
+    :param values: The values.
+    :return: List of strings.
+    """
     return [_numeric_str(v) for v in values]
 
 
@@ -80,12 +94,15 @@ _EIGENVALUE_STR_DIGITS = 100  # eigenvalues are stored at high precision for rec
 
 
 def _eigenvalue_str(value, n: int = _EIGENVALUE_STR_DIGITS) -> str:
-    """High-precision numeric string of an eigenvalue for storage.
-
+    """
+    High-precision numeric string of an eigenvalue for storage.
     Evaluates the (possibly symbolic) eigenvalue to *n* digits — resolving any
     radical cancellation via SymPy's adaptive ``evalf`` — and applies a *true*
     zero filter: a value that is really ``x + 0i`` is collapsed to ``x`` (only an
     exactly-zero imaginary part is dropped; magnitudes are never chopped).
+    :param value: The eigenvalue (sympy expression or number).
+    :param n: Evaluation precision in decimal digits.
+    :return: The string (``str(value)`` when evaluation fails).
     """
     try:
         v = sp.sympify(value).evalf(n)
@@ -97,26 +114,38 @@ def _eigenvalue_str(value, n: int = _EIGENVALUE_STR_DIGITS) -> str:
 
 
 def _list_of_eigenvalue_str(values) -> list[str]:
-    """High-precision eigenvalue strings (see :func:`_eigenvalue_str`)."""
+    """
+    High-precision eigenvalue strings (see :func:`_eigenvalue_str`).
+    :param values: The eigenvalues.
+    :return: List of strings.
+    """
     return [_eigenvalue_str(v) for v in values]
 
 
 def _list_of_int(values) -> list[int]:
-    """Coerce each element to ``int`` — used for integer-valued sequences."""
+    """
+    Coerces each element to ``int`` — used for integer-valued sequences.
+    :param values: The values.
+    :return: List of ints.
+    """
     return [int(v) for v in values]
 
 
 def _list_of_float(values) -> list[float]:
-    """Coerce each element to ``float`` — used for numeric sequences."""
+    """
+    Coerces each element to ``float`` — used for numeric sequences.
+    :param values: The values.
+    :return: List of floats.
+    """
     return [float(v) for v in values]
 
 
 def _serialize_delta_prediction(pred) -> Optional[dict]:
-    """Convert a delta_prediction dict to a JSON-safe form.
-
-    The handler returns ``{"predicted_delta": float, "lambda_1": sympy_expr,
-    "lambda_2": sympy_expr}`` or ``None``.  Eigenvalue expressions are
-    stringified with limited precision via :func:`_numeric_str`.
+    """
+    Converts a ``delta_prediction`` result to a JSON-safe form: the predicted δ as a float and the two eigenvalues
+    as high-precision strings (:func:`_eigenvalue_str`); the norms are not stored.
+    :param pred: The handler's ``delta_prediction()`` dict, or None.
+    :return: ``{"predicted_delta", "lambda_1", "lambda_2"}``, or None.
     """
     if pred is None:
         return None
@@ -128,16 +157,21 @@ def _serialize_delta_prediction(pred) -> Optional[dict]:
 
 
 def _serialize_joint_forms(forms) -> Optional[dict]:
-    """JSON-safe :class:`~dreamer.utils.joint.recognition.JointForms` (or ``None``)."""
+    """
+    :param forms: :class:`~dreamer.utils.joint.recognition.JointForms` or None.
+    :return: Its JSON-safe dict, or None.
+    """
     return None if forms is None else forms.as_dict()
 
 
 def _pq_jsonsafe_list(pq) -> list | None:
-    """Convert a p/q coefficient list to JSON-safe form, or ``None`` when missing.
-
+    """
+    Converts a p/q coefficient list to JSON-safe form.
     Mirrors the per-element logic in
     :func:`dreamer.utils.storage.trajectory_attributes._pq_to_jsonsafe`:
     integers stay as ``int``, fractions/symbolics become ``str``.
+    :param pq: Coefficients, or None.
+    :return: List of ints / strings, or None.
     """
     if pq is None:
         return None
@@ -160,7 +194,7 @@ def _pq_jsonsafe_list(pq) -> list | None:
 AttributeComputer = Callable[["TrajectoryAttributesHandler"], Any]
 
 ATTRIBUTE_REGISTRY: Dict[str, AttributeComputer] = {
-    # ----- Tier-1 — core scalars (cheap: walk-based), computed on the main thread. -----
+    # ----- Tier-1 — core scalars (walk-based), computed with every walk. -----
     "delta":                       lambda h: float(h.delta()),
     "identified":                  lambda h: bool(h.identified()),
     "p_vector":                    lambda h: _pq_jsonsafe_list(h.p_vector()),
@@ -196,12 +230,11 @@ ATTRIBUTE_REGISTRY: Dict[str, AttributeComputer] = {
 
     # ----- Tier-3 — symbolic / expensive attributes (post-process). -----
     "precision_at":                lambda h: _opt_int(h.precision_at()),
-    # Walk-based correct digits of p/q vs. the constant, and its per-step average.
+    # Walk-based δ of p/q per step, and the per-step digit gain.
     # ``delta_sequence`` defaults to the handler's full walk depth (often
-    # 1500) and compares each step against the constant at 50 000 digits —
-    # that is hours per trajectory in practice.  Cap the registry-driven
-    # call to ``min(_depth, 100)`` so it mirrors ``digits_per_step`` and
-    # stays inside a budget the post-process stage can actually complete.
+    # 1500) with one high-precision δ per step — hours per trajectory.  The
+    # registry-driven call is capped to ``min(_depth, 100)`` so it mirrors
+    # ``digits_per_step`` and stays inside the post-process budget.
     # Callers that want the full sequence can invoke ``h.delta_sequence()``
     # directly with an explicit depth.
     "delta_sequence":              lambda h: _list_of_float(
@@ -265,10 +298,12 @@ PREDICATES: Dict[str, Predicate] = {
 
 
 def register_predicate(name: str, fn: Predicate) -> None:
-    """Register a named precondition for use in config-driven attribute lists.
-
-    Named predicates let configs stay plain data (strings) instead of needing
-    lambdas; the lookup happens inside :func:`compute_attributes`.
+    """
+    Registers a named precondition for use in config-driven attribute lists (replacing one of the same name).
+    Named predicates let configs stay plain data (strings) instead of needing lambdas; the lookup happens inside
+    :func:`compute_attributes`.
+    :param name: Predicate name used in configs.
+    :param fn: The predicate, ``f(handler)`` or ``f(handler, context)``.
     """
     PREDICATES[name] = fn
 
@@ -281,33 +316,38 @@ AttributeSpec = Union[str, Tuple[str, Union[str, Predicate]]]
 
 
 def attribute_name(spec: AttributeSpec) -> str:
-    """Return the attribute name regardless of whether ``spec`` is a bare
-    string or a ``(name, predicate)`` tuple.  Used by callers that need to
-    test ``name in extended_metrics`` on a mixed config list.
+    """
+    Returns the attribute name of a spec, whether it is a bare string or a ``(name, predicate)`` tuple.
+    :param spec: The attribute spec.
+    :return: The attribute name.
     """
     return spec if isinstance(spec, str) else spec[0]
 
 
 def _resolve_predicate(pred: Union[str, Predicate]) -> Predicate:
-    """Resolve a predicate reference to a callable.
-
+    """
+    Resolves a predicate reference to a callable.
     Delegates to :func:`dreamer.utils.storage.predicate_specs.parse_predicate_spec`,
     which understands the declarative grammar (``"max_degree below N"``,
     ``"top N highest <metric> in shard|cmf"``) and falls back to the named
     :data:`PREDICATES` registry for plain keys (``"if_identified"``, ...).
-    Callables are returned as-is.  Raises ``KeyError`` on unknown names/metrics
-    so misspelled configs fail loudly.
+    Callables are returned as-is.
+    :param pred: Callable, grammar string or registered name.
+    :raises KeyError: On unknown names / metrics, so misspelled configs fail loudly.
+    :raises ValueError: On a non-positive top-N count.
+    :raises TypeError: When ``pred`` is neither a string nor callable.
+    :return: The predicate.
     """
     from dreamer.utils.storage.predicate_specs import parse_predicate_spec
     return parse_predicate_spec(pred)
 
 
 def _predicate_arity(pred: Predicate) -> int:
-    """Return the number of positional parameters a predicate accepts.
-
-    Used to decide whether to pass ``context`` alongside the handler.
-    Falls back to ``1`` for callables whose signature can't be introspected
-    (rare — e.g. some C-implemented builtins).
+    """
+    Returns the number of positional parameters a predicate accepts, to decide whether to pass ``context``
+    alongside the handler.
+    :param pred: The predicate.
+    :return: The positional arity; ``1`` for callables whose signature cannot be introspected.
     """
     try:
         params = inspect.signature(pred).parameters.values()
@@ -323,19 +363,26 @@ def _predicate_arity(pred: Predicate) -> int:
 
 
 def _call_predicate(pred: Predicate, handler, context: Optional[dict]) -> bool:
-    """Invoke ``pred`` with ``handler`` (and ``context`` when the predicate
-    declares a second positional parameter).  Keeps single-arg predicates
-    working unchanged while letting shard-level ones read the dict."""
+    """
+    Invokes a predicate with the handler, and the context when it declares a second positional parameter.
+    :param pred: The predicate.
+    :param handler: The trajectory handler.
+    :param context: Predicate context (shard-level state) or None.
+    :return: The predicate's result as a bool.
+    """
     if _predicate_arity(pred) >= 2:
         return bool(pred(handler, context))
     return bool(pred(handler))
 
 
 def compute_attribute(handler: "TrajectoryAttributesHandler", name: str) -> Any:
-    """Compute a single registered attribute on *handler*.
-
-    Raises ``KeyError`` if *name* is not registered — the misspelled-config
-    case should fail loudly rather than silently skip an attribute.
+    """
+    Computes a single registered attribute on a handler.
+    :param handler: The trajectory handler.
+    :param name: Registered attribute name.
+    :raises KeyError: If ``name`` is not registered — a misspelled config fails loudly rather than silently skipping
+        an attribute.
+    :return: The JSON-safe value.
     """
     if name not in ATTRIBUTE_REGISTRY:
         raise KeyError(
@@ -351,44 +398,25 @@ def compute_attributes(
     context: Optional[dict] = None,
     watchdog_detail: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Compute many attributes and collect them into a dict keyed by name.
-
-    Parameters
-    ----------
-    handler:
-        The handler to compute against.
-    specs:
-        Iterable of attribute specs.  Each spec is either:
-
-        * a string — the attribute name (always compute), or
-        * a ``(name, predicate)`` tuple — compute only when the predicate
-          is truthy.  ``predicate`` may be a callable (``f(h)`` or
-          ``f(h, ctx)``) or a string key into :data:`PREDICATES`
-          (e.g. ``"if_identified"``, ``"if_top_n_delta"``).
-
-        Mixed lists are supported, so a config can be plain data:
-        ``("delta", "spectral_gap", ("eigenvalues", "if_identified"))``.
-    on_error:
-        ``'store'`` — record the exception message under ``<name>_error`` and
-        continue (default; lets a single misbehaving attribute not poison the
-        whole pipeline).  ``'raise'`` — re-raise the first exception.
-    context:
-        Optional dict passed to two-argument predicates.  Use this to thread
-        shard-level state into predicates that need it (e.g. the set of
-        top-N trajectory ids for an ``if_top_n_delta`` gate).  Single-arg
-        predicates ignore it.
-    watchdog_detail:
-        Optional descriptor (e.g. ``"traj_id=… start=… direction=…"``) appended
-        to the per-attribute watchdog warning so a heavy/stuck attribute (e.g.
-        ``asymptotics``) can be traced back to its trajectory.  ``None`` keeps
-        the warning generic.
-
-    Returns
-    -------
-    dict mapping each *computed* attribute name to its value (or an
-    ``<name>_error`` key when ``on_error='store'`` and a failure occurred).
-    Attributes whose predicate returned False are silently absent from the
-    output — that's the signal "we decided not to compute this".
+    """
+    Computes many attributes and collects them into a dict keyed by name. Each attribute runs under a watchdog
+    (``logging.WATCHDOG_ATTRIBUTE_SECONDS``) that warns when it takes long.
+    :param handler: The handler to compute against.
+    :param specs: Iterable of attribute specs. Each spec is either a string — the attribute name (always compute) —
+        or a ``(name, predicate)`` tuple — compute only when the predicate is truthy. ``predicate`` may be a callable
+        (``f(h)`` or ``f(h, ctx)``), a grammar string (``"max_degree below N"``, ``"top N highest <metric> in
+        shard"``) or a key into :data:`PREDICATES` (e.g. ``"if_identified"``). Mixed lists are supported, so a config
+        can be plain data: ``("delta", "spectral_gap", ("eigenvalues", "if_identified"))``.
+    :param on_error: ``'store'`` — record the exception message under ``<name>_error`` and continue (default; also
+        covers an unregistered name). ``'raise'`` — re-raise the first exception.
+    :param context: Optional dict passed to two-argument predicates, to thread shard-level state into them (e.g.
+        the set of top-N trajectory ids). Single-arg predicates ignore it.
+    :param watchdog_detail: Optional descriptor (e.g. ``"traj_id=… start=… direction=…"``) appended to the
+        per-attribute watchdog warning so a heavy/stuck attribute can be traced back to its trajectory.
+    :raises KeyError: When a predicate reference is unknown (resolved before the attribute runs, whatever
+        ``on_error``).
+    :return: Dict mapping each *computed* attribute name to its value (or an ``<name>_error`` key when
+        ``on_error='store'`` and a failure occurred). Attributes whose predicate returned False are absent.
     """
     out: Dict[str, Any] = {}
     for spec in specs:
@@ -418,8 +446,10 @@ def compute_attributes(
 
 
 def register_attribute(name: str, fn: AttributeComputer) -> None:
-    """Register a custom attribute at runtime (e.g. for experiments).
-
-    Overwrites any existing entry under the same name.
+    """
+    Registers a custom attribute at runtime (e.g. for experiments), overwriting any existing entry of the same name.
+    Undeclared attributes get a conservative fingerprint (see :mod:`attribute_fingerprints`).
+    :param name: Attribute name.
+    :param fn: Function ``handler -> JSON-safe value``.
     """
     ATTRIBUTE_REGISTRY[name] = fn

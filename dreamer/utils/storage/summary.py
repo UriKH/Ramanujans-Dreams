@@ -3,8 +3,8 @@ Markdown summary writer.
 
 Reads the JSONL outputs of a completed pipeline run — the per-shard
 ``<EXPORT_SEARCH_RESULTS>/<shard_id>.jsonl`` trajectory store (flat
-directory, one file per shard), plus the optional
-``<EXPORT_CMFS>/<constant>/cmfs.jsonl`` metadata file — and renders a
+directory, one file per shard), plus the optional ``<EXPORT_CMFS>/cmfs.jsonl``
+and per-constant shard metadata files — and renders a
 single ``summary.md`` describing what the run scanned, what was found,
 and where the best trajectories live.
 
@@ -22,8 +22,8 @@ time — the file persists because the writer always appends).  Callers
 that want the summary to describe **this run only** should pass
 ``this_run_shards`` (a mapping from constant name to the set of shard
 ids the current pipeline knows about).  Files whose shard_id isn't in
-that set are silently skipped.  Passing ``None`` (the default) keeps
-the legacy behaviour of summarising every file on disk.
+that set are silently skipped.  Passing ``None`` (the default)
+summarises every file on disk.
 
 Designed to be safe to call after a partial / failed run: missing
 directories, empty files, and non-finite deltas are all tolerated and
@@ -52,8 +52,8 @@ from dreamer.utils.storage.optimization_objectives import (
 # ---------------------------------------------------------------------------
 
 class _ShardStats:
-    """Aggregate trajectory-level statistics for one shard.
-
+    """
+    Aggregate trajectory-level statistics of one shard for one constant.
     The "best" trajectory is selected by the active optimisation objective
     (``best_score``, the signed higher-is-better value), while ``best_value`` is
     that objective's raw value for display.  ``positive_delta`` stays a
@@ -67,6 +67,13 @@ class _ShardStats:
     )
 
     def __init__(self, shard_id: str, cmf_id: str, constant: str, objective_name: str):
+        """
+        Creates empty statistics.
+        :param shard_id: Id of the shard.
+        :param cmf_id: Id of its CMF.
+        :param constant: Name of the constant.
+        :param objective_name: The active optimisation objective.
+        """
         self.shard_id = shard_id
         self.cmf_id = cmf_id
         self.constant = constant
@@ -79,17 +86,17 @@ class _ShardStats:
         self.best_trajectory_id: Optional[str] = None
         self.best_start: Optional[list] = None
         self.best_direction: Optional[list] = None
-        # Representative integer point inside the shard, as returned by
-        # the extractor (legacy lattice scan or v2 MILP).  Filled in from
-        # ``ShardDTO.interior_point`` after the trajectory walk if the
-        # ``EXPORT_CMFS`` sidecar is available.
+        # Representative point inside the shard, as stored by the extractor.
+        # Filled in from ``ShardDTO.interior_point`` by ``build_summary_markdown``
+        # when the shard metadata file is found.
         self.interior_point: Optional[Tuple[int, ...]] = None
 
     def add(self, record: dict) -> None:
-        """Accumulate one flat ``(trajectory, constant)`` *record* for this constant.
-
-        The best trajectory is chosen by the active objective's signed score; the
-        δ-positive count is tracked separately (δ is always meaningful).
+        """
+        Accumulates one flat ``(trajectory, constant)`` record for this constant.
+        The best trajectory is chosen by the active objective's finite signed score; the δ-positive count is tracked
+        separately (δ is always meaningful).
+        :param record: Flat stored row.
         """
         self.trajectories += 1
         if bool(record.get("identified")):
@@ -117,10 +124,11 @@ class _ShardStats:
 
 
 def _finite_float(v) -> Optional[float]:
-    """Return ``float(v)`` if it's a finite real number, else ``None``.
-
-    The pipeline encodes "did not converge" as ``-inf``; treat that (and any
-    ``NaN`` / parse failure) as "no data" so it doesn't poison max/sum stats.
+    """
+    Converts a value to a finite float. The pipeline encodes "did not converge" as ``-inf``; that (and any ``NaN`` /
+    parse failure) counts as "no data" so it does not poison max/sum stats.
+    :param v: The value.
+    :return: ``float(v)`` if it is a finite real number, else ``None``.
     """
     try:
         f = float(v)
@@ -136,12 +144,13 @@ def _finite_float(v) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 def _load_cmf_metadata(export_cmfs_root: Optional[str], constant_name: str) -> Dict[str, dict]:
-    """Return ``{cmf_id: cmf_dict}`` from the flat ``<root>/cmfs.jsonl``.
-
-    Empty when the file or directory is missing — the summary degrades to
-    showing only the per-shard data with no family / shift annotations.
-    The *constant_name* parameter is kept for API stability but is no longer
-    used to scope the file path (all CMFs are stored together in one file).
+    """
+    Reads the CMF records from the flat ``<root>/cmfs.jsonl``.
+    Empty when the file or directory is missing — the summary then shows only the per-shard data with no family /
+    shift annotations.
+    :param export_cmfs_root: The ``EXPORT_CMFS`` root, or None.
+    :param constant_name: Unused (all CMFs are stored together in one file).
+    :return: ``{cmf_id: cmf_dict}``.
     """
     if not export_cmfs_root:
         return {}
@@ -167,20 +176,23 @@ def _load_cmf_metadata(export_cmfs_root: Optional[str], constant_name: str) -> D
 def _load_shard_metadata(
     export_cmfs_root: Optional[str], constant_name: str
 ) -> Dict[str, dict]:
-    """Return ``{shard_id: shard_dict}`` from every ``*__shards.jsonl``
-    under ``<root>/<safe_const>/`` and, as a fallback, any other constant
-    subdirectory under *export_cmfs_root*.
-
-    With multi-constant shards, shard records may only be written under the
-    primary constant's directory.  If the requested constant's directory
-    yields nothing, we search the other subdirectories so that the
-    ``interior_point`` annotation still appears in the summary.
-    Missing directories / files degrade silently.
+    """
+    Reads the shard records from every ``*__shards.jsonl`` under ``<root>/<safe_const>/`` and, when that yields
+    nothing, under every other subdirectory of the root (shard records of multi-constant shards may sit under
+    another constant's directory). Files directly in the root are not read. Missing directories / files degrade
+    silently.
+    :param export_cmfs_root: The ``EXPORT_CMFS`` root, or None.
+    :param constant_name: Name of the constant whose directory is read first.
+    :return: ``{shard_id: shard_dict}``.
     """
     if not export_cmfs_root or not os.path.isdir(export_cmfs_root):
         return {}
 
     def _read_dir(const_dir: str) -> Dict[str, dict]:
+        """
+        :param const_dir: Directory to scan.
+        :return: ``{shard_id: record}`` from its ``*__shards.jsonl`` files.
+        """
         result: Dict[str, dict] = {}
         if not os.path.isdir(const_dir):
             return result
@@ -225,18 +237,22 @@ def _collect_shard_stats(
     objective_name: str,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
 ) -> Dict[str, Dict[str, List[_ShardStats]]]:
-    """Walk the flat search-results directory and aggregate per-shard stats.
-
-    JSONL files now live directly in *search_results_root* (one file per
+    """
+    Walks the flat search-results directory and aggregates per-shard stats.
+    JSONL files live directly in ``search_results_root`` (one file per
     shard, no constant subdirectory).  Each record is a flat row for one
     ``(trajectory, constant)`` pair, with ``delta`` and ``identified`` as
     scalar columns and ``constant`` naming the target.
 
     When ``this_run_shards`` is provided it must map constant name to a set
     of shard ids the current run touched.  JSONL files not covered by the
-    filter are skipped (orphan protection).
+    filter are skipped (orphan protection), and shards of the filter with no
+    file get empty statistics.
 
-    Returns ``{constant_name: {cmf_id: [shard_stats, ...]}}``.
+    :param search_results_root: Directory of per-shard JSONL files.
+    :param objective_name: The active optimisation objective.
+    :param this_run_shards: Optional ``{constant_name: shard ids}`` of this run.
+    :return: ``{constant_name: {cmf_id: [shard_stats, ...]}}``.
     """
     out: Dict[str, Dict[str, List[_ShardStats]]] = defaultdict(lambda: defaultdict(list))
     if not os.path.isdir(search_results_root):
@@ -313,24 +329,35 @@ def _collect_shard_stats(
 # ---------------------------------------------------------------------------
 
 def _fmt_metric(value: Optional[float], *, precision: int = 4) -> str:
-    """Render a metric value or ``"—"`` for missing data."""
+    """
+    :param value: Metric value or None.
+    :param precision: Digits after the decimal point.
+    :return: The formatted value, or ``"—"`` for missing data.
+    """
     if value is None:
         return "—"
     return f"{value:.{precision}f}"
 
 
 def _fmt_shard_label(shard_id: str, width: int = 18) -> str:
-    """Trim the shard id to its trailing hash for tabular display."""
+    """
+    Trims the shard id to its trailing hash for tabular display.
+    :param shard_id: The shard id.
+    :param width: Maximum hash characters shown.
+    :return: The label in backticks.
+    """
     tail = shard_id.rsplit("__", 1)[-1]
     return f"`…{tail[:width]}`"
 
 
 def _fmt_traj_cell(s: _ShardStats) -> str:
-    """Render the per-shard "best trajectory" cell.
-
+    """
+    Renders the per-shard "best trajectory" cell.
     Carries both the start→direction (the math handle the user actually
     reads) and the trajectory id's trailing hash (the handle for
     ``examples/search_data.py show-trajectory``).
+    :param s: The shard statistics.
+    :return: The cell text, or ``"—"`` without a best trajectory.
     """
     if not s.best_trajectory_id:
         return "—"
@@ -344,12 +371,12 @@ def _render_overview(
     data: Dict[str, Dict[str, List[_ShardStats]]],
     label: str,
 ) -> Tuple[str, Optional[Tuple[str, _ShardStats]]]:
-    """Render the top-level per-constant overview table.
-
-    Returns ``(markdown, overall_best)`` where ``overall_best`` is
-    ``(constant, shard_stats)`` for the best objective score across the whole run,
-    or ``None`` when no finite score was recorded.  *label* is the objective's
-    display name (``"δ"`` for the default objective).
+    """
+    Renders the top-level per-constant overview table and the overall best trajectory.
+    :param data: Result of :func:`_collect_shard_stats`.
+    :param label: The objective's display name (``"δ"`` for the default objective).
+    :return: ``(markdown, overall_best)`` where ``overall_best`` is ``(constant, shard_stats)`` for the best objective
+        score across the whole run, or ``None`` when no finite score was recorded.
     """
     lines = [
         "## Run overview",
@@ -402,7 +429,10 @@ def _render_overview(
 
 
 def _fmt_interior_point(pt: Optional[Tuple[int, ...]]) -> str:
-    """Format a shard's interior witness point for the markdown table."""
+    """
+    :param pt: A shard's interior point, or None.
+    :return: The point formatted for the markdown table, or ``"—"``.
+    """
     if pt is None:
         return "—"
     return f"`{list(pt)}`"
@@ -414,6 +444,14 @@ def _render_per_constant_section(
     cmf_metadata: Dict[str, dict],
     label: str,
 ) -> str:
+    """
+    Renders one constant's section: per CMF a bullet summary and a table of its shards, best objective first.
+    :param const_name: Name of the constant.
+    :param cmf_shards: ``{cmf_id: shard statistics}`` of the constant.
+    :param cmf_metadata: ``{cmf_id: CMF record}`` for family / shift annotations.
+    :param label: The objective's display name.
+    :return: The markdown section.
+    """
     lines = [f"## {const_name}", ""]
     for cmf_id in sorted(cmf_shards.keys()):
         shards = sorted(
@@ -472,23 +510,15 @@ def build_summary_markdown(
     export_cmfs_root: Optional[str] = None,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
 ) -> str:
-    """Build the full ``summary.md`` content for a pipeline run.
-
-    Parameters
-    ----------
-    search_results_root:
-        Root directory containing per-constant subdirectories of per-shard
-        JSONL files (``sys_config.EXPORT_SEARCH_RESULTS``).
-    export_cmfs_root:
-        Optional sidecar root where CMF DTOs live
-        (``sys_config.EXPORT_CMFS``) — used only to annotate per-CMF rows
-        with family / coordinate-shift info.  Missing files are tolerated.
-    this_run_shards:
-        Optional ``{constant_name: {shard_id, ...}}`` mapping describing
-        which shards the *current* pipeline run actually touched.  When
-        provided, any JSONL whose shard id is not in the set is treated
-        as a stale leftover from a past run and dropped.  ``None``
-        (default) summarises every file on disk.
+    """
+    Builds the full ``summary.md`` content for a pipeline run, ranked by ``system.OPTIMIZATION_OBJECTIVE``.
+    :param search_results_root: Flat directory of per-shard JSONL files (``sys_config.EXPORT_SEARCH_RESULTS``).
+    :param export_cmfs_root: Optional root where CMF and shard DTOs live (``sys_config.EXPORT_CMFS``) — used only
+        to annotate rows with family / coordinate-shift info and shard interior points. Missing files are tolerated.
+    :param this_run_shards: Optional ``{constant_name: {shard_id, ...}}`` mapping describing which shards the
+        *current* pipeline run actually touched. When provided, any JSONL whose shard id is not in the set is treated
+        as a stale leftover from a past run and dropped. ``None`` (default) summarises every file on disk.
+    :return: The markdown text.
     """
     from dreamer.configs import config
     objective_name = config.system.OPTIMIZATION_OBJECTIVE
@@ -526,9 +556,9 @@ def build_summary_markdown(
             ]
         return "\n".join(header)
 
-    # Backfill each shard's interior witness point from the
-    # ``<EXPORT_CMFS>/<const>/<cmf>__shards.jsonl`` sidecar so the
-    # per-shard table can show where the search actually started.
+    # Backfill each shard's interior point from the
+    # ``<EXPORT_CMFS>/<const>/<cmf>__shards.jsonl`` files (see _load_shard_metadata)
+    # so the per-shard table can show where the search started.
     for const_name, cmf_shards in data.items():
         shard_meta = _load_shard_metadata(export_cmfs_root, const_name)
         if not shard_meta:
@@ -566,14 +596,13 @@ def write_summary(
     output_path: Optional[str] = None,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
 ) -> Optional[str]:
-    """Render and write ``summary.md`` for a pipeline run.
-
-    The output defaults to ``<search_results_root>/summary.md``.  Returns
-    the path written, or ``None`` when ``search_results_root`` itself is
-    missing (caller should treat that as "nothing to summarise").
-
-    See :func:`build_summary_markdown` for the meaning of
-    ``this_run_shards``.
+    """
+    Renders and writes ``summary.md`` for a pipeline run.
+    :param search_results_root: Flat directory of per-shard JSONL files.
+    :param export_cmfs_root: Optional ``EXPORT_CMFS`` root (see :func:`build_summary_markdown`).
+    :param output_path: Output file; defaults to ``<search_results_root>/summary.md``.
+    :param this_run_shards: Optional this-run filter (see :func:`build_summary_markdown`).
+    :return: The path written, or ``None`` when ``search_results_root`` itself is missing (nothing to summarise).
     """
     if not os.path.isdir(search_results_root):
         return None

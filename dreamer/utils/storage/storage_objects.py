@@ -10,7 +10,11 @@ if TYPE_CHECKING:  # pandas is imported lazily in as_df (heavy import)
 
 
 def _serialize_jsonable(value: Any) -> Any:
-    """Serialize nested JSONable payloads for JSON export."""
+    """
+    Serializes nested JSONable payloads for JSON export (dict keys become strings, tuples become lists).
+    :param value: Value to serialize.
+    :return: The JSON-ready value.
+    """
     if isinstance(value, JSONable):
         return value.to_json()
     if isinstance(value, dict):
@@ -23,7 +27,11 @@ def _serialize_jsonable(value: Any) -> Any:
 
 
 def _deserialize_jsonable(value: Any) -> Any:
-    """Deserialize nested JSON payloads into known runtime objects when possible."""
+    """
+    Deserializes nested JSON payloads into known runtime objects (currently ``Shard``) when possible.
+    :param value: Parsed JSON value.
+    :return: The value with known objects rebuilt.
+    """
     if isinstance(value, dict):
         class_name = value.get("__class__")
         if class_name == "Shard":
@@ -38,22 +46,40 @@ def _deserialize_jsonable(value: Any) -> Any:
 @dataclass(frozen=True)
 class SearchVector:
     """
-    A class representing a search vector in a specific space
+    A search vector in a specific space: a start point and a trajectory (direction). Hashable, used as the key of
+    :class:`DataManager`.
+    :ivar start: Start point of the walk.
+    :ivar trajectory: Direction of the walk.
     """
     start: Position
     trajectory: Position
 
     def __hash__(self):
+        """
+        :return: Hash of ``(start, trajectory)``.
+        """
         return hash((self.start, self.trajectory))
 
     def __eq__(self, other):
+        """
+        :param other: Search vector to compare with.
+        :return: Whether both start and trajectory are equal.
+        """
         return self.start == other.start and self.trajectory == other.trajectory
 
 
 @dataclass
 class SearchData:
     """
-    A class representing search data alongside a specific search vector
+    Results of evaluating one search vector (filled by the deprecated ``Searchable.compute_trajectory_data``).
+    :ivar sv: The evaluated search vector.
+    :ivar limit: Limit of the walk, if computed.
+    :ivar delta: Irrationality measure delta (a float, or its string form when infinite).
+    :ivar eigen_values: Eigenvalues of the walk matrix (eigenvalue -> multiplicity).
+    :ivar gcd_slope: Growth slope of the gcd of the walk's numerator and denominator.
+    :ivar initial_values: Result of identifying the limit against the constant, or None when not identified.
+    :ivar LIReC_identify: Whether LIReC identified the limit.
+    :ivar errors: Errors raised while computing each field, keyed by field name.
     """
     sv: SearchVector
     limit: float = None
@@ -76,6 +102,7 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
 
     def __init__(self, use_LIReC: bool, searchable_space: Optional[Any] = None):
         """
+        Creates an empty result set.
         :param use_LIReC: If true, LIReC will be used to identify constants within the searchable spaces.
         :param searchable_space: The searchable object whose trajectories are evaluated by this manager.
         """
@@ -86,8 +113,9 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
     @property
     def identified_percentage(self) -> float:
         """
-        Computes the percentage identified by the search vector, if no data collected mark as 1 (i.e. 100%)
-        :return: The percentage identified by the search vector as a number in [0, 1]
+        Computes the fraction of search vectors whose limit was identified: by the ``LIReC_identify`` flag when
+        LIReC is used, otherwise by ``initial_values`` being set.
+        :return: The identified fraction, a number in [0, 1].
         """
         df = self.as_df()
         if df is None:
@@ -101,8 +129,9 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
     @property
     def best_delta(self) -> Tuple[Optional[float], Optional[SearchVector]]:
         """
-        The best delta found
-        :return: A tuple of the delta value and the search vector it was found in.
+        The largest delta found.
+        :return: A tuple of the delta value and the search vector it was found in; ``(None, None)`` when there is
+            no delta.
         """
         df = self.as_df()
         if df.empty:
@@ -124,7 +153,9 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
 
     def to_json(self) -> Dict:
         """
-        Convert the DataManager to a JSON-serializable dictionary.
+        Converts the DataManager to a JSON-serializable dictionary, tagged ``"__class__": "DataManager"``.
+        Errors are stored as their message strings.
+        :return: The JSON-ready dictionary.
         """
         data_list = []
         for sv, sd in self.items():
@@ -152,11 +183,20 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
         }
 
     def to_json_obj(self) -> Dict:
-        """Backward-compatible alias used by existing exporter paths."""
+        """
+        Alias of :meth:`to_json`, used by the exporter and importer.
+        :return: The JSON-ready dictionary.
+        """
         return self.to_json()
 
     @classmethod
     def from_json_obj(cls, obj: Dict) -> "DataManager":
+        """
+        Rebuilds a DataManager from the dictionary written by :meth:`to_json`. Errors come back as plain
+        ``Exception`` objects holding the stored message.
+        :param obj: Dictionary written by :meth:`to_json`.
+        :return: The rebuilt DataManager.
+        """
         use_LIReC = obj.get("use_LIReC", False)
         searchable_space = _deserialize_jsonable(obj.get("searchable_space"))
         manager = cls(use_LIReC=use_LIReC, searchable_space=searchable_space)
@@ -186,8 +226,8 @@ class DataManager(UserDict[SearchVector, SearchData], JSONable):
 
     def as_df(self) -> "pd.DataFrame":
         """
-        Convert the data into a dataframe
-        :return: The pandas dataframe.
+        Converts the data into a dataframe, one row per search vector.
+        :return: The pandas dataframe (columns are absent when there is no data).
         """
         rows = [
             {

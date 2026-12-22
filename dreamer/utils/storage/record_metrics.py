@@ -14,9 +14,9 @@ lookup.  To rank on a metric that is not yet stored (e.g.
 ``approximated_digits_per_step``), add it to the relevant ``TIER2`` / ``TIER3``
 attribute list first so the search / post-process stage computes it.
 
-The signature stays ``f(record, constant_name) -> float | None`` for API
-stability, but *constant_name* is now vestigial: the record already **is** a
-single constant's result, so extractors ignore it.
+The signature is ``f(record, constant_name) -> float | None``, but *constant_name*
+is vestigial: the record already **is** a single constant's result, so extractors
+ignore it.
 """
 from __future__ import annotations
 
@@ -29,12 +29,20 @@ MetricExtractor = Callable[[Dict[str, Any], Optional[str]], Optional[float]]
 
 
 def _flat_float(key: str) -> MetricExtractor:
-    """Build an extractor reading a finite numeric scalar from ``record[key]``.
-
-    The record is flat, so every metric — the core ``delta`` field and every
-    spectral column alike — is read the same way.
+    """
+    Builds an extractor reading a finite numeric scalar from ``record[key]``.
+    The record is flat, so every metric — the core ``delta`` field and every spectral column alike — is read the
+    same way.
+    :param key: Column name to read.
+    :return: The extractor; it returns None for a missing, non-numeric or non-finite value.
     """
     def _fn(record: Dict[str, Any], _constant_name: Optional[str] = None) -> Optional[float]:
+        """
+        Reads ``record[key]`` as a finite float.
+        :param record: Flat stored row.
+        :param _constant_name: Ignored (the row is already one constant's result).
+        :return: The value, or None when missing, non-numeric or non-finite.
+        """
         raw = record.get(key)
         if raw is None:
             return None
@@ -68,5 +76,10 @@ METRIC_EXTRACTORS: Dict[str, MetricExtractor] = {
 
 
 def register_metric(name: str, fn: MetricExtractor) -> None:
-    """Register a custom stored-record metric extractor (e.g. for experiments)."""
+    """
+    Registers a custom stored-record metric extractor (e.g. for experiments), replacing any extractor of the same
+    name.
+    :param name: Metric name used in the top-N selector grammar.
+    :param fn: The extractor ``(record, constant_name) -> float | None``.
+    """
     METRIC_EXTRACTORS[name] = fn

@@ -1,9 +1,8 @@
 """
 Optimization-objective registry — the property the pipeline optimises for.
 
-Historically the analysis and search stages hard-coded **δ** (the irrationality
-measure) as the single thing to maximise.  This module generalises that: an
-*objective* is any **numeric** trajectory attribute for which the optimal
+An *objective* is any **numeric** trajectory attribute (by default **δ**, the
+irrationality measure) for which the optimal
 direction (``"max"`` / ``"min"``) is known *in advance*.  The active objective is
 chosen system-wide via ``system.OPTIMIZATION_OBJECTIVE`` and steers both the
 analysis-stage shard ranking and the search-stage optimisers.
@@ -38,12 +37,12 @@ Direction = Literal["max", "min"]
 
 @dataclass(frozen=True)
 class Objective:
-    """A numeric attribute the pipeline can optimise, with its optimal direction.
-
-    :param name: Public, config-facing objective name — also the attribute name in
+    """
+    A numeric attribute the pipeline can optimise, with its optimal direction.
+    :ivar name: Public, config-facing objective name — also the attribute name in
         :data:`dreamer.utils.storage.attribute_registry.ATTRIBUTE_REGISTRY` (how it
         is computed) and the record column it is read from.
-    :param direction: ``"max"`` if larger is better, ``"min"`` if smaller is better.
+    :ivar direction: ``"max"`` if larger is better, ``"min"`` if smaller is better.
     """
     name: str
     direction: Direction
@@ -69,16 +68,21 @@ OBJECTIVES: Dict[str, Objective] = {
 
 
 def is_valid_objective(name: str) -> bool:
-    """:return: Whether *name* is a registered, selectable objective."""
+    """
+    :param name: Objective name.
+    :return: Whether ``name`` is a registered, selectable objective.
+    """
     return name in OBJECTIVES
 
 
 def get_objective(name: str) -> Objective:
-    """Look up an objective by name, failing loudly on a misspelled config.
-
-    :raises KeyError: If *name* is not a registered objective (so an invalid
+    """
+    Looks up an objective by name, failing loudly on a misspelled config.
+    :param name: Objective name.
+    :raises KeyError: If ``name`` is not a registered objective (so an invalid
         ``OPTIMIZATION_OBJECTIVE`` surfaces immediately instead of silently
         falling back to δ).
+    :return: The objective.
     """
     try:
         return OBJECTIVES[name]
@@ -90,23 +94,27 @@ def get_objective(name: str) -> Objective:
 
 
 def objective_metric_attribute(name: str) -> Optional[str]:
-    """The registry attribute to compute+store for objective *name*, or ``None``.
-
-    Returns ``None`` when the objective's value is a **core** DTO field (δ), which
-    is always computed as Tier-1 and needs no extra synchronous work; otherwise
-    returns the attribute name so ``build_trajectory_dtos`` computes it into the
-    row's flat ``extra`` under that key.
+    """
+    The registry attribute to compute and store for an objective.
+    :param name: Objective name.
+    :raises KeyError: If ``name`` is not a registered objective.
+    :return: ``None`` when the objective's value is a **core** DTO field (δ), which is always computed as Tier-1;
+        otherwise the attribute name, so ``build_trajectory_dtos`` computes it into the row's flat ``extra`` under
+        that key.
     """
     get_objective(name)  # validate
     return None if name in _CORE_FIELD_OBJECTIVES else name
 
 
 def signed_score(name: str, raw: Optional[float]) -> Optional[float]:
-    """Orient *raw* so that **larger is always better** for the search loop.
-
-    ``"max"`` objectives pass through; ``"min"`` objectives are negated so the
-    optimisers (which universally ascend) drive the raw value *down*.  ``None``
-    (value unavailable) propagates unchanged so callers can treat it as "skip".
+    """
+    Orients a raw value so that **larger is always better** for the search loop.
+    ``"max"`` objectives pass through; ``"min"`` objectives are negated so the optimisers (which universally ascend)
+    drive the raw value *down*.
+    :param name: Objective name.
+    :param raw: Raw value, or None when unavailable.
+    :raises KeyError: If ``name`` is not a registered objective.
+    :return: The signed score; ``None`` propagates unchanged so callers can treat it as "skip".
     """
     if raw is None:
         return None
@@ -114,10 +122,11 @@ def signed_score(name: str, raw: Optional[float]) -> Optional[float]:
 
 
 def objective_display_label(objective_name: str) -> str:
-    """Short human label for *objective_name* used in logs / summaries / plots.
-
-    ``"delta"`` renders as the familiar ``"δ"`` (so default runs read exactly as
-    before); every other objective uses its registered name.
+    """
+    Short human label for an objective, used in logs / summaries / plots: ``"δ"`` for ``"delta"``, the name for
+    every other objective.
+    :param objective_name: Objective name.
+    :return: The label.
     """
     return "δ" if objective_name == "delta" else objective_name
 
@@ -132,23 +141,28 @@ _MISSING = object()
 
 
 def _record_raw(record: Dict[str, Any], objective_name: str):
-    """The objective's raw value from a flat per-constant *record*, or ``_MISSING``.
-
+    """
+    The objective's raw value from a flat per-constant record.
     Every objective is a top-level column on the row (``delta`` is a core field;
     other objectives are their own metric key), so this is a single lookup.  The
     ``_MISSING`` sentinel (column absent) is what tells a caller "not computed yet
     — recompute", whereas a present-but-``None``/non-finite value means "computed,
     but unavailable for this trajectory" (worst score, no recompute).
+    :param record: Flat stored row.
+    :param objective_name: Objective name (= column name).
+    :return: The stored value, or ``_MISSING`` when the column is absent.
     """
     return record[objective_name] if objective_name in record else _MISSING
 
 
 def record_raw_value(record: Dict[str, Any], objective_name: str) -> Optional[float]:
-    """Raw (unsigned) objective value from a stored record — for *display*.
-
-    ``None`` when the column is absent or its value is not a finite number.
-    Reporting shows this under the objective's own label; ranking should use
-    :func:`score_record` so ``"min"`` objectives are oriented correctly.
+    """
+    Raw (unsigned) objective value from a stored record — for *display*.
+    Reporting shows this under the objective's own label; ranking should use :func:`score_record` so ``"min"``
+    objectives are oriented correctly.
+    :param record: Flat stored row.
+    :param objective_name: Objective name.
+    :return: The value; ``None`` when the column is absent or its value is not a finite number.
     """
     raw = _record_raw(record, objective_name)
     if raw is _MISSING:
@@ -163,8 +177,8 @@ def record_raw_value(record: Dict[str, Any], objective_name: str) -> Optional[fl
 def score_record(
     record: Dict[str, Any], objective_name: str,
 ) -> Optional[Tuple[float, bool]]:
-    """``(signed_score, identified)`` for a stored per-constant *record*.
-
+    """
+    ``(signed_score, identified)`` for a stored per-constant record.
     The single place that turns a persisted ``(trajectory, constant)`` row into a
     comparable, "higher is better" score under the active objective.  Shared by the
     search evaluator's cache reuse, the analysis-stage ranking, the reporting
@@ -179,6 +193,10 @@ def score_record(
       (objective unavailable for this trajectory) — worst score, **no** recompute.
       Because every consumer *maximises* the signed score, ``-inf`` is correctly
       the worst regardless of the objective's optimal direction.
+
+    :param record: Flat stored row.
+    :param objective_name: Objective name.
+    :return: ``(score, identified)``, or None when the column is absent.
     """
     raw = _record_raw(record, objective_name)
     if raw is _MISSING:

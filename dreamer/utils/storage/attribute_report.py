@@ -35,8 +35,10 @@ def attribute_report(
     results_dir: str,
     attributes: Optional[Iterable[str]] = None,
 ) -> Dict[str, Counter]:
-    """Count fresh / stale / missing values per attribute in *results_dir*.
-
+    """
+    Counts fresh / stale / missing values per attribute in a results directory.
+    A row counts as fresh for an attribute when its stored fingerprint matches the current one, or always when
+    ``REUSE_POLICY`` is ``"keep"``; a stored ``<attribute>_error`` counts as present. Tier-1 is only fresh or stale.
     Each row is checked against the walk type it was walked with (its stored
     ``walk_type``; a per-CMF ``use_inv_t`` can differ from the global setting).
 
@@ -70,7 +72,11 @@ def attribute_report(
 
 
 def format_attribute_report(report: Dict[str, Counter]) -> str:
-    """Render :func:`attribute_report` as an aligned text table."""
+    """
+    Renders :func:`attribute_report` as an aligned text table.
+    :param report: Result of :func:`attribute_report`.
+    :return: The table text.
+    """
     lines = [f"{'attribute':<30} {'fresh':>8} {'stale':>8} {'missing':>8}"]
     for name, c in report.items():
         lines.append(f"{name:<30} {c['fresh']:>8} {c['stale']:>8} {c['missing']:>8}")
