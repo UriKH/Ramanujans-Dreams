@@ -4,7 +4,7 @@ Markdown summary writer.
 Reads the JSONL outputs of a completed pipeline run — the per-shard
 ``<EXPORT_SEARCH_RESULTS>/<shard_id>.jsonl`` trajectory store (flat
 directory, one file per shard), plus the optional ``<EXPORT_CMFS>/cmfs.jsonl``
-and per-constant shard metadata files — and renders a
+and the ``<EXPORT_CMFS>/<cmf>__shards.jsonl`` shard files — and renders a
 single ``summary.md`` describing what the run scanned, what was found,
 and where the best trajectories live.
 
@@ -177,12 +177,12 @@ def _load_shard_metadata(
     export_cmfs_root: Optional[str], constant_name: str
 ) -> Dict[str, dict]:
     """
-    Reads the shard records from every ``*__shards.jsonl`` under ``<root>/<safe_const>/`` and, when that yields
-    nothing, under every other subdirectory of the root (shard records of multi-constant shards may sit under
-    another constant's directory). Files directly in the root are not read. Missing directories / files degrade
-    silently.
+    Reads the shard records from every ``*__shards.jsonl`` directly in the root, where the extraction stage
+    writes them (:func:`dreamer.utils.storage.atlas_writer.shard_records_path`). When that yields nothing, the
+    legacy per-constant layout is read: ``<root>/<safe_const>/`` first, then every other subdirectory of the root.
+    Missing directories / files degrade silently.
     :param export_cmfs_root: The ``EXPORT_CMFS`` root, or None.
-    :param constant_name: Name of the constant whose directory is read first.
+    :param constant_name: Name of the constant whose legacy directory is read first.
     :return: ``{shard_id: shard_dict}``.
     """
     if not export_cmfs_root or not os.path.isdir(export_cmfs_root):
@@ -213,6 +213,10 @@ def _load_shard_metadata(
                     if shard_id:
                         result[shard_id] = record
         return result
+
+    out = _read_dir(export_cmfs_root)
+    if out:
+        return out
 
     safe_const = "".join(c for c in constant_name if c.isalnum() or c in ("-", "_"))
     out = _read_dir(os.path.join(export_cmfs_root, safe_const))
@@ -557,7 +561,7 @@ def build_summary_markdown(
         return "\n".join(header)
 
     # Backfill each shard's interior point from the
-    # ``<EXPORT_CMFS>/<const>/<cmf>__shards.jsonl`` files (see _load_shard_metadata)
+    # ``<EXPORT_CMFS>/<cmf>__shards.jsonl`` files (see _load_shard_metadata)
     # so the per-shard table can show where the search started.
     for const_name, cmf_shards in data.items():
         shard_meta = _load_shard_metadata(export_cmfs_root, const_name)

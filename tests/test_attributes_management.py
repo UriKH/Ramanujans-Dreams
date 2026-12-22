@@ -366,6 +366,18 @@ class TestJsonlStorage:
         with pytest.raises(TypeError):
             Exporter.export(root=str(tmp_path), f_name="bad", fmt=Formats.JSONL, data=42)
 
+    def test_export_without_f_name_exists_ok_and_clean_exists(self, tmp_path):
+        """Without f_name: exists_ok=False writes into a new directory and raises only when it already exists;
+        clean_exists still rejects data that is not a dict or list, and leaves the existing directory untouched."""
+        root = tmp_path / "out"
+        Exporter.export(root=str(root), exists_ok=False, fmt=Formats.JSON, data=[{"a": 1}])
+        assert Importer.imprt(str(root / "1.json")) == {"a": 1}
+        with pytest.raises(FileExistsError):
+            Exporter.export(root=str(root), exists_ok=False, fmt=Formats.JSON, data=[{"a": 2}])
+        with pytest.raises(TypeError):
+            Exporter.export(root=str(root), clean_exists=True, fmt=Formats.JSON, data=42)
+        assert (root / "1.json").is_file()
+
     def test_import_skips_malformed_and_blank_lines(self, tmp_path):
         """A crash-truncated or corrupt line is skipped, not fatal; an empty file gives []."""
         path = tmp_path / "mixed.jsonl"
@@ -1440,6 +1452,19 @@ class TestSummaryWriter:
         write_summary(search_results_root=str(search_root))
         text = (search_root / "summary.md").read_text()
         assert "Start point" in text and "| — |" in text
+
+    def test_start_point_column_reads_the_atlas_writer_layout(self, tmp_path, simple_shard):
+        """The interior point is found in the shard file where the extraction stage's ``write_shard_records``
+        actually writes it (flat ``<EXPORT_CMFS>/<cmf>__shards.jsonl``)."""
+        from dreamer.utils.storage.atlas_writer import write_shard_records
+        from dreamer.utils.storage.summary import write_summary
+        search_root, cmfs_root = tmp_path / "search results", tmp_path / "CMFs"
+        write_shard_records(str(cmfs_root), simple_shard.cmf_name, [simple_shard], found_constants=[])
+        _, shard_id, _ = derive_cmf_and_shard_ids(simple_shard)
+        _write_rows(str(search_root / f"{shard_id}.jsonl"), [
+            _srow(shard_id, "cafef00dcafef00d", e.name, 0.42, start_point=[5, 5], direction=[1, 0])])
+        write_summary(search_results_root=str(search_root), export_cmfs_root=str(cmfs_root))
+        assert "`[1, 1]`" in (search_root / "summary.md").read_text()
 
 
 # ---------------------------------------------------------------------------

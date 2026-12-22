@@ -119,8 +119,9 @@ class ShardDTO:
     :ivar dimension: Rank of the shard's constraint matrix (number of independent hyperplane normals).
     :ivar found_constants: Constants found in this shard so far.
     :ivar interior_point: A point inside the shard (ints, or strings such as ``"7/2"`` for rationals); optional.
-    :ivar orthogonality_defect: Orthogonality defect of the hyperplane normals (LLL-reduced when fpylll is
-        installed, else unreduced); None when it could not be computed.
+    :ivar orthogonality_defect: Orthogonality defect ``prod ||z_k|| / sqrt(det Z^T Z)`` of the shard's flatland basis
+        ``Z`` (the reduced lattice basis of its cone that the samplers walk in, docs/math ch. 3); 1.0 for an
+        orthogonal basis and for the whole space; None when it could not be computed.
     """
     shard_id: str
     cmf_id: str
@@ -130,7 +131,7 @@ class ShardDTO:
     found_constants: List[str]
     # --- optional fields (computed lazily or not yet available) ---
     interior_point: Optional[Tuple[int | str, ...]] = None  # str for rational coords (e.g. "7/2")
-    orthogonality_defect: Optional[float] = None  # LLL-based (unreduced without fpylll); None on failure
+    orthogonality_defect: Optional[float] = None  # defect of the flatland basis Z; None on failure
 
     def to_json_line(self) -> str:
         """
