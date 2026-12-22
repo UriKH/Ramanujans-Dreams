@@ -3,6 +3,8 @@
 A genuine form holds its digit line at twice its δ depth; a wrong form does not and is reported, never deleted.
 Case: 3F2(½), log 2, trajectory A (identification_cases), walk type 1 — the stored row of the identification tests.
 """
+import json
+
 import pytest
 import sympy as sp
 from ramanujantools import Position
@@ -76,3 +78,31 @@ def test_one_check_per_form_and_constant_on_the_best_delta_row():
                             p_vector=None, q_vector=None)},
     }
     assert [r["trajectory_id"] for r in rows_to_verify(merged)] == ["t2"]
+
+
+def test_stage_patches_the_shard_file_and_reports_a_failure(tmp_path, monkeypatch):
+    """End to end: the post-process stage reads the shard's rows, checks each form once and appends the verdict as a
+    patch; a wrong form gets verified = False and a form_verification_failed warning event."""
+    from dreamer.post_process import tier3_post_process_mod as mod
+    from dreamer.utils.multi_processing import load_seen_trajectories
+    h = _handler()
+    (good,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
+                                    start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
+    bad = good.__class__.from_dict(dict(json.loads(good.to_json_line()), trajectory_id="bad",
+                                        p_vector=[int(good.p_vector[0]) + 1] + [int(x) for x in good.p_vector[1:]]))
+    path = tmp_path / "s.jsonl"
+    path.write_text(good.to_json_line() + "\n" + bad.to_json_line() + "\n")
+    events = []
+    monkeypatch.setattr(mod.Logger, "event", classmethod(lambda cls, kind, msg, level=None, **f: events.append(kind)))
+    stage = mod.Tier3PostProcessModV1.__new__(mod.Tier3PostProcessModV1)
+    stage._cmf_lookup = {"c": rt_pFq(3, 2, sp.Rational(1, 2))}
+    monkeypatch.setattr(stage, "_shard_paths", lambda: [str(path)])
+    monkeypatch.setattr(stage, "_constant_sympy", lambda record: sp.log(2))
+    stage._verify_forms_stage()
+    rows = load_seen_trajectories(str(path))
+    by_id = {tid: next(iter(by_c.values())) for tid, by_c in rows.items()}
+    assert by_id[good.trajectory_id]["verified"] is True
+    assert by_id["bad"]["verified"] is False
+    assert events == ["form_verification_failed"]
+    stage._verify_forms_stage()                       # a second run checks nothing again
+    assert events == ["form_verification_failed"]

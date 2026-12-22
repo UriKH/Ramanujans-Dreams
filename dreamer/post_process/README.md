@@ -1,13 +1,28 @@
 # Post-process stage — `dreamer/post_process/`
 
-> **Goal:** after search finishes, add the **most expensive (Tier-3)
-> attributes** to selected trajectories, and optionally render graphs/tables.
+> **Goal:** after search finishes, **self-check every identified form** by a
+> deeper walk (on by default), add the **most expensive (Tier-3) attributes** to
+> selected trajectories, and optionally render graphs/tables.
 > **Input:** the search priorities + the per-shard JSONL files search wrote.
 > **Output:** appended *patch* records (never a rewrite) + optional figures.
 
-This stage is **optional and off by default** — wire it with
-`System(post_processor=Tier3PostProcessModV1)`. For where it sits in the
-pipeline, see the [main README](../../README.md#system-structure).
+This stage **runs by default** (`System` uses `Tier3PostProcessModV1` when no
+`post_processor` is given). Only the form self-check is on by default; Tier-3
+attributes and graphs run when configured. For where it sits in the pipeline,
+see the [main README](../../README.md#system-structure).
+
+## Form self-check (R36, `VERIFY_FORMS`, on by default)
+
+For each distinct identified form of a shard (per constant), its best-δ
+trajectory is walked to `VERIFY_DEPTH_FACTOR` (2) × its δ depth `d`. The form
+must (1) still hold the digits the identification stored, at `d`, and (2) stay
+on its digit line at `2d`: at least `2·D(d) − (VERIFY_MARGIN_DIGITS + log10 H)`
+digits, `H` its largest coefficient. The verdict is appended to the row
+(`verified`, `verify_depth`, `verify_digits`, `verify_expected_digits`,
+`verify_delta`); a failure is also a `form_verification_failed` warning event.
+Nothing is deleted, and a form already checked is not checked again. Cost: one
+deeper walk per distinct form. Switch off with
+`config.configure(post_process={'VERIFY_FORMS': False})`.
 
 ---
 

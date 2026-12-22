@@ -188,7 +188,9 @@ version.
 
 | Field | Meaning |
 |-------|---------|
-| `TIER3_ATTRIBUTES` | Tuple of expensive attributes to compute after search, each optionally gated by a predicate (grammar below). Empty ⇒ stage is a no-op. |
+| `TIER3_ATTRIBUTES` | Tuple of expensive attributes to compute after search, each optionally gated by a predicate (grammar below). Empty ⇒ no Tier-3 work. |
+| `VERIFY_FORMS` | `True` (default, R36): deep-walk self-check of every distinct identified form (its best-δ trajectory, walked to `VERIFY_DEPTH_FACTOR` × its δ depth); a failure is a warning event and `verified = False` on the row, never a deletion. See [post_process](../post_process/README.md#form-self-check-r36-verify_forms-on-by-default). |
+| `VERIFY_DEPTH_FACTOR` / `VERIFY_MARGIN_DIGITS` | `2.0` / `10.0`: depth of the check (× δ depth) and the digits a genuine form may miss beyond its coefficient-size offset. |
 
 ### The `TIER3_ATTRIBUTES` grammar
 
