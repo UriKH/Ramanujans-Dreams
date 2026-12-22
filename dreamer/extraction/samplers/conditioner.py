@@ -21,6 +21,12 @@ except ImportError as e:
     ).log()
 
 
+#: BKZ settings of the lattice walkers (``pt`` / ``discrete`` samplers). The shard record's ``orthogonality_defect``
+#: is the defect of the basis conditioned with these settings (docs/math ch. 3).
+LATTICE_WALKER_MAX_BETA = 25
+LATTICE_WALKER_DEFECT_TOLERANCE = 5.0
+
+
 class HyperSpaceConditioner:
     """
     Conditions a high-dimensional constrained space by finding the integer

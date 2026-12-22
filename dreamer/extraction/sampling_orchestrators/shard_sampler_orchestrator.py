@@ -100,6 +100,25 @@ class ShardSamplingOrchestrator(SamplingOrchestrator):
             self.sampler = _build_trajectory_sampler(
                 np.asarray(a_matrix, dtype=np.float64), sampling_method, seed=seed
             )
+        self._record_orthogonality_defect(a_matrix)
+
+    def _record_orthogonality_defect(self, a_matrix) -> None:
+        """
+        Records the shard's orthogonality defect from the basis the sampler has just conditioned (R75: no extra
+        conditioning). Recorded only when it has the stored defect's definition: the shard's own cone (no
+        trajectory-constraint rows) conditioned with the lattice walkers' settings, or a shard without walls
+        (defect 1.0). Otherwise the shard keeps None.
+        :param a_matrix: The cone matrix given to the sampler (``augment_cone``'s result).
+        """
+        from dreamer.utils.storage.atlas_writer import record_orthogonality_defect
+
+        own_A = self.searchable.A
+        if own_A is None or np.asarray(own_A).size == 0:
+            if a_matrix is None or np.asarray(a_matrix).size == 0:
+                record_orthogonality_defect(self.searchable, None)
+            return
+        if a_matrix is own_A and getattr(self.sampler, "defect_basis", None) is not None:
+            record_orthogonality_defect(self.searchable, self.sampler.defect_basis)
 
     def sample_trajectories(self, compute_n_samples: Callable[[int], int] | int, *, exact: bool = False) -> List[Position]:
         """

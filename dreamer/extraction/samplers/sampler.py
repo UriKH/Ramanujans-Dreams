@@ -12,6 +12,11 @@ if TYPE_CHECKING:
 
 class Sampler(ABC):
     """Abstract trajectory sampler: harvests primitive integer directions in a ``d``-dimensional sampling space."""
+
+    #: The reduced basis ``Z`` of a sampler whose conditioning defines the shard's stored orthogonality defect (the
+    #: lattice walkers, ``β_max = 25``); None for the others (R75).
+    defect_basis = None
+
     def __init__(self, d: int):
         """
         :param d: Dimension of the sampling space (after conditioning, for the cone samplers); it is the argument

@@ -71,7 +71,7 @@ from dreamer.utils.stage_pool import (
     stage_shard,
     total_core_budget,
 )
-from dreamer.utils.storage.atlas_writer import update_shard_found_constants
+from dreamer.utils.storage.atlas_writer import update_shard_found_constants, update_shard_orthogonality_defects
 from dreamer.utils.storage.attribute_fingerprints import tier1_record_fresh
 from dreamer.utils.storage.optimization_objectives import score_record
 from dreamer.search.methods.hedgehog_scan import SerialSearcher
@@ -131,7 +131,8 @@ class AnalyzerModV1(AnalyzerModScheme):
            appends each returned row through a buffered writer and folds it into
            the shard's statistics.
         3. **Finish** (main process): per-shard summaries, found-constants
-           bookkeeping, threshold filtering and ranking.
+           bookkeeping, the shards' orthogonality defects recorded by their
+           samplers (R75), threshold filtering and ranking.
 
         A shard whose planning fails is skipped with a warning (summarised at the end,
         with what is needed to rerun it); a failed walk is logged and not counted.
@@ -218,6 +219,15 @@ class AnalyzerModV1(AnalyzerModScheme):
                 update_shard_found_constants(
                     sys_config.EXPORT_CMFS, cmf_name, found_by_shard
                 )
+            # The orthogonality defect is not computed at extraction (R75): the sampler of each shard recorded it
+            # while planning (in a pool worker, returned with the plan); fill it into the shard records.
+            defects: Dict[str, Dict[str, float]] = defaultdict(dict)
+            for run in runs:
+                defect = getattr(run.shard, "orthogonality_defect", None)
+                if defect is not None:
+                    defects[run.shard.cmf_name][run.shard_id] = defect
+            for cmf_name, by_shard in defects.items():
+                update_shard_orthogonality_defects(sys_config.EXPORT_CMFS, cmf_name, by_shard)
 
         # Build per-constant priority lists from the analysis results.
         for const in all_constants:
@@ -249,6 +259,9 @@ class AnalyzerModV1(AnalyzerModScheme):
         tasks: List[Tier1Task] = []
         bar = SmartTQDM(plans, total=len(runs), desc='Sampling shards', **sys_config.TQDM_CONFIG)
         for run, plan in zip(runs, bar):
+            if not isinstance(plan, TaskError) and plan.orthogonality_defect is not None \
+                    and getattr(run.shard, "orthogonality_defect", None) is None:
+                run.shard.orthogonality_defect = plan.orthogonality_defect  # planned in a worker (R75)
             reason = (f"planning failed: {plan.message}" if isinstance(plan, TaskError)
                       else plan.skip_reason)
             if reason is not None:
@@ -505,9 +518,13 @@ class _PlanTask(namedtuple("_PlanTask", ["key", "shard_idx", "cmf_id", "shard_id
 
 #: One shard's plan: the walks to compute, plus the statistics of the reused
 #: cached rows (``reused`` trajectories, plain-dict counts and best scores).
-#: ``skip_reason`` is set when the shard cannot be sampled (no other field used).
+#: ``skip_reason`` is set when the shard cannot be sampled (no other field used
+#: but the last). ``orthogonality_defect`` is the defect the shard's sampler
+#: recorded (R75; None when not recorded), returned so a pool worker's value
+#: reaches the main process.
 _PlanResult = namedtuple("_PlanResult",
-                         ["tasks", "reused", "identified_count", "best_score", "skip_reason"])
+                         ["tasks", "reused", "identified_count", "best_score", "skip_reason",
+                          "orthogonality_defect"])
 
 
 def plan_shard(shard: Shard, pt: _PlanTask) -> _PlanResult:
@@ -543,7 +560,7 @@ def plan_shard(shard: Shard, pt: _PlanTask) -> _PlanResult:
             sampling_method=analysis_config.SAMPLING_METHOD,
         )
     except ValueError as e:
-        return _PlanResult([], 0, {}, {}, str(e))
+        return _PlanResult([], 0, {}, {}, str(e), getattr(shard, "orthogonality_defect", None))
 
     # Seed the user-supplied trajectory into the analysis set (first) so its δ is
     # computed and recorded alongside the sampled ones.  It is paired with the
@@ -588,7 +605,8 @@ def plan_shard(shard: Shard, pt: _PlanTask) -> _PlanResult:
             constants=consts, cmf_id=pt.cmf_id, shard_id=pt.shard_id,
             shard_encoding_str=pt.encoding_str,
         ))
-    return _PlanResult(tasks, stats.total, dict(stats.identified_count), dict(stats.best_score), None)
+    return _PlanResult(tasks, stats.total, dict(stats.identified_count), dict(stats.best_score), None,
+                       getattr(shard, "orthogonality_defect", None))
 
 
 def _plan_shard_task(pt: _PlanTask):

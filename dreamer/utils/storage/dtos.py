@@ -121,7 +121,9 @@ class ShardDTO:
     :ivar interior_point: A point inside the shard (ints, or strings such as ``"7/2"`` for rationals); optional.
     :ivar orthogonality_defect: Orthogonality defect ``prod ||z_k|| / sqrt(det Z^T Z)`` of the shard's flatland basis
         ``Z`` (the reduced lattice basis of its cone that the samplers walk in, docs/math ch. 3); 1.0 for an
-        orthogonal basis and for the whole space; None when it could not be computed.
+        orthogonal basis and for the whole space. Filled when the shard is first sampled (the analysis stage writes
+        it, R75); None until then, or when it could not be computed. Records from before R75 hold the value
+        computed at extraction (same definition).
     """
     shard_id: str
     cmf_id: str
@@ -131,7 +133,7 @@ class ShardDTO:
     found_constants: List[str]
     # --- optional fields (computed lazily or not yet available) ---
     interior_point: Optional[Tuple[int | str, ...]] = None  # str for rational coords (e.g. "7/2")
-    orthogonality_defect: Optional[float] = None  # defect of the flatland basis Z; None on failure
+    orthogonality_defect: Optional[float] = None  # defect of the flatland basis Z; None until first sampled
 
     def to_json_line(self) -> str:
         """

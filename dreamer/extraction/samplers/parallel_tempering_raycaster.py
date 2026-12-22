@@ -33,7 +33,9 @@ import numpy as np
 import scipy.optimize as opt
 from numba import njit
 
-from dreamer.extraction.samplers.conditioner import HyperSpaceConditioner
+from dreamer.extraction.samplers.conditioner import (
+    HyperSpaceConditioner, LATTICE_WALKER_DEFECT_TOLERANCE, LATTICE_WALKER_MAX_BETA,
+)
 from dreamer.extraction.samplers.raycast_sampler import RaycastPipelineSampler
 from dreamer.extraction.samplers.sampler import Sampler
 from dreamer.extraction.samplers.discrete_raycaster import (
@@ -436,10 +438,15 @@ class ParallelTemperingSampler(Sampler):
         self.d_orig = int(self.A_prime.shape[1])
 
         Logger("Initializing ParallelTemperingSampler: Conditioning...", Logger.Levels.debug).log()
-        conditioner = HyperSpaceConditioner(self.A_prime, max_beta=25, defect_tolerance=5.0)
+        conditioner = HyperSpaceConditioner(
+            self.A_prime, max_beta=LATTICE_WALKER_MAX_BETA, defect_tolerance=LATTICE_WALKER_DEFECT_TOLERANCE,
+        )
         Z_reduced, B_reduced, _ = conditioner.process()
 
         self.Z = np.asarray(Z_reduced, dtype=np.int64)
+        #: The reduced basis conditioned with the lattice walkers' settings: the shard's orthogonality defect is
+        #: read from it (R75, see ShardSamplingOrchestrator).
+        self.defect_basis = self.Z
         self.B = np.asarray(B_reduced, dtype=np.float64)
         self.d_flat = int(self.Z.shape[1])
 
