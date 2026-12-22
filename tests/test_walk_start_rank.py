@@ -109,6 +109,31 @@ def test_singular_type_1_walk_is_detected_by_exception_type(monkeypatch):
 
     def _other(*_a, **_k):
         raise ValueError("entry x ≡ 0 is not a polynomial")
-    monkeypatch.setattr(walk_start, "walk_prefix", _other)
+    monkeypatch.setattr(walk_start, "_walk_prefix_of", _other)
     with pytest.raises(ValueError, match="not a polynomial"):
         start_rank(m, 1)
+
+
+def test_start_rank_without_bad_steps_skips_the_symbolic_inverse_and_parses_once(monkeypatch):
+    """Without a bad step a type-1 start has M(0) finite with det M(0) ≠ 0, so M(0)^-T has full rank: start_rank must
+    not build the symbolic M^-T (49–73 s on a ζ(5) 6F5 seed, R75 regression), and it parses the matrix only once."""
+    import dreamer.utils.walk_start as ws
+    tm = _tm(pFq(3, 2, R(-1, 3)), (R(5, 2), 3, R(3, 2), R(4, 3), R(5, 4)), (1, 1, 1, 1, 1))
+    calls = {"inverse": 0, "entries": 0}
+    real_inverse, real_entries = ws._inverse_transpose, ws._entries
+
+    def inverse(*a, **k):
+        calls["inverse"] += 1
+        return real_inverse(*a, **k)
+
+    def entries(*a, **k):
+        calls["entries"] += 1
+        return real_entries(*a, **k)
+
+    monkeypatch.setattr(ws, "_inverse_transpose", inverse)
+    monkeypatch.setattr(ws, "_entries", entries)
+    assert start_rank(tm, 1) == 3
+    assert calls == {"inverse": 0, "entries": 1}
+    calls.update(inverse=0, entries=0)
+    assert start_rank(tm, 2) == 3
+    assert calls == {"inverse": 0, "entries": 1}

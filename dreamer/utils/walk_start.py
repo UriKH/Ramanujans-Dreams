@@ -300,6 +300,18 @@ def bad_steps(traj_matrix, walk_type: int) -> Tuple[List[int], bool]:
     """
     raw: list = []
     entries, size = _entries(traj_matrix, raw)
+    return _bad_steps_of(entries, size, raw, walk_type)
+
+
+def _bad_steps_of(entries: List[List[_RF]], size: int, raw: list, walk_type: int) -> Tuple[List[int], bool]:
+    """
+    :func:`bad_steps` on an already parsed matrix.
+    :param entries: The reduced entries (:func:`_entries`).
+    :param size: The matrix size.
+    :param raw: The unreduced denominators (:func:`_entries` ``raw_denominators``).
+    :param walk_type: ``1`` or ``2``.
+    :return: ``(sorted bad steps, det M ≡ 0)``.
+    """
     bad = set()
     for den in raw:
         bad |= _nonneg_integer_roots(den)
@@ -327,7 +339,23 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     :raises ValueError: When the prefix would be longer than ``max_steps``, or the matrix has unsubstituted parameters.
     :raises PrefixUndecided: When the factors' leading terms multiply to zero ("can't tell", never "frozen").
     """
-    steps, singular = bad_steps(traj_matrix, walk_type)
+    raw: list = []
+    entries, size = _entries(traj_matrix, raw)
+    return _walk_prefix_of(entries, size, raw, walk_type, max_steps)
+
+
+def _walk_prefix_of(entries: List[List[_RF]], size: int, raw: list, walk_type: int,
+                    max_steps: int) -> Optional[Tuple[int, fmpq_mat]]:
+    """
+    :func:`walk_prefix` on an already parsed matrix (same return value and exceptions).
+    :param entries: The reduced entries (:func:`_entries`).
+    :param size: The matrix size.
+    :param raw: The unreduced denominators.
+    :param walk_type: ``1`` or ``2``.
+    :param max_steps: Largest ``K`` built.
+    :return: ``(K, F)``, or ``None`` when no step is bad.
+    """
+    steps, singular = _bad_steps_of(entries, size, raw, walk_type)
     if singular:
         raise SingularWalk("det M(n) ≡ 0: a type-1 walk has nothing to invert")
     if not steps:
@@ -335,7 +363,6 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     k = steps[-1] + 1
     if k > max_steps:
         raise ValueError(f"bad step n = {steps[-1]} is beyond the exact prefix limit {max_steps}")
-    entries, size = _entries(traj_matrix)
     if walk_type == 1:
         entries = _inverse_transpose(entries, size)
     f = fmpq_mat(size, size, [fmpq(int(i == j)) for i in range(size) for j in range(size)])
@@ -359,13 +386,19 @@ def start_rank(traj_matrix, walk_type: int) -> int:
         unsubstituted parameters.
     :raises PrefixUndecided: When the prefix's leading terms multiply to zero ("can't tell").
     """
+    raw: list = []
+    entries, size = _entries(traj_matrix, raw)
     try:
-        got = walk_prefix(traj_matrix, walk_type)
+        got = _walk_prefix_of(entries, size, raw, walk_type, MAX_PREFIX_STEPS)
     except SingularWalk:
         return 0
-    if got is None:
-        return start_factor_rank(traj_matrix, walk_type)
-    return got[1].rank()
+    if got is not None:
+        return got[1].rank()
+    if walk_type == 1:
+        # No bad step: M(0) is finite and det M(0) ≠ 0, so M(0)^-T is finite and invertible (full rank). Building the
+        # symbolic M^-T here cost minutes on big CMFs (R75).
+        return size
+    return _leading_rank(entries, size)
 
 
 def _order(p: fmpq_poly) -> int:
