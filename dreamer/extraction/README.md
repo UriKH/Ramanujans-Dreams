@@ -124,11 +124,14 @@ Consequences:
 * **Which shard a seed belongs to (R62).** A given start on a hyperplane does not say which shard is meant; RD
   steps along the given trajectory (past the last hyperplane it crosses) and takes the shard it lies in. When the
   trajectory **also** lies inside the hyperplane(s), stepping never leaves them and the shard cannot be determined.
-  RD then **asks for a second ray** pointing from the start into the intended shard — the per-seed argument
+  A second ray pointing from the start into the intended shard — the per-seed argument
   `selected_shard_rays=[...]` next to `selected_trajectories` (one entry per start point, `None` where not
-  needed) — and stops before any search when it is missing. The seed is never dropped: it is walked, from the given
-  start, in the shard the second ray picks (any number of hyperplanes). If that side cannot be walked into from the
-  given start, RD warns (`shard_side_frozen`) and does not move the start.
+  needed) — picks it: the seed is walked, from the given start, in the shard the second ray picks (any number of
+  hyperplanes). If that side cannot be walked into from the given start, RD warns (`shard_side_frozen`) and does
+  not move the start. **Without a second ray the seed is not treated (R83):** RD cannot know which side is meant,
+  so it skips the seed with a warning event `seed_on_shard_wall` (the seed, the walls, and a request for another
+  seed trajectory or a shard ray) and goes on with the other seeds and shards. A seed without trajectory whose start
+  lies on a hyperplane is skipped with the same warning.
 * **Walking through a pole (R61):** RD's numeric walk multiplies `M` and inverts at the end, which breaks on a
   pole of `M` (and, for type 1, on `det M = 0`). There the trajectory handler builds the exact product of the
   walk's first factors through the bad steps (`walk_prefix`: each `M^-T` — `M` for type 2 — as its limit along
