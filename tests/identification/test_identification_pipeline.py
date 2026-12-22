@@ -391,6 +391,15 @@ class TestLineRule:
         assert r.reason == pl.Reason.IDENTIFIED
         assert r.delta_depth == 62 and abs(r.line_deficit) < 5
 
+    def test_measured_digits_per_step_is_the_form_s_digit_slope(self):
+        """R71: measured digits per step = (D(held) − D(N)) / (held − N), the slope of the identified form's digit
+        line (a constant offset cancels, unlike in D(N)/N).  A planted form gaining 40 digits per step measures 40."""
+        src, _ = planted_scalar_source(sp.log(2), slope=40)
+        r = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(48,)))
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.digits_per_step == pytest.approx(40, abs=0.5)
+        assert pl.Identification(pl.Reason.LOW_PRECISION).digits_per_step is None
+
     def test_planted_offset_is_measured_and_rejected_by_default(self):
         """A planted 300-digit offset: deficit 75 reported with the check off, rejected by default; no offset passes."""
         assert pl.IdentifySettings().line_margin == 10

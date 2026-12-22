@@ -572,7 +572,7 @@ class TestAttributeRegistry:
             "eigenvalues", "eigenvalue_errors", "spectral_gap", "gcd_slope", "coeff_degrees",
             "approximated_digits_per_step", "digits_approximation", "convergence_rate", "precision_at",
             "companion_coboundary_rank", "delta_prediction", "error_formula_ratio",
-            "delta_sequence", "digits_per_step", "digits_computed", "avg_computed_digits_per_step",
+            "delta_sequence", "digits_per_step",
             "relation", "recurrence_coeffs",
         }
         assert expected <= set(ATTRIBUTE_REGISTRY)

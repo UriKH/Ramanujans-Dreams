@@ -197,8 +197,6 @@ ATTRIBUTE_REGISTRY: Dict[str, AttributeComputer] = {
     # ----- Tier-3 — symbolic / expensive attributes (post-process). -----
     "precision_at":                lambda h: _opt_int(h.precision_at()),
     # Walk-based correct digits of p/q vs. the constant, and its per-step average.
-    "digits_computed":             lambda h: _opt_float(h.digits_computed()),
-    "avg_computed_digits_per_step": lambda h: _opt_float(h.avg_computed_digits_per_step()),
     # ``delta_sequence`` defaults to the handler's full walk depth (often
     # 1500) and compares each step against the constant at 50 000 digits —
     # that is hours per trajectory in practice.  Cap the registry-driven

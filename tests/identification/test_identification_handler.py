@@ -4,12 +4,14 @@ LIReC stays available behind the flag (``"lirec"``) for comparison until the use
 carry the identification reason, the δ depth and the code version (commit, dirty flag, ramanujantools version) so a
 result can be reproduced exactly.
 """
+import json
 import pytest
 import sympy as sp
 from ramanujantools import Position
 from ramanujantools.cmf import pFq as rt_pFq
 
 from dreamer.configs import config
+from dreamer.utils.storage.dtos import TrajectoryDTO
 from dreamer.utils.storage.frequency_list import FrequencyList
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
 from identification_cases import DIR_A, START_A, STRONG_A, WEAK_A
@@ -105,6 +107,10 @@ class TestStoredRow:
         assert dto.identify_reason == "identified" and dto.delta_depth == 1250
         assert dto.identify_digits > 1000
         assert dto.identify_line_deficit is not None and abs(dto.identify_line_deficit) < 20
+        # R71: the digit slope between the fit depth (1000) and the δ depth; a genuine form's line ≈ D(N)/N
+        assert dto.measured_digits_per_step == pytest.approx(dto.identify_digits / 1000, rel=0.05)
+        assert TrajectoryDTO.from_dict(json.loads(dto.to_json_line())).measured_digits_per_step == \
+            dto.measured_digits_per_step
         assert "ramanujantools" in dto.code_version
         assert {"commit", "dirty"} <= set(dto.code_version) or dto.code_version.get("commit") is None
         line = dto.to_json_line()

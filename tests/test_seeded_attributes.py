@@ -5,14 +5,12 @@ projection column — not the walk.  ``attributes_patch`` rebuilds the handler a
 the row's depth and **seeds** those values instead of recomputing them.  These
 tests pin that this is both *correct* and *cheaper*:
 
-  - Known answer: every default Tier-2 attribute (and the walk-based
-    ``digits_computed``) computed from the seeded row equals the value computed
+  - Known answer: every default Tier-2 attribute computed from the seeded row equals the value computed
     on the fresh handler that produced the row (eigenvalues: identical strings;
     floats: within 1e-9 relative).
   - LIReC is **never** called on the seeded path (``db.identify`` is replaced
     by a function that fails the test).
-  - Eigenvalue-only attributes do not walk at all; the full-depth walk happens
-    only for attributes that genuinely need it.
+  - Eigenvalue-only attributes do not walk at all; gcd_slope walks only short prefixes.
   - Predicates read the seeded ``identified`` (a non-identified row gets no
     gated attribute); patches carry per-attribute fingerprints; the JSONL loader
     deep-merges fingerprint dicts across patch rows.
@@ -43,8 +41,7 @@ TIER2 = (
     ("spectral_gap", "if_identified"), ("delta_prediction", "if_identified"),
     ("gcd_slope", "if_identified"), ("error_formula_ratio", "if_identified"),
     ("approximated_digits_per_step", "if_identified"), ("digits_approximation", "if_identified"),
-    ("convergence_rate", "if_identified"), ("digits_computed", "if_identified"),
-    ("avg_computed_digits_per_step", "if_identified"),
+    ("convergence_rate", "if_identified"),
 )
 
 
@@ -176,8 +173,8 @@ class TestSeededCost:
         patch = attributes_patch(h, LOG2, row, (("eigenvalues", "if_identified"), ("spectral_gap", "if_identified")))
         assert "eigenvalues" in patch and walked == []
 
-    def test_full_walk_only_for_walk_attributes(self, shard, monkeypatch):
-        """gcd_slope uses only short walks; the full-depth walk happens only for digits_computed."""
+    def test_gcd_slope_walks_only_short_prefixes(self, shard, monkeypatch):
+        """gcd_slope uses only short walks, never the stored row's full depth."""
         row, _ = _fresh_row_and_values(shard, _directions(shard)[0])
         h = _seeded_handler(shard, row)
         walked = []
@@ -190,9 +187,7 @@ class TestSeededCost:
         monkeypatch.setattr(TrajectoryAttributesHandler, "_walked_matrix", spy)
         _no_lirec(monkeypatch)
         attributes_patch(h, LOG2, row, (("gcd_slope", "if_identified"),))
-        assert all(d < row["walk_depth"] for d in walked)       # short walks only
-        attributes_patch(h, LOG2, row, (("digits_computed", "if_identified"),))
-        assert row["walk_depth"] in walked                      # now the full walk
+        assert all(d < row["walk_depth"] for d in walked)       # never the full depth
 
 
 class TestSeedSemantics:

@@ -28,8 +28,7 @@ LOG2 = R.log(2)
 
 TIER2 = (
     ("eigenvalues", "if_identified"), ("spectral_gap", "if_identified"),
-    ("gcd_slope", "if_identified"), ("digits_computed", "if_identified"),
-    ("convergence_rate", "if_identified"), ("avg_computed_digits_per_step", "if_identified"),
+    ("gcd_slope", "if_identified"), ("convergence_rate", "if_identified"),
 )
 
 
