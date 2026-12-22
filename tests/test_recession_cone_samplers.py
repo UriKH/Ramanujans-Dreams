@@ -46,3 +46,12 @@ def test_harvest_is_nonzero_primitive_and_in_closed_cone(sampler_cls):
     assert np.all(A_PRIME @ rays.T <= 1e-6), "harvested a direction outside the closed cone"
     # primitive
     assert all(_gcd(r) == 1 for r in rays), "harvested a non-primitive direction"
+
+
+@pytest.mark.parametrize("sampler_cls", SAMPLERS, ids=lambda c: c.__name__)
+def test_harvest_meets_the_quota_with_distinct_directions(sampler_cls):
+    """A roomy cone (the orthant, norms up to 60: tens of thousands of primitives) fills the quota with DISTINCT
+    directions.  The kernel used to dedup only against the previous bank, so re-visited directions took quota slots
+    and were removed afterwards: 100 asked → 80 returned (paper finalization, BEHAVIOR_BUGS #6)."""
+    rays = np.asarray(sampler_cls(-A_PRIME, max_useful_norm=60.0, rng_seed=7).harvest(100), dtype=np.int64)
+    assert len(np.unique(rays, axis=0)) == len(rays) >= 100
