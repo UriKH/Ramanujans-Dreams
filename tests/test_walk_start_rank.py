@@ -81,3 +81,17 @@ def test_rank_one_start_without_a_bad_step_is_frozen():
         product *= m.subs(n, k)
     assert product == sp.Matrix([[0, 1], [0, 1]])
     assert start_rank(m, 2) == start_factor_rank(m, 2) == 1
+
+
+def test_prefix_whose_leading_terms_cancel_is_undecided():
+    """Type 2, M(n) = [[1, n], [1/(n−1), n]]: the leading terms of M(0) and M(1) multiply to the zero matrix, while
+    the exact product M(ε)M(1+ε) → [[2, 1], [0, −1]] has rank 2.  The product of leading terms cannot see past the
+    cancellation, so RD must say "can't tell" (PrefixUndecided), never "frozen" (rank 0) (BEHAVIOR_BUGS #8; the exact
+    product is too slow on real CMFs, user 2026-12-22: report "can't tell" instead)."""
+    from dreamer.utils.walk_start import PrefixUndecided, walk_prefix
+    n = sp.Symbol("n")
+    m = sp.Matrix([[1, n], [1 / (n - 1), n]])
+    with pytest.raises(PrefixUndecided):
+        walk_prefix(m, 2)
+    with pytest.raises(PrefixUndecided):
+        start_rank(m, 2)                     # the start check then reports nothing / "could not finish"

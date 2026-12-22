@@ -633,7 +633,8 @@ class ShardExtractor(ExtractionScheme):
         Logger.event(
             'start_check_unfinished',
             f'The start check of the given start {dict(start)} with ray {dict(ray)} could not finish (time limit of '
-            f'{self.WALK_PROBE_SECONDS} s, or the matrix could not be built), so RD cannot tell whether this seed is '
+            f'{self.WALK_PROBE_SECONDS} s, the matrix could not be built, or its exact limit at a pole cannot be '
+            f'decided), so RD cannot tell whether this seed is '
             f'frozen. The run goes on with it; check the seed if its results look constant.',
             Logger.Levels.warning, start=str(start), direction=str(ray))
 

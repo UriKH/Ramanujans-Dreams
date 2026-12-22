@@ -272,6 +272,20 @@ class TestPoles:
         with pytest.raises(WalkTypeConversionError, match="frozen"):
             check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))
 
+    def test_undecided_converted_ray_is_kept_with_a_warning(self, monkeypatch):
+        """BEHAVIOR_BUGS #8: when the exact prefix cannot decide (leading terms cancel), the seed is kept and walked
+        (analysis / identification test it) with a warning — never dropped as frozen."""
+        from dreamer.utils.walk_start import PrefixUndecided
+        events = self._capture_events(monkeypatch)
+
+        def undecided(*a, **k):
+            raise PrefixUndecided("leading terms cancel")
+
+        monkeypatch.setattr("dreamer.utils.walk_start.walk_prefix", undecided)
+        wall = (R(3, 2), 0, R(1, 2), R(1, 3), R(1, 4))
+        check_type1_walkable(rt_pFq(3, 2, R(-1, 3)), wall, (2, 1, 1, 1, 3))      # does not raise
+        assert [e[0] for e in events] == ["type2_seed_undecided"]
+
     @staticmethod
     def _capture_events(monkeypatch):
         from dreamer.utils.logger import Logger

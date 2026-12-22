@@ -175,7 +175,7 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     :raises WalkTypeConversionError: When the type-1 walk of the ray is frozen or cannot be built.
     """
     from ramanujantools import Position
-    from dreamer.utils.walk_start import bad_steps, walk_prefix
+    from dreamer.utils import walk_start
 
     axes = list(cmf.matrices.keys())
     m = cmf.trajectory_matrix(
@@ -184,7 +184,7 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     )
     where = f"{context}: " if context else ""
     ray = f"type-1 start {tuple(start)}, direction {tuple(direction)} in {cmf!r}"
-    steps, singular = bad_steps(m, 1)
+    steps, singular = walk_start.bad_steps(m, 1)
     if singular:
         raise WalkTypeConversionError(
             f"{where}the converted {ray} is singular at every step (det M(n) ≡ 0); it cannot be walked as type 1.",
@@ -193,7 +193,14 @@ def check_type1_walkable(cmf, start: Sequence, direction: Sequence, *, context: 
     if not steps:
         return
     try:
-        _, f = walk_prefix(m, 1)
+        _, f = walk_start.walk_prefix(m, 1)
+    except walk_start.PrefixUndecided as e:
+        from dreamer.utils.logger import Logger
+        Logger.event(
+            "type2_seed_undecided",
+            f"{where}the converted {ray}: {e}. The seed is kept and walked; analysis and identification test it.",
+            Logger.Levels.warning, bad_steps=steps)
+        return
     except ValueError as e:
         raise WalkTypeConversionError(f"{where}the converted {ray}: {e}.", steps) from None
     if f.rank() < 2:
