@@ -63,9 +63,21 @@ irrationality measure of $L$ satisfies
 \begin{equation}\label{eq:mu-bound}
   \mu(L) \;\le\; 1 + \frac{\tau}{\sigma} \;=\; 1 + \frac{1}{\delta}
 \end{equation}
-(the standard lemma used in irrationality-measure proofs, e.g.\ \cite[Lemma~3.1]{c04:hata1990}
-\textbf{[check: exact hypotheses of the cited lemma --- some versions also require nonzero or independent
-consecutive approximations]}).  Example: Ap\'ery's approximations of $\zeta(3)$
+(the standard lemma of irrationality-measure proofs: Hata's Lemma~2.1 of \cite{c04:hata1993}, in the form restated
+in \cite[Lemma~4]{c04:polyanskii2015}: if $\alpha$ is irrational, $l_n = q_n\alpha + p_n$ with $q_n,p_n\in\Z$,
+$\lim\frac1n\log|q_n| = \tau$ and $\limsup\frac1n\log|l_n|\le-\sigma$, $\sigma,\tau>0$, then
+$\mu(\alpha)\le1+\tau/\sigma$).  No non-vanishing or independence of consecutive approximations is needed beyond
+this: $l_n\ne0$ because $\alpha$ is irrational and $q_n\ne0$ eventually, and a coincidence $p/q=-p_n/q_n$ with a
+test fraction is handled by the lower bound on $|q_n|$, which the limit provides.  Our hypotheses are two-sided in
+both sequences, hence stronger, and $L$ is irrational by \cref{prop:irr} since $\delta_N\to\sigma/\tau>0$.
+\emph{Proof sketch} (with $\epsilon>0$ fixed and $n$ large, so that $e^{(\tau-\epsilon)n}\le\cdQ_n\le
+e^{(\tau+\epsilon)n}$ and $|l_n|\le e^{-(\sigma-\epsilon)n}$ for $l_n=\cdQ_nL-P_n$): given $p/q$, let $n$ be the least
+index with $e^{-(\sigma-\epsilon)n}<1/(2q)$ and $m\ge n$ the first index with $p/q\ne P_m/\cdQ_m$.  Then
+$\cdQ_m(qL-p) = ql_m+(q P_m-p\cdQ_m)$ with $|qP_m-p\cdQ_m|\ge1$ gives $|L-p/q|\ge 1/(2q\cdQ_m)$.  If $m>n$, the
+coincidence at $m-1$ gives $|L-p/q| = |l_{m-1}|/\cdQ_{m-1}\le e^{-(\sigma+\tau-2\epsilon)(m-1)}$; comparing both
+bounds gives $m\le(\log 2q+\sigma+\tau)/(\sigma-3\epsilon)$, so in either case $m\le\log q/(\sigma-3\epsilon)+O(1)$ and
+$|L-p/q|\ge q^{-1-\tau/\sigma-\epsilon'}$ with $\epsilon'\to0$ as $\epsilon\to0$.  Only the restatement of
+\cite{c04:polyanskii2015} was read, not Hata's original; the sketch above does not depend on it.)  Example: Ap\'ery's approximations of $\zeta(3)$
 \cite{c04:apery1979,c04:vanderpoorten1979} have $\tau = \log\alpha + 3$, $\sigma = \log\alpha - 3$,
 $\alpha = (1+\sqrt2)^4$, hence $\delta = (\log\alpha-3)/(\log\alpha+3) = 0.08053\ldots$ and
 $\mu(\zeta(3)) \le 13.42$.  Conversely, $1+\limsup\delta_N \le \mu(L)$ for any sequence of distinct rationals; for the
@@ -245,7 +257,7 @@ of large CMFs $D$ reaches $10^5$ (${}_4F_3$, $\|\vd\|_2=256$, depth 1000: $217\,
 \code{MAX_CONSTANT_RESOLUTION} $=10^6$ and the arb evaluator of \cref{ch:constants}.
 
 \paragraph{Parameters.}
-\begin{center}\small
+\begin{center}\footnotesize
 \begin{tabular}{lll}
 \toprule
 Knob & Default & Role\\
@@ -363,8 +375,6 @@ Attribute & Value\\
 \code{error_formula_ratio} & $|\lambda_j/\lambda_i|$ (error decay per step)\\
 \code{digits_approximation} & walk depth $\times$ \code{approximated_digits_per_step}\\
 \code{convergence_rate} & \code{approximated_digits_per_step}$/\|\vd\|_2$\\
-\code{digits_computed} & $-\log_{10}|r_K - L|$ at the walk depth $K$ (measured)\\
-\code{avg_computed_digits_per_step} & \code{digits_computed}$/K$\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -375,6 +385,20 @@ $\|\vd\|_2$ in \code{convergence_rate} makes directions of different length comp
 further per step).
 
 \impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler.sorted_eigenvalues}
+
+\paragraph{Measured digit slope.}  Next to the prediction, every identified row stores the measured slope of the chosen
+form's digits between the fit depth $N$ and the held-out depth $N_\delta$ (\cref{sec:delta-stored}):
+\begin{equation}\label{eq:measured-slope}
+  \code{measured_digits_per_step} \;=\; \frac{D(N_\delta)-D(N)}{N_\delta-N},
+\end{equation}
+with $D$ the digits of the stored score (column \code{measured_digits_per_step}, ledger R71; none without a form or
+when $N_\delta=N$).  For a form at level $\cdlevel$, $D(n)=\cdlevel n+c_1+o(1)$ with a constant offset $c_1$
+(\cref{sec:delta-vs-depth}), and the difference quotient equals $\cdlevel+o(1)/(N_\delta-N)$: the offset cancels.
+The average $D(N)/N=\cdlevel+c_1/N+o(1/N)$ keeps it; this is why it replaced the earlier attributes \code{digits_computed}
+($D$ at the walk depth $K$) and \code{avg_computed_digits_per_step} ($D/K$), removed in PR~\#54.  On the ray of
+\cref{ex:2f1} ($N=4000$, $N_\delta=5000$): \code{measured_digits_per_step} $=0.301127$, $D(N)/N=0.302006$, and the
+prediction \code{approximated_digits_per_step} $=\log_{10}2=0.301030$ (\code{check_measured_slope.py}).
+\impl{dreamer/utils/identification/pipeline.py::Identification.digits_per_step}
 
 \paragraph{Limitations.}  (i) The prediction needs distinct moduli (ties, \cref{sec:delta-ties}).  (ii) Only the top
 growth class is represented: branches with a smaller exponent $s_k<s^*$ appear as zero roots and are dropped, so a form

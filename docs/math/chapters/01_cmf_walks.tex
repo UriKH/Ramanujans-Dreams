@@ -258,10 +258,14 @@ at $N$.
 \For{each seed with a trajectory}
   \State check its type-1 walk from $\vs'+\boldsymbol\sigma'$ (\code{check_type1_walkable}, \cref{sec:cw-pole})
   \If{frozen, $\det\Mat\equiv0$, or bad steps beyond the prefix limit}
-    \State emit the warning event \code{type2_seed_unwalkable}; drop the seed \Comment{R27: the run continues}
+    \State emit the warning event \code{type2_seed_unwalkable}
+    \If{\code{only_selected}} \State stop the run before any search (\code{SelectedSeedError}) \Comment{R65}
+    \Else \State drop the seed \Comment{R27: the run continues}
+    \EndIf
+  \ElsIf{the prefix cannot be decided (leading terms cancel)}
+    \State emit the warning event \code{type2_seed_undecided}; keep the seed
   \EndIf
 \EndFor
-\If{\code{only_selected} and no seed is left} \State event \code{type2_no_walkable_seed}; the CMF yields no shards \EndIf
 \State attach a \code{Type2Source} (family, parameters, original $z$)
 \end{algorithmic}
 \end{algorithm}
@@ -316,6 +320,21 @@ Since $\prod_n A_n(\varepsilon)=\varepsilon^{\sum o_n}\bigl(\prod_n\cwlead(A_n)+
 of~\eqref{eq:cw-prefix} is the limit, along the ray, of the perturbed walk whenever $F\neq0$. It is the natural value of
 the walk at the pole: the only value that agrees with the walks from the neighbouring starts $\vs+\varepsilon\vd$.
 
+\paragraph{When the leading terms cancel: ``can't tell''.} If $F=0$, the same expansion says only that
+$\prod_n A_n(\varepsilon)=\varepsilon^{\sum o_n}\cdot O(\varepsilon)$. The true leading term of the product then sits
+at a higher order of $\varepsilon$, and it is built from the higher-order coefficients of the factors (for two
+factors with $A_n=\varepsilon^{o_n}(L_n+\varepsilon L'_n+\dots)$ and $L_0L_1=0$, the next coefficient is
+$L_0L'_1+L'_0L_1$), which the leading terms do not determine. Its rank can be anything, so $F=0$ is \emph{not}
+evidence that the walk is frozen. Example (type~2): $A(n)=\mathrm{diag}\bigl((n-1)/n,\,1/(n-1)\bigr)$ has bad steps
+$0,1$ with $\cwlead(A_0)=\mathrm{diag}(-1,0)$ and $\cwlead(A_1)=\mathrm{diag}(0,1)$, whose product is $0$, while
+$A_0(\varepsilon)A_1(\varepsilon)=\mathrm{diag}\bigl((\varepsilon-1)/(\varepsilon+1),\,1/(\varepsilon(\varepsilon-1))\bigr)$
+has the leading term $\mathrm{diag}(0,-1)\,\varepsilon^{-1}$, one order above $\varepsilon^{\sum o_n}=\varepsilon^{-2}$.
+In this case \code{walk_prefix} raises \code{PrefixUndecided} and RD reports ``can't tell'', never ``frozen''
+(\cref{alg:cw-prefix}). Computing the exact product of the rational-function factors instead was measured and
+rejected: for 8 steps of the $5\times5$ $\pi/\sqrt3$ seed in $_5F_4$ it did not finish in 13 CPU-minutes
+(2026-12-21). A truncated Laurent-series product would decide the case cheaply; it is not implemented. Whatever RD
+reports at the start, the analysis and identification stages test the shard and the trajectory themselves.
+
 \begin{proposition}[Rank criterion]\label{prop:cw-rank}
 If $\rank F\le1$, every depth gives the same point: the walk is \emph{frozen}. If $\rank F\ge2$, the walk is
 \emph{informative}.
@@ -347,9 +366,10 @@ The rank criterion replaces two simpler criteria, ``the start lies on a pole'' a
 \State $K\gets1+\max B$; \textbf{if} $K>$ \code{MAX_PREFIX_STEPS} $(=64)$ \textbf{then fail}
 \State $A\gets\Mat^{\cwT}$ (type 1; Gauss--Jordan over $\Q(n)$) or $\Mat$ (type 2)
 \State $F\gets\prod_{n=0}^{K-1}\cwlead\bigl(A(n+\varepsilon)\bigr)$
+\State \textbf{if} $F=0$ \textbf{then} undecided (\code{PrefixUndecided}): ``can't tell''
 \State \Comment{handler: once, after a numeric walk raised \code{ZeroDivisionError}, within \code{WALK_PREFIX_SECONDS} $=60$\,s}
 \If{$\rank F\ge2$} \State keep $(K,F)$; walk numerically from step $K$; put $F$ in front of every oriented read
-\Else \State the walk fails as before (frozen)
+\Else \State the walk fails as before (frozen, undecided, or no prefix in time)
 \EndIf
 \end{algorithmic}
 \end{algorithm}
@@ -361,28 +381,46 @@ $\rank F=2$, and the prefixed type-1 walk reads $-1/\log 2$: PSLQ finds the rela
 1000 and $0.3886$ at depth 2000. The native type-2 walk gives $0.38749$ (R61; 0.7\,s).
 
 \paragraph{Where it is used.}
-\begin{itemize}
+\begin{itemize}\sloppy
 \item \textbf{The handler.} It retries a failed walk once with the prefix. All walk reads go through it.
-\item \textbf{The conversion} (\cref{alg:cw-convert}). It drops a converted seed only when the seed is frozen, when
-  $\det\Mat\equiv0$, or when its bad steps go past the limit (\code{check_type1_walkable}).
-\item \textbf{Start checks in extraction} (\code{extraction.CHECK_USER_START}, on by default). For a user's start and
-  trajectory, RD computes \code{start_rank} (the rank of the whole prefix, or $r$ when no step is bad) and whether its
-  walk runs. These give three warning events: \code{user_start_frozen} (rank $\le1$), \code{user_start_unwalkable}
-  (informative, but RD's walk still fails), and \code{shard_side_frozen} (the side picked by a shard ray cannot be
-  walked into). A given start is never moved: stepping along the ray ``just in case'' would lose Marcovecchio's record.
-  The check is capped at 60\,s; a check that cannot finish reports nothing.
+\item \textbf{The conversion} (\cref{alg:cw-convert}). It rejects a converted seed only when the seed is frozen, when
+  $\det\Mat\equiv0$, or when its bad steps go past the limit (\code{check_type1_walkable}); an undecided prefix keeps
+  the seed with the warning \code{type2_seed_undecided}.
+\item \textbf{Start checks in extraction} (\code{extraction.CHECK_USER_START}, on by default). For a user's start
+  with its trajectory, and with its shard ray (\cref{ch:shards_extraction}), RD computes \code{start_rank}: the rank
+  of $F$ when some step is bad, and otherwise the rank of the exact first factor $\cwlead(A_0)$
+  (\code{start_factor_rank}). The second case matters for type~2: a finite $\Mat(0)$ of rank~1 freezes the walk
+  although no step is bad (e.g.\ $\Mat(n)=\begin{psmallmatrix}n&1\\0&1\end{psmallmatrix}$). The exact rank alone
+  decides (R64); no numeric walk of a fixed number of steps is part of the check, because RD walks every informative
+  start through its exact prefix anyway. An earlier version also walked 4 steps and warned when that walk failed; it
+  wrongly warned on a ray whose prefix is longer than 4 steps ($\pi/\sqrt3$ in $_5F_4$, $c=\frac12$: rank~3, a false
+  \code{shard_side_frozen}). Rank $\le1$ gives the warning event \code{user_start_frozen} (along the trajectory) or
+  \code{shard_side_frozen} (along the shard ray: the chosen side cannot be walked into). With \code{only_selected=True}
+  either event stops the run before any search (\code{SelectedSeedError}, R65), since dropping or keeping the seed
+  would silently change what the user asked for; otherwise it is only a warning. The check is capped at 120\,s
+  (\code{ShardExtractor.WALK_PROBE_SECONDS}; building the trajectory matrix of a long direction can take minutes). A
+  check that cannot finish (time limit, matrix not built, prefix undecided) gives the warning
+  \code{start_check_unfinished} in an \code{only_selected} run and nothing otherwise; the run goes on with the seed. A
+  given start is never moved: stepping along the ray ``just in case'' would lose Marcovecchio's record.
 \end{itemize}
 
 \paragraph{Cost and limitations.} The prefix uses exact rational-function arithmetic. For the frozen $_5F_4$ walls
 measured in R61 it took 0.3--1.9\,s, paid once per failing trajectory. Bad steps after step 64 are not handled; a ray
 that RD assigns to a shard does not cross a wall after its start (\cref{ch:shards_extraction}).
 
-The prefix multiplies the leading terms step by step. If their product vanishes while the leading term of the whole
-product does not, $F$ underestimates the rank, and the walk is declared frozen. This needs two consecutive bad steps
-whose leading matrices annihilate each other. It has not been observed, and the error is on the safe side: a ray is
-skipped, never misread.
+When the leading terms multiply to the zero matrix, the start is undecided (``can't tell'', see above); this needs
+bad steps whose leading matrices annihilate each other and has not been observed on a real CMF. For type~2 the start
+check looks only at the bad steps (poles) and, without them, at step~$0$: a step $n>0$ after the last bad step with
+$\det\Mat(n)=0$ is walked numerically and not examined, so if $\Mat(n)$ has rank $\le1$ there (for $2\times2$
+fields every singular non-zero step does) the walk freezes from that step on without a warning. Example:
+$\Mat(n)=\begin{psmallmatrix}n-1&1\\0&1\end{psmallmatrix}$ has no bad step and \code{start_rank} $=2$, but
+$\Mat(0)\cdots\Mat(5)$ has rank~1 (\code{math_checks/02_shards_extraction/check_start_rank_r64.py}).
+This is by design (authors, 2026-12-21): such a walk returns the same rational number at every later depth, so
+analysis and identification find no converging form and drop the trajectory or shard; the start check only guards a
+start the user gave, which RD never moves.
 \impl{dreamer/utils/walk_start.py::walk_prefix}
 \impl{dreamer/utils/walk_start.py::start_rank}
+\impl{dreamer/utils/walk_start.py::start_factor_rank}
 \impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._try_prefix}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._start_check}
 
@@ -410,18 +448,19 @@ products of long trajectories take megabytes each. Computed values are kept.
 \impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._raw_walks}
 
 \paragraph{Knobs of this chapter.}
-\begin{center}\small
+\begin{center}\footnotesize
 \begin{tabular}{lll}
 \toprule
 knob & default & effect\\
 \midrule
 \code{search.DEFAULT_USES_INV_T} & \code{True} & global walk type (type 1)\\
-formatter \code{use_inv_t} & \code{None} & per-CMF walk type; \code{None} follows the global\\
+formatter \code{use_inv_t} & \code{None} & per-CMF walk type (\code{None}: global)\\
 \code{search.DEPTH_FROM_TRAJECTORY_LEN} & $N(\vd)\in[1000,1500]$ & walk depth\\
 \code{search.DEPTH_CONVERGENCE_THRESHOLD} & $(0.9,0.95,1.0)$ & convergence-check depths\\
 \code{system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS} & 600 & time limit for building $\Mat(n)$\\
 \code{extraction.CHECK_USER_START} & \code{True} & exact start checks of user seeds\\
-\code{MAX_PREFIX_STEPS}, \code{WALK_PREFIX_SECONDS} & 64, 60 & exact-prefix limits (module constants)\\
+\code{MAX_PREFIX_STEPS}, \code{WALK_PREFIX_SECONDS} & 64, 60 & exact-prefix limits\\
+\code{ShardExtractor.WALK_PROBE_SECONDS} & 120 & start-check time cap\\
 \bottomrule
 \end{tabular}
 \end{center}

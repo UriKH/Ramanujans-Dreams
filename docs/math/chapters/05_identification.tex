@@ -27,7 +27,8 @@ candidate must then pass these checks:
   \item a held-out check at a deeper walk.
 \end{itemize}
 A fixed order of preferences picks one form. A canonical representative then makes the reported form independent
-of how it was found. The candidate generator can be swapped (LIReC is the second engine), and every other step is
+of how it was found. After the search, a deep-walk self-check re-walks each stored form to twice its $\delta$
+depth (\cref{sec:id-verify}). The candidate generator can be swapped (LIReC is the second engine), and every other step is
 the same.
 
 The rules come from measurements on real CMF trajectories (2F1, 3F2, 4F3, Meijer-G, 6F5, 8F7). Each section says
@@ -48,8 +49,7 @@ top entry:
 \]
 Forms are homogeneous, so RD keeps the column as integers $\ida_N = \idv_N\cdot \mathrm{lcm}(\text{denominators})$. All
 the checks below are exact integer arithmetic on $\ida_N$.
-\impl{dreamer/utils/storage/trajectory_attributes.py}
-(method \code{TrajectoryAttributesHandler._projection_column_rule}).
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._projection_column_rule}
 
 \begin{definition}[Form, approximant, digits]\label{def:id-form}
 A \emph{form} is a pair $(\idp,\idq)\in\Z^k\times\Z^k$ that is primitive (the gcd of all $2k$ entries is $1$), with
@@ -140,7 +140,7 @@ following sections define each step.
      \State seed the next depth with the strongest candidate; \textbf{continue}
   \EndIf
   \If{no candidate's ratio converges (\cref{sec:id-conv})} \Return \textsc{not converging} \EndIf
-  \State walk on to $N_\delta=1.25N$ (\code{DELTA_DEPTH_FACTOR})
+  \State walk on to $N_\delta=\operatorname{round}(1.25N)$ (\code{DELTA_DEPTH_FACTOR})
   \State choice $\gets$ \textsc{LevelChoice} with held-out check and line rule (\cref{sec:id-heldout,sec:id-choice})
   \If{nothing passes} seed the next depth; \textbf{continue} \EndIf
   \If{the choice holds $<$ \code{REQUIRED_DIGITS} at $N$} next depth (or \textsc{low precision}) \EndIf
@@ -164,8 +164,7 @@ stores $\delta=-\infty$ and the reason.
         on the walk's other normalisable columns, and after that from the start shifted one step along $\vd$. A
         shifted-start result is stored as its own row, with the original start noted.
 \end{itemize}
-\impl{dreamer/utils/storage/trajectory_attributes.py}
-(method \code{TrajectoryAttributesHandler._vanishing_entry_fallback}).
+\impl{dreamer/utils/storage/trajectory_attributes.py::TrajectoryAttributesHandler._vanishing_entry_fallback}
 
 \paragraph{Why LLL and not LIReC (R2).}
 Before R2, RD called LIReC's PSLQ-based \code{identify} at 1000 digits. The measurements behind the switch
@@ -532,23 +531,37 @@ above.
 
 A form found by LLL at depth $N$ is fitted to the integers of that depth. A \emph{tuned} form is a genuine form plus a
 large multiple of a dependence. At $N$ it can hold more digits than the genuine form without being a form of the
-trajectory. The held-out depth $N_\delta=\lceil1.25N\rfloor$ (\code{DELTA_DEPTH_FACTOR}) gives a column the form was not
-fitted to, and nothing is searched there. Each candidate must pass three tests at $N_\delta$:
+trajectory. The held-out depth $N_\delta=\operatorname{round}(fN)$, with $f=$ \code{DELTA_DEPTH_FACTOR} $=1.25$
+(Python's rounding, half to even), gives a column the form was not fitted to, and nothing is searched there. All
+held-out comparisons use the \emph{walked ratio}
+\[
+  \rho=\frac{N_\delta}{N}=\frac{\operatorname{round}(fN)}{N},
+\]
+not the nominal $f$; the two differ when $fN$ is not an integer. Each candidate must pass three tests at $N_\delta$:
 \begin{enumerate}
   \item \emph{gain}: $D(N_\delta)>D(N)$;
   \item \emph{significance for one fixed vector}: $E(N_\delta)>\log_{10}(Mm/\alpha)$, with no $K$ and no cap, because
         nothing is searched;
   \item \emph{the line rule}: the \emph{line deficit}
         \[
-          \beta=\tfrac{N_\delta}{N}\,D(N)-D(N_\delta)
+          \beta=\rho\,D(N)-D(N_\delta)
         \]
-        must satisfy $\beta\le\tau(H)=\text{\code{LINE_MARGIN}}+(\tfrac{N_\delta}{N}-1)\log_{10}H$. By default
-        $\tau=10+0.25\log_{10}H$.
+        must satisfy $\beta\le\tau(H)=\text{\code{LINE_MARGIN}}+(\rho-1)\log_{10}H$. On the default ladder $fN$ is
+        an integer, $\rho=1.25$, and $\tau=10+0.25\log_{10}H$.
 \end{enumerate}
+\impl{dreamer/utils/identification/pipeline.py::held_settings}
+
+\paragraph{Why the walked ratio.} The line through the origin and $(N,D(N))$ must be evaluated at the depth that was
+actually walked. With the nominal $f$ instead of $\rho$, the comparison point is off by $(f-\rho)N$ steps, up to half a
+step, and a genuine form with $u$ digits per step shows a false deficit of up to $u/2$ digits. For large $u$ this is
+not small: the 6F5(1) $\zeta(5)$ form at $N=250$ (walked to $N_\delta=312$, $\rho=1.248$) had deficit 40.3 against a
+tolerance of 26.4 and was rejected; with $\rho$ its deficit is a flat 13--14 digits at every depth (PR \#45). The
+default ladder ($1000,2000,4000$) was not affected; ladders or factors with a fractional $fN$ were. The tolerance, the
+held-out-guided weights of \cref{alg:id-level} and the stored deficit use the same $\rho$.
 
 \paragraph{Why a line through the origin.}
 A genuine form's digits grow like $D(d)=u\,d+b$. The slope $u$ is its eigen level per step, and $b$ is a constant
-offset (the prefactor). Its deficit is therefore $(N_\delta/N-1)\,b=0.25\,b$, a few digits. A form tuned to $N$ falls
+offset (the prefactor). Its deficit is therefore exactly $(\rho-1)\,b=0.25\,b$, a few digits. A form tuned to $N$ falls
 back at $N_\delta$ to the digits of the genuine form it was tuned from, so it misses its tuning.
 
 The rule is one-sided. Faster-than-linear growth gives a negative deficit and passes; 1F1 forms pass by hundreds of
@@ -578,6 +591,75 @@ seen.
 
 For the $\log2$ form, $\beta=1.25\cdot183.699-228.950=0.674$ against $\tau=10.08$.
 
+\paragraph{Measured digits per step (R71).} Every identified row also stores the form's measured digit slope
+\[
+  \hat u=\frac{D(N_\delta)-D(N)}{N_\delta-N}
+\]
+(\code{measured_digits_per_step}; \code{None} when nothing is identified). For $D(d)=u\,d+b$ the offset cancels and
+$\hat u=u$, whereas $D(N)/N=u+b/N$ mixes $b$ in. The slope and the deficit carry the same two numbers:
+\[
+  \beta=(N_\delta-N)\Bigl(\frac{D(N)}{N}-\hat u\Bigr),
+\]
+so the line rule asks that the average rate $D(N)/N$ exceed the slope by at most $\tau/(N_\delta-N)$. The slope is the
+measured counterpart of the eigenvalue prediction \code{approximated_digits_per_step}, $\log_{10}|\lambda_1/\lambda_2|$
+for the eigenvalue pair matched by the $\delta$ prediction (\cref{ch:delta}); a large difference between the two
+points at a form of another level, or at growth that is not linear. For the $\log2$ form,
+$\hat u=(228.950320-183.699342)/150=0.30167$, against the prediction $\log_{10}2=0.30103$. The shard consolidation
+pass (\cref{sec:id-consolidation}) stores the slope of the form it installs. It replaced the attributes
+\code{digits_computed} and \code{avg_computed_digits_per_step} (the latter was $D(N)/N$, with the offset mixed in),
+which were removed.
+\impl{dreamer/utils/identification/pipeline.py::Identification.digits_per_step}
+
+\subsection{The deep-walk self-check}\label{sec:id-verify}
+
+The line rule looks one quarter of the fit depth ahead. After the search, the post-process stage extends it to a
+walk twice as deep, as an end-to-end check of the stored result (R36). It is on by default
+(\code{post_process.VERIFY_FORMS}) and runs whether or not any Tier-3 attribute is configured.
+
+\paragraph{What is checked.} In each shard, the identified rows are grouped by (constant, form), with the form taken
+up to a common sign of $(\idp,\idq)$. Each group is checked once, on its row with the best $\delta$; a group in which
+some row already carries a verdict is skipped. The row's trajectory is rebuilt from its start, direction, walk type and
+projection column and walked to its $\delta$ depth $d=N_\delta$ and to $d'=\lceil kd\rceil$, with
+$k=$ \code{VERIFY_DEPTH_FACTOR} $=2$. Both columns are scored at the form-determined precision of
+\cref{sec:id-choice} (\code{reported_score}). Let $D^\ast$ be the digits the identification stored at its fit depth
+$N$ (\code{identify_digits}), $H$ the form's height and $\mu=$ \code{VERIFY_MARGIN_DIGITS} $=10$. The form passes
+iff
+\begin{align}
+  &\text{(1) reproduced:} && D(d)\;\ge\;D^\ast-\mu,\label{eq:id-verify-repro}\\
+  &\text{(2) on its line:} && D(d')\;\ge\;k\,D(d)-\bigl(\mu+(k-1)\log_{10}H\bigr),\label{eq:id-verify-line}
+\end{align}
+by default $D(2d)\ge2D(d)-(10+\log_{10}H)$.
+\impl{dreamer/post_process/verify_forms.py::verify_row}
+\impl{dreamer/post_process/verify_forms.py::rows_to_verify}
+
+\paragraph{Why the tolerance grows with $\log_{10}H$.} Condition (2) is the line rule with the ratio $k$ in place of
+$\rho$: its deficit is $k\,D(d)-D(d')$. For a genuine form, $D(n)=u\,n+b$ gives the deficit $(k-1)\,b$, independent of
+$u$ and of the depth. The offset $b$ grows with the coefficient size, which is why the line rule allows
+$(\rho-1)\log_{10}H$; over the longer span the same offset costs $(k-1)\,b$, so the allowance becomes
+$(k-1)\log_{10}H$, the whole $\log_{10}H$ at $k=2$ (four times the held-out allowance). For example, the 6F5(1)
+$\zeta(5)$ form ($H=10^{65.5}$, held-out deficit 13--14, so $b\approx54$ under the linear model) has a predicted deficit of about 54 against a
+tolerance of $75.5$. A form tuned to the identification depths, or a result damaged by a bug anywhere before, misses its
+line by more.
+
+\paragraph{Why condition (1) is needed.} Condition (2) is relative to the form's own digits at $d$, so it cannot see a
+form that is wrong altogether. Such a form (a corrupted stored vector, a wrong projection column, a walk that differs
+from the one identified) holds about the same few digits $c$ at both depths, and (2) then reads
+$c\ge kc-\mu-(k-1)\log_{10}H$, which holds whenever $(k-1)\,c\le\mu+(k-1)\log_{10}H$: at $k=2$, for every
+$c\le10+\log_{10}H$. Condition (1) anchors the check to the stored result. Identification only stores forms with
+$D^\ast\ge R=1000$ digits at $N$, and a genuine form gains digits from $N$ to $d>N$ (the held-out gain test), so a
+genuine form passes (1) with room to spare and a wrong one fails it.
+
+\paragraph{Outcome.} The check never deletes or changes a result. Each checked row gets a patch with \code{verified},
+\code{verify_depth} ($=d'$), \code{verify_digits} ($D(d')$), \code{verify_expected_digits} (the right side of
+\eqref{eq:id-verify-line}), \code{verify_delta} ($\delta$ at $d'$) and, when (1) fails, a \code{verify_note}. A walk that
+fails, or $\idq\cdot\ida=0$, also gives \code{verified = False}. Every failure is logged (by \code{_verify_forms_stage}) as a
+\code{form_verification_failed} warning event. Cost: one walk to $kd\approx2.5N$ steps per distinct form, plus two
+scores.
+\impl{dreamer/post_process/tier3_post_process_mod.py}
+
+\paragraph{Limitation.} The expected digits use the nominal $k$, while the walk goes to $\lceil kd\rceil$. For the
+default $k=2$ the two agree. A fractional $kd$ would bring back, at most, the half-step false deficit that the walked
+ratio $\rho$ removed from the line rule.
 %=====================================================================================================================
 \section{The choice: one form per trajectory}\label{sec:id-choice}
 
@@ -590,7 +672,7 @@ trajectory produces describes the approximation and not the current depth''. Thr
 \caption{\textsc{LevelChoice} (scalar target)}\label{alg:id-level}
 \begin{algorithmic}[1]
 \State \textbf{held-out-guided weights:} for each candidate whose deficit exceeds its tolerance, LLL at
-       $\lfloor D(N_\delta)/1.25-m\rfloor$, the digits at $N$ of the genuine form it was tuned from (3 largest)
+       $\lfloor D(N_\delta)/\rho-m\rfloor$, the digits at $N$ of the genuine form it was tuned from (3 largest)
 \State \textbf{family lattice:} LLL-reduce the rows $(\idp,\idq)$ of all candidates together with $(\mathbf d,0)$ and
        $(0,\mathbf d)$ for $\mathbf d\in\idDep$; offer each reduced row (or its negative) to the checks
 \State \textbf{top level:} pool $\gets$ candidates passing the held-out check, the line rule and convergence; keep the top level
@@ -751,7 +833,7 @@ Knob & Default & Effect\\\midrule
 \code{ENGINE} & \code{"lll"} & candidate generator (\code{"lirec"}: \cref{sec:id-engines})\\
 \code{REQUIRED_DIGITS} & 1000 & $R$: digits at $N$ before a form and $\delta$ are stored\\
 \code{DEPTH_LADDER} & (1000, 2000, 4000) & fit depths, walked only as deep as needed\\
-\code{DELTA_DEPTH_FACTOR} & 1.25 & held-out depth $N_\delta/N$; $\delta$ is read there\\
+\code{DELTA_DEPTH_FACTOR} & 1.25 & $f$: held-out depth $N_\delta=\operatorname{round}(fN)$; $\delta$ is read there\\
 \code{ALPHA}, \code{MAX_LATTICES} & $10^{-6}$, $10^8$ & significance, \cref{eq:id-accept}\\
 \code{RANKING} & \code{"level"} & choice rule (\cref{sec:id-choice})\\
 \code{LINE_MARGIN} & 10 & line rule constant; \code{None} = report only\\
@@ -760,7 +842,10 @@ Knob & Default & Effect\\\midrule
 \code{EIGEN} & \code{"auto"} & exact eigen data: pFq/Meijer-G; \code{"off"}; \code{"force"}\\
 \code{LIREC_RETRY_FRACTION}, \code{LIREC_RETRY_MIN_DIGITS} & 0.5, 30 & LIReC engine retry\\
 \code{search.LIMIT_DIFF_ERROR_BOUND} & $10^{-10}$ & convergence bound on the form's ratio\\
-\code{search.CONSOLIDATE_SHARD_FORMS} & True & consolidation pass\\\bottomrule
+\code{search.CONSOLIDATE_SHARD_FORMS} & True & consolidation pass\\
+\code{post_process.}\linebreak[0]\code{VERIFY_FORMS} & True & deep-walk self-check (\cref{sec:id-verify})\\
+\code{post_process.}\linebreak[0]\code{VERIFY_DEPTH_FACTOR} & 2 & $k$: self-check depth $\lceil kd\rceil$\\
+\code{post_process.}\linebreak[0]\code{VERIFY_MARGIN_DIGITS} & 10 & $\mu$: self-check margin\\\bottomrule
 \end{tabular}
 \caption{Knobs of identification (the \code{identification} section unless prefixed).}
 \end{table}
@@ -784,12 +869,13 @@ twice the form's digits.
   \item \emph{Derived under a heuristic}: the significance count (null hypothesis of a generic column; calibrated on
         null columns); the window model and every weight derived from it (Gaussian heuristic, LLL approximation factor;
         verified to give the same forms on the test sets as the fixed schedule).
-  \item \emph{Measured}: the line-rule tolerance (genuine $\le3.8$ digits, tuned $\ge24$); \code{DIGIT_MARGIN} (no
+  \item \emph{Measured}: the line-rule tolerance (genuine $\le3.8$ digits, tuned $\ge24$) and its $\log_{10}H$
+        allowance, which the self-check reuses; \code{DIGIT_MARGIN} (no
         identification changes for 5--40, and forms change only below 5, the genuine noise); the rank safeguard never
         decides; the level assignment of a certified cached form.
   \item \emph{Decisions}: $R=1000$, the depth ladder, $N_\delta=1.25N$, $\alpha$ and $M$, the line rule in production,
-        no deeper walk for an unresolved level, LIReC without the held-out walk, and a consolidation that never
-        lowers $\delta$.
+        no deeper walk for an unresolved level, LIReC without the held-out walk, a consolidation that never
+        lowers $\delta$, and the deep-walk self-check on by default at $k=2$.
 \end{itemize}
 
 \paragraph{Known limitations.}

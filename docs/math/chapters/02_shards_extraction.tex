@@ -39,7 +39,8 @@ finders work in relative coordinates; the shards' start points are stored in abs
 \begin{definition}[Walls]\label{def:c2:walls}
 For each axis $k$ let $P_k$ be the set of irreducible factors of the numerator of $\det \Mat_k(\vx)$ and of the
 denominators of the entries of $\Mat_k(\vx)$. A \emph{wall} is the zero set $\{h=0\}$ of a factor $h\in\bigcup_k P_k$
-that is a polynomial of degree one with rational coefficients. RD requires every factor to be of this kind.
+that is a polynomial of degree one with rational coefficients. A factor with no real zero is skipped
+(\cref{rem:c2:r51}); RD requires every other factor to be linear.
 \end{definition}
 
 Off the walls every step matrix is finite and invertible. On a wall a matrix has a pole (an entry's denominator
@@ -116,11 +117,20 @@ and in the shard cache.
 \impl{dreamer/extraction/extractor.py::extract_cmf_hyperplanes}
 \impl{dreamer/extraction/hyperplanes.py::Hyperplane}
 
-\begin{remark}[Factors that are not linear, R51]\label{rem:c2:r51}
-On this branch \emph{every} irreducible factor must be linear with rational coefficients. A factor such as
-$20x^2-8x+1$ (Eskandari's Catalan CMF) produces a linear expression with non-real coefficients after \code{solve},
-and extraction fails with \code{ValueError}. Request R51 (skip a factor only when it provably has no real zero, e.g.\
-a definite quadratic) is implemented on branch \code{feat/r51-nonreal-factors} and is not on \code{main}.
+\begin{remark}[Factors without a real zero, R51]\label{rem:c2:r51}
+Before \code{solve}, the numerator of $\det\Mat_k$ and every entry denominator are factored over $\Q$, and a factor
+that provably has no zero in $\R^D$ is dropped: it is neither a wall nor a pole, and over $\C$ it splits into linear
+factors with non-real coefficients, which do not cut the real lattice. The test is exact (rational arithmetic) for
+quadratics. Write $f(\vx)=\vx^{\mathsf T}Q\vx+\mathbf b^{\mathsf T}\vx+c$. Then $f$ has no real zero if and only if,
+for $g=f$ or $g=-f$, the quadratic part of $g$ is positive semidefinite, the stationary system $\nabla g=0$ is
+solvable, and $g>0$ at a solution. (If the matrix is semidefinite but $\nabla g=0$ has no solution, $g$ is affine and
+non-constant along a null direction of the quadratic part, so it has a zero; if neither $f$ nor $-f$ has a
+semidefinite quadratic part, $f$ takes both signs.) Every other factor (degree $\ne2$, or a quadratic with a real
+zero) is kept, so the test can only remove a factor, never add one, and a non-linear factor that is kept still fails
+with \code{ValueError}. Example: Eskandari's Catalan CMF has $20k^2+72k+65$ (discriminant $-16$) in its
+determinant; before R51 its extraction failed.
+\impl{dreamer/extraction/extractor.py::has_no_real_zeros}
+\impl{dreamer/extraction/extractor.py::_real_zero_factors}
 \end{remark}
 
 \paragraph{Cost.} One determinant per axis (closed form for ${}_pF_q$ and Meijer-$G$), one \code{solve} per
@@ -234,6 +244,13 @@ $\|\ctwoy\|_1$ in the box. The solver is \code{scipy.optimize.milp}, i.e.\ HiGHS
 so ``minimal'' holds up to HiGHS's default relative MIP gap. The solution is rounded to integers and checked against
 the strict constraints. If the program is infeasible, or rounding put the point on a wall, the result is
 \emph{no point}, and the cell is not a shard.
+
+Each HiGHS call is limited to 15\,s (\code{MILP_TIME_LIMIT_SECONDS}, a module constant). The extractors check their
+deadlines only between calls, so without this limit one hard instance could hang a stage. If the limit is reached
+after HiGHS has found a feasible point, that point is used: it is a valid lattice point of the cell, possibly not
+$\ell_1$-minimal. If no point was found, the call returns \emph{no point} with the warning event
+\code{milp_time_limit}, and the cell is skipped although it may hold a shard (``out of time'' is not ``empty''). For
+the check of a user's shard ray (\cref{sec:c2:inside}) this case stops the run with the same error as an empty cell.
 
 \emph{Why $\ell_1$-minimal?} The start point enters every walk of the shard. A small start keeps the trajectory
 matrices low-degree and the walks cheap. Plain feasibility (objective $0$, the original plan) returns an arbitrary
@@ -380,10 +397,13 @@ $c_i=0$) is discarded.
         cells whose recession cone is full-dimensional.
   \item \emph{Face-aligned} (\code{HEURISTIC_FACE_ALIGNED}): draw a random subset $S$ of
         $k\in\{1,\dots,D-1\}$ walls, and take each basis vector $\mathbf v$ of the integer null space of $A_S$
-        (\code{sympy} null space, denominators cleared, made primitive). Shoot from \code{HEURISTIC_FACE_OFFSETS}
-        random offsets $\mathbf p\in\{-5,\dots,5\}^D$. The walls in $S$ are parallel to $\mathbf v$, so the offset
-        fixes their signs. This reaches slabs and tubes, whose recession cone is lower-dimensional and which no
-        origin ray ever hits.
+        (\code{sympy} null space, denominators cleared, made primitive). From each of \code{HEURISTIC_FACE_OFFSETS}
+        random offsets $\mathbf p\in\{-5,\dots,5\}^D$, shoot along $\mathbf v$ \emph{and} along $-\mathbf v$. The
+        walls in $S$ are parallel to $\pm\mathbf v$, so the offset fixes their signs. This reaches slabs and tubes,
+        whose recession cone is lower-dimensional and which no origin ray ever hits. Both signs are needed because a
+        slab between parallel walls is unbounded at both ends, and the cells at its two ends are different cells
+        when other walls cut it: the half-slab $\{0<x<2,\ y<0\}$ of the walls $x=0$, $x=2$, $y=0$ in $\R^2$ has
+        recession cone $\{(0,t):t\le0\}$, which contains $-\mathbf v$ but not $\mathbf v=(0,1)$.
 \end{enumerate}
 In each cell RD keeps the witness of smallest $\ell_1$ norm, the first one in batch order on ties. With
 \code{IGNORE_DUPLICATE_SEARCHABLES}, every witness is first teleported by $\pi_{\mathrm{can}}$, which keeps integer
@@ -418,12 +438,15 @@ feasible, because the cell already holds the witness, so refinement never makes 
         least $7.5\%$ were missed (roadmap, 2026-05).
   \item Directions are bounded by $\|\mathbf v\|_\infty\le5$ (\code{max_coord}, not a configuration knob). A cell
         whose recession cone contains no such direction cannot be reached by the generic phase.
-  \item The face-aligned phase shoots only along the null-space \emph{basis} vectors $\mathbf v$. It never shoots
-        along $-\mathbf v$ or along combinations of basis vectors. A slab whose recession cone contains only $-\mathbf
-        v$ is therefore missed in every run. Example: the walls $x=0$, $x=2$, $y=0$ in $\R^2$ have six unbounded
-        cells. The half-slab $\{0<x<2,\ y<0\}$, which contains lattice points, was missed with seeds 0--4, while the
-        exact extractor finds it.
-        \textbf{[check: this looks like an oversight in \code{_face_subset}, not a design choice; reported.]}
+  \item The face-aligned phase shoots only along $\pm$ the null-space \emph{basis} vectors, never along
+        combinations of them, so a tube whose recession cone contains no such vector is reached only by chance. Until
+        2026-12-22 it shot along $+\mathbf v$ only, and the half-slab above was missed in every run (seeds 0--4);
+        with $\pm\mathbf v$ all six unbounded cells of that example are found for seeds 0--4
+        (\code{math_checks/02_shards_extraction/check_face_both_signs.py}). On real CMFs (symmetry off, seeds 0--2,
+        compared with the exact extractor) the change reduced the missed shards from 15 of 490 to 4--8 for
+        ${}_3F_2(1)$, and from 4--6 of 330 to 0--1 for ${}_3F_2(\tfrac12)$; ${}_2F_1(-1)$ and three small Meijer-$G$
+        CMFs were complete either way (\code{finalize/bug4_face_sign/compare.log}). In that comparison the whole
+        heuristic took $1.6$--$2\times$ as long as before (under 1\,s per run).
 \end{itemize}
 \emph{Alternative tried and rejected:} enumerate the cones of the central arrangement $\{A\vd=0\}$ and shoot one ray
 per cone. On ${}_2F_1(-1)$ this recovered 18 of 36 unbounded cells (2026-05-29). The parallel wall families make the
@@ -440,7 +463,11 @@ central arrangement non-simple, and a correct version would be a substantial pro
         shards it completed, run the heuristic, and return the union, where exact's (MILP) point wins for a cell found
         by both. If the exact extractor raises any other error, or cannot be built, the heuristic's result alone is
         returned.
-  \item[\code{'exact'}] Exact extractor only, called \emph{without} a deadline.
+  \item[\code{'exact'}] Exact extractor only, with the same deadline
+        $T=\text{now}+\code{EXACT_TIMEOUT_SECONDS}$ (default 1\,h). At the deadline the run stops with an error
+        that reports how many shards were found and suggests raising the limit or using \code{'auto'}; there is no
+        fallback. Before 2026-12-22 \code{'exact'} had no deadline, so on a big arrangement (${}_4F_3(1)$,
+        \cref{sec:c2:exact}) it could hang the run.
   \item[\code{'heuristic'}] Ray shooting only.
   \item[\code{'legacy'}] The original brute-force scan of $\{-R,\dots,R\}^D$ with $R=\code{INIT_POINT_MAX_COORD}$.
         It is kept only for comparison.
@@ -510,42 +537,49 @@ the lowest-order term, i.e.\ the limit up to a scalar. Let $K$ be one more than 
   \text{ (type 1)}.
 \]
 \end{definition}
-The \emph{start rank} is $\rank\Pi$. If there is no bad step it is the full size, and if $\det\Mat\equiv0$ for
-type~1 it is $0$.
+The \emph{start rank} is $\rank\Pi$. If there is no bad step it is the rank of the exact first factor
+$L[\Phi(\epsilon)]$ (\code{start_factor_rank}), and if $\det\Mat\equiv0$ for type~1 it is $0$. If $\Pi=0$ although
+every factor is non-zero (the leading terms annihilate each other), the true limit of the product sits at a higher
+order of $\epsilon$ that $\Pi$ cannot see; RD then reports ``can't tell'' (\code{PrefixUndecided}), never ``frozen''
+(\cref{ch:cmf_walks}).
 \begin{itemize}
   \item rank $\ge2$: \emph{informative}. The walk can still move the ratios it reads.
   \item rank $\le1$: \emph{frozen}. Every column of the walked matrix is proportional to one vector, so every depth
         returns the same rational point.
 \end{itemize}
-For example, $\Mat(n)=\mathrm{diag}(n,1,1)$ is informative for type~2 (no bad step), and frozen for type~1, where the
-limit of $\Mat^{-T}$ at $0$ is $\mathrm{diag}(1,0,0)$, of rank $1$. A pole of $\Mat$ whose $\Mat^{-T}$ is finite is
-informative for type~1.
+For example, $\Mat(n)=\mathrm{diag}(n,1,1)$ is informative for type~2 (no bad step; $\Mat(0)$ has rank $2$), and
+frozen for type~1, where the limit of $\Mat^{-T}$ at $0$ is $\mathrm{diag}(1,0,0)$, of rank $1$. A pole of $\Mat$
+whose $\Mat^{-T}$ is finite is informative for type~1. For type~2, $\Mat(n)=\begin{psmallmatrix}n&1\\0&1\end{psmallmatrix}$
+has no bad step, but $\Mat(0)$ has rank~$1$, so the walk is frozen: $\Mat(0)\cdots\Mat(5)=\begin{psmallmatrix}0&1\\0&1\end{psmallmatrix}$.
+Until R64 the start rank without bad steps was the full size, and this start was reported informative.
 
 \paragraph{What RD does.} With \code{CHECK_USER_START} (default \code{True}), every seed with a trajectory is
-checked. The check builds the trajectory matrix with the handler used by the analysis and search stages, and is
-capped at 60\,s; a check that cannot finish reports nothing. On this branch it returns
-\code{StartCheck(rank, rd_walks)}, where \code{rd_walks} says whether RD's walk to depth $4$ succeeds, using the
-exact prefix through bad steps (R61). It emits a warning event and never moves the start:
-\code{user_start_frozen} when rank $\le1$, and \code{user_start_unwalkable} when rank $\ge2$ but the walk fails.
+checked. The check builds the trajectory matrix with the handler used by the analysis and search stages and returns
+\code{StartCheck(rank)}: the exact rank alone decides (R64). No numeric walk is part of the check, because RD walks
+every informative start through its exact prefix (R61). An earlier version also required RD's walk to depth~4 to
+succeed; it wrongly warned on a ray whose exact prefix is longer than 4 steps ($\pi/\sqrt3$, ${}_5F_4$,
+$c=\tfrac12$: rank~3, a false \code{shard_side_frozen}), and its event \code{user_start_unwalkable} is gone. The
+start is never moved. When rank $\le1$, RD emits the warning event \code{user_start_frozen}.
+\begin{itemize}
+  \item With \code{only_selected=True} (only the given seeds are searched), a frozen seed stops the run before any
+        search with \code{SelectedSeedError} (R65): dropping it or searching it anyway would silently change what
+        the user asked for. The same holds for \code{shard_side_frozen} (\cref{sec:c2:inside}) and for a converted
+        type-2 seed that cannot be walked (\code{type2_seed_unwalkable}, \cref{ch:cmf_walks}).
+  \item Without \code{only_selected} these events are only warnings, and the other shards are searched.
+  \item The check is capped at 120\,s (\code{ShardExtractor.WALK_PROBE_SECONDS}); building the trajectory matrix of a
+        long direction can take minutes. A check that cannot finish (time limit, the matrix cannot be built, or
+        ``can't tell'') gives the warning \code{start_check_unfinished} in an \code{only_selected} run and nothing
+        otherwise. The run goes on with the seed; analysis and identification test it.
+\end{itemize}
+A limitation for type~2: a singular step $n>0$ after the last bad step is not examined (the start check looks at the
+bad steps and at step~$0$ only), so a walk that freezes at such a step is not reported; analysis and
+identification then find no converging form and drop it, which is the intended outcome (see \cref{ch:cmf_walks}).
 \impl{dreamer/utils/walk_start.py::start_rank}
 \impl{dreamer/utils/walk_start.py::walk_prefix}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._start_check}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._check_user_start}
+\impl{dreamer/utils/walk_start.py::start_factor_rank}
 
-\begin{remark}[R64, not on \code{main}]
-Request R64 changes the check to decide by the exact rank alone, without the 4-step walk. The 4-step walk wrongly
-warned on a ray whose exact prefix is longer than 4 steps ($\pi/\sqrt3$, ${}_5F_4$, $c=\tfrac12$: rank 3, false
-\code{shard_side_frozen}). The change is implemented on branch \code{fix/r64-rank-only-start-check} (not merged), and
-there \code{user_start_unwalkable} is removed. This text describes \code{main}.
-\end{remark}
-
-\begin{remark}[Type 2 without a bad step]
-\code{start_rank} returns the full size when no step is bad. For type~2, a finite first factor of rank $\le1$ (no
-pole) is therefore reported as informative. Example: $\Mat(n)=\begin{psmallmatrix}n&1\\0&1\end{psmallmatrix}$ gives
-\code{start_rank} $=2$, but \code{start_factor_rank} $=1$, and the product $\Mat(0)\cdots\Mat(5)$ is
-$\begin{psmallmatrix}0&1\\0&1\end{psmallmatrix}$, which is frozen.
-\textbf{[check: possibly a gap in the start check; reported.]}
-\end{remark}
 
 % =====================================================================================================================
 \section{Seeds inside a hyperplane (R62)}\label{sec:c2:inside}
@@ -566,12 +600,13 @@ The rule (user, 2026-12-17) is that the seed ray is never dropped. RD asks for a
 keeping the signs found by stepping for all other walls. RD stops with an error, before any search, in three cases:
 (i)~no shard ray is given (the message names the seed and the walls); (ii)~$\mathbf a_i\cdot\mathbf r=0$ for some
 containing wall $i$, so $\mathbf r$ lies inside it as well; (iii)~the chosen cell has no lattice point, i.e.\ the
-MILP \eqref{eq:c2:milp} is infeasible.
+MILP \eqref{eq:c2:milp} is infeasible (or finds no point within its 15\,s limit, \cref{sec:c2:milp}).
 The seed is then walked from its given start, along $\vd$, in the chosen shard, for any number of walls. The previous
 modes (\code{'skip'}, and \code{'touching_shards'}, which searched every touching shard up to 4 walls and moved
 starts) were removed. With \code{CHECK_USER_START}, the start check of \cref{sec:c2:start} is also run along
-$\mathbf r$. If the chosen side cannot be walked into from the given start, RD emits \code{shard_side_frozen} and
-does not move the start.
+$\mathbf r$. If the chosen side cannot be walked into from the given start (rank $\le1$), RD emits
+\code{shard_side_frozen} and does not move the start; with \code{only_selected=True} the run stops there
+(\code{SelectedSeedError}, R65).
 \impl{dreamer/extraction/extractor.py::ShardExtractor._hyperplanes_containing}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._shard_ray_encoding}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._check_shard_side}
@@ -588,7 +623,7 @@ All in \code{dreamer/configs/extraction.py} (\code{config.extraction}):
 Knob & Default & Role\\
 \midrule
 \code{STRATEGY} & \code{'auto'} & \cref{sec:c2:strategy}\\
-\code{EXACT_TIMEOUT_SECONDS} & 3600 & deadline of exact under \code{'auto'}\\
+\code{EXACT_TIMEOUT_SECONDS} & 3600 & deadline of exact (\cref{sec:c2:strategy})\\
 \code{EXACT_UNBOUNDED_CHECK} & \code{'lp'} & recession-cone LP, or \code{'lrs'}\\
 \code{EXACT_NUM_WORKERS} & 1 & parallel subtrees (LP backend, no symmetry)\\
 \code{HEURISTIC_TIMEOUT_SECONDS} & 3600 & time budget of ray shooting\\
@@ -610,5 +645,6 @@ Knob & Default & Role\\
 \end{tabular}
 \end{center}
 Fixed in the code: MILP box $B=10^6$; LP slack $\varepsilon=10^{-6}$; ray coordinates $|v_d|\le5$; batch $20\,000$;
-plateau patience $3$; start-check time cap $60$\,s; exact prefix $\le64$ steps.
+plateau patience $3$; time limit of one MILP call $15$\,s (\code{MILP_TIME_LIMIT_SECONDS}); start-check time cap
+$120$\,s (\code{ShardExtractor.WALK_PROBE_SECONDS}); exact prefix $\le64$ steps.
 \endgroup

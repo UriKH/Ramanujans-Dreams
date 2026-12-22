@@ -143,11 +143,22 @@ route that Arb sums by binary splitting (ledger R33, part a).  With
   \psi_1(\tfrac13)-\psi_1(\tfrac23) &= 9\,L(2,\chi_{-3}) \;=\; \frac{18}{\pi\sqrt3}\Bigl(S+\frac{4\zeta(3)}{3}\Bigr),\\
   \psi_1(\tfrac13)+\psi_1(\tfrac23) &= \frac{4\pi^2}{3}.
 \end{align}
-The first equality follows from $\psi_1(x) = \sum_{n\ge0}(n+x)^{-2}$; the second is a classical evaluation of the
-central-binomial sum (cf.\ \cite{c07:zucker1985}) \textbf{[check: exact source of the identity
-$L(2,\chi_{-3}) = \frac{2}{\pi\sqrt3}(S+\frac43\zeta(3))$]}; the third is the reflection formula
-$\psi_1(1-x)+\psi_1(x) = \pi^2/\sin^2(\pi x)$.  All three, and the ${}_4F_3$ form of $S$, agree numerically to 2000 digits
-(\code{check_constants.py}).  Other arguments $p/3 = r+n$, $r\in\{\tfrac13,\tfrac23\}$, use the exact recurrence
+The first equality follows from $\psi_1(x) = \sum_{n\ge0}(n+x)^{-2}$; the third is the reflection formula
+$\psi_1(1-x)+\psi_1(x) = \pi^2/\sin^2(\pi x)$.  The second is the evaluation of the central-binomial sum in Clausen
+form,
+\begin{equation}\label{eq:const-S-clausen}
+  S \;=\; \frac{2\pi}{3}\,\mathrm{Cl}_2\bigl(\tfrac{\pi}{3}\bigr)-\frac43\zeta(3),\qquad
+  \mathrm{Cl}_2(\theta)=\sum_{n\ge1}\frac{\sin n\theta}{n^2},
+\end{equation}
+as listed in OEIS A145438 \cite{c07:oeisA145438}, combined with $\mathrm{Cl}_2(\frac\pi3)=\frac{3\sqrt3}{4}L(2,\chi_{-3})$.
+The latter is elementary: $\sin\frac{n\pi}{3}=\frac{\sqrt3}{2}(-1)^{n+1}\chi_{-3}(n)$, and splitting off the even $n$
+with $\chi_{-3}(2)=-1$ gives $\sum_n(-1)^{n+1}\chi_{-3}(n)n^{-2}=(1+\frac12)L(2,\chi_{-3})$.  Sums of the form
+$\sum_k\binom{2k}{k}^{-1}k^{-n}$ are treated by Zucker \cite{c07:zucker1985}; we did not confirm in which primary source
+\eqref{eq:const-S-clausen} first appears (Zucker's paper was not consulted), so RD relies on the identity as verified
+numerically: \eqref{eq:const-S-clausen}, the Clausen--$L$ relation, the resulting
+$L(2,\chi_{-3}) = \frac{2}{\pi\sqrt3}(S+\frac43\zeta(3))$ and the ${}_4F_3$ form of $S$ agree to more than 2030
+digits at 2030-digit working precision (\code{check_l2chi3_identity.py}), and the three displayed equalities to 2000
+digits (\code{check_constants.py}).  Other arguments $p/3 = r+n$, $r\in\{\tfrac13,\tfrac23\}$, use the exact recurrence
 $\psi_1(x+1) = \psi_1(x)-x^{-2}$ (the rational correction summed exactly), for $|n|\le\code{MAX_SHIFT}=1000$; and
 $\zeta(2,x) = \psi_1(x)$ for $x>0$.  The converter uses this route for $\psi_1(p/3)$ and $\zeta(2,p/3)$.
 

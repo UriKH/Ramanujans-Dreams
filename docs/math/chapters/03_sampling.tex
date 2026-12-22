@@ -90,8 +90,8 @@ first change the basis to a reduced lattice of the cone's span, the \emph{flatla
   \State solve $\max\ \mathbf{a}_i\cdot\vd$ s.t.\ $\smA\vd\le0$, $\vd\in[-1,1]^D$ (LP, HiGHS)
   \State row $i$ is an equality ($E$) if the optimum is $<10^{-7}$, else an inequality ($B_0$)
 \EndFor
-\State $\smZ_0\gets$ integer basis of $\ker E$: sympy's rational null-space vectors, each scaled by the lcm of its
-  denominators ($\smZ_0=I$ when $E$ is empty)
+\State $\smZ_0\gets$ basis of the lattice $\ker E\cap\Z^D$: the rows of $U$ in the row Hermite normal form
+  $U[E^{\mathsf T}\mid I_D]=H$ whose $E^{\mathsf T}$ part vanishes (python-flint; $\smZ_0=I$ when $E$ is empty)
 \State reduce the columns of $\smZ_0$ with LLL~\cite{lll1982}; while the orthogonality defect
   $\prod_k\|\mathbf{z}_k\|/\sqrt{\det \smZ^{\mathsf T}\smZ}>5$, apply BKZ~\cite{c03:schnorr1994} with block size
   $\beta=4,6,\dots,\beta_{\max}$, keeping the best basis $\smZ$ (unimodular $U$: $\smZ=\smZ_0U^{\mathsf T}$)
@@ -106,15 +106,33 @@ $E\smZ=0$ and $\smB=B_0\smZ$ on a 4D example with $\smdf=3$. LLL/BKZ make the ba
 $\mathbf z$ map to short $\vd$, and $\pm1$ moves in flatland are moves of similar length in the original space.
 $\beta_{\max}=25$ for the lattice walkers and 10 for the raycast pipeline.
 
-\paragraph{Limitation: the basis is not always gapless.} The docstring calls $\smZ_0$ ``the gapless integer basis'',
-but scaling the rational null-space vectors gives a basis of the full lattice $\ker E\cap\Z^D$ only when the reduced
-row echelon form of $E$ has integer entries. Then the free coordinates map the lattice bijectively onto
-$\Z^{\smdf}$. A counter-example is $E=(3,1,1)$: the basis is $\{(-1,3,0),(-1,0,3)\}$, of index~3 in
-$\ker E\cap\Z^3$, and the solution $(0,1,-1)$ is never sampled (\code{check_ch03.py}). The walls of the pFq and Meijer~$G$
-CMFs have coefficients $0,\pm1$, so their equalities give integer echelon forms in the cases seen so far, but this is
-not guaranteed for general constraint rows.
-\textbf{[check: whether any shard of a CMF in use has an implicit equality with a non-integer echelon form; a
-Hermite-normal-form kernel basis would remove the limitation.]}
+\paragraph{Why the Hermite normal form: every lattice direction is reachable.} The flatland must be a basis of the
+\emph{whole} lattice $\ker E\cap\Z^D$ (index~1, a \emph{saturated} lattice); a basis of a sublattice silently skips
+directions. The rows of $E$ are first made integer (each row is rationalised with sympy's \code{nsimplify} and
+multiplied by the lcm of its denominators, which does not change $\ker E$). The row Hermite normal form of the
+$D\times(m+D)$ matrix $[E^{\mathsf T}\mid I_D]$ gives $U[E^{\mathsf T}\mid I_D]=[UE^{\mathsf T}\mid U]=H$ with $U$
+unimodular and $UE^{\mathsf T}$ in echelon form, its $r=\operatorname{rank}E$ non-zero rows first.
+\begin{proposition}
+The last $D-r$ rows of $U$ (those with $(UE^{\mathsf T})_k=0$) form a basis of $\ker E\cap\Z^D$.
+\end{proposition}
+\begin{proof}[Proof sketch]
+Each such row $\mathbf u_k$ satisfies $\mathbf u_kE^{\mathsf T}=0$, so it lies in $\ker E\cap\Z^D$, and the rows of a
+unimodular matrix are linearly independent. Conversely, let $\mathbf v\in\ker E\cap\Z^D$. Since $U$ is unimodular,
+$\mathbf v^{\mathsf T}=\mathbf c^{\mathsf T}U$ with $\mathbf c=U^{-\mathsf T}\mathbf v\in\Z^D$. Then
+$0=\mathbf v^{\mathsf T}E^{\mathsf T}=\mathbf c^{\mathsf T}(UE^{\mathsf T})$, and the $r$ non-zero rows of the echelon
+matrix $UE^{\mathsf T}$ are linearly independent, so $c_k=0$ for each of them. Hence $\mathbf v$ is an integer
+combination of the zero rows.
+\end{proof}
+LLL and BKZ then change the basis by a unimodular matrix, so the reduced $\smZ$ spans the same lattice, and every
+primitive valid direction is $\smZ\mathbf z$ for exactly one $\mathbf z\in\Z^{\smdf}$. The cost is one HNF of a
+$D\times(m+D)$ integer matrix per shard.
+
+The earlier construction (until PR~\#49) scaled sympy's rational null-space vectors by the lcm of their denominators.
+That gives the full lattice only when the reduced row echelon form of $E$ is integer. For $E=(3,1,1)$ it gave
+$\{(-1,3,0),(-1,0,3)\}$, of index~3, which never reaches $(0,1,-1)$; the HNF gives $\{(1,0,-3),(0,1,-1)\}$.
+\code{check_ch03_postmerge.py} checks this example, 40 random integer $E$ with $D=4$ (every integer kernel point in
+a box is an integer combination of $\smZ_0$, and the gcd of the maximal minors of $\smZ_0$ is~1), and that the full
+conditioner keeps the lattice.
 \impl{dreamer/extraction/samplers/conditioner.py::HyperSpaceConditioner.process}
 
 %=====================================================================================================================
@@ -172,7 +190,7 @@ bounded only by the walls and the flatland box.
     \State accept with probability $\min\bigl(1,e^{E_i(\mathbf z_i)-E_i(\mathbf z')}\bigr)$; adapt the stride
       $k_i\in[2,50]$ (up on an accepted scale jump, down on a rejected one)
     \If{$i=0$, accepted, burn-in done, $\|\smZ\mathbf z'\|\le h$ and $\gcd(\smZ\mathbf z')=1$}
-      \State harvest $\smZ\mathbf z'$ unless it equals the previous harvest
+      \State harvest $\smZ\mathbf z'$ unless it is already banked (hash-table look-up)
     \EndIf
   \EndFor
   \State every $\max(20,\lfloor T/100\rfloor)$ steps: swap neighbours $i,i+1$ with probability
@@ -204,7 +222,8 @@ $_3F_2(\frac12)$ (quota 200, radius 80):
   shards. Its pull vanishes near the origin, so repulsion wins there. Its code was removed.
 \end{itemize}
 Parallel tempering was chosen for its short directions. The step budget per quota was then doubled from 200 to 400 to
-fill the quota. Oversampling the quota by 10\% and keeping the shortest was tried and lowered the yield, so it was not
+fill the quota. (These yields were measured before the bank check above, when repeated directions still
+took quota slots.) Oversampling the quota by 10\% and keeping the shortest was tried and lowered the yield, so it was not
 adopted. Rounding continuous rays (the \code{"raycast"} engine below) wastes rays in thin cones, because the nearest
 lattice point of a ray can lie outside the cone; the lattice walk is exact by construction. The ground truth of those
 shards was $1.7\cdot10^4$ to $7.3\cdot10^5$ primitive points of norm $\le30$, so the samplers compete on quality, not
@@ -215,11 +234,34 @@ coverage.
 \item No interior integer seed in the largest box: the cone is too narrow, the sampler returns nothing, and the shard
   has no sampled directions.
 \item The step budget runs out: a sparse cone gives a partial harvest, logged at debug level.
-\item \textbf{Fewer than the quota even in dense cones.} The kernel stops after banking quota points, but it
-  de-duplicates only against the previous harvest. The repeats are removed afterwards, so the result can be well
-  below the quota. On the 3D orthant (quota 127) it banked 127 points, of which 105 were distinct
-  (\code{math_checks/03_sampling/pt_duplicates.py}).
 \end{itemize}
+
+\paragraph{Each direction is banked once.} The kernel stops after banking quota points, so a direction banked twice
+would take a quota slot and the result would come back short. Both MCMC kernels (this one and \code{"discrete"})
+therefore check a candidate against the whole bank before banking it. The bank check is an open-addressing hash table
+with linear probing: the slots hold bank-row indices, the table length is the smallest power of two $\ge2\cdot$quota
+(load at most $\frac12$), and the key is the FNV-1a hash of the integer vector $\vd$. Look-up and insertion cost
+$O(D)$ expected time, so the bank check costs $O(\text{quota}\cdot D)$ in total.
+\impl{dreamer/extraction/samplers/discrete_raycaster.py::_bank_insert}
+
+Before PR~\#47 the kernels de-duplicated only against the previous banked direction and removed the repeats
+afterwards. On the 3D orthant (quota 127) the parallel-tempering kernel banked 127 points of which 105 were distinct; it
+now banks 127 distinct points (\code{math_checks/03_sampling/pt_duplicates.py}). PR~\#47 used a linear scan of the
+bank, which is quadratic in the quota, and PR~\#59 replaced it with the hash table. Timing of the sampler on the
+positive orthant in 5D (norms $\le200$, quota $=1.05\times$ asked; \code{finalize/pr47_perf/RESULTS.md}):
+\begin{center}\small
+\begin{tabular}{rlll}
+\toprule
+asked & last-bank check (before \#47) & linear scan (\#47) & hash table (\#59)\\
+\midrule
+1\,000   & 956 returned, 0.01\,s    & 1\,050, 0.01\,s   & 1\,050, 0.01\,s\\
+10\,000  & 8\,576 returned, 0.06\,s  & 10\,500, 0.14\,s  & 10\,500, 0.07\,s\\
+100\,000 & 52\,074 returned, 0.57\,s & 105\,000, 11.08\,s & 105\,000, 1.42\,s\\
+\bottomrule
+\end{tabular}
+\end{center}
+Per returned direction the hash table costs $13.5\,\mu$s against $11\,\mu$s before; the extra time is the larger
+number of directions it returns.
 \impl{dreamer/extraction/samplers/parallel_tempering_raycaster.py::ParallelTemperingSampler.harvest}
 
 \paragraph{Parameters.} The kernel parameters are constructor arguments with the defaults above (\code{beta_ladder},
@@ -232,7 +274,7 @@ the original space) and the seed.
 \subsection{Single chain (\code{"discrete"})}
 \code{DiscreteMCMCSampler} uses the same conditioning, seed, proposal, energy and controller with one chain at
 $\beta=1$. It has no burn-in and no adaptive radius: it banks any primitive point of norm $\le R_u$, with a budget of
-$\max(500,200\cdot\text{quota})$ steps. An integer quota is taken literally. It fills the quota more often but returns
+$\max(500,200\cdot\text{quota})$ steps. An integer quota is taken literally. It uses the same hash-table bank check. It fills the quota more often but returns
 longer directions (see above).
 \impl{dreamer/extraction/samplers/discrete_raycaster.py::DiscreteMCMCSampler.harvest}
 
@@ -296,23 +338,29 @@ condition is applied after the harvest (\code{fixed_sign_mask}). A whole-space s
 the constraint rows alone, with a cone sampler. The search methods condition their flatland the same way
 (\code{search/methods/flatland/geometry.py}). At extraction a shard is dropped when its cone admits no such direction.
 The test is an LP: maximise $t$ subject to $\smA\vd\le0$, the constraint rows and $\|\vd\|_\infty\le1$, with
-$\sign(c_i)d_i\ge t$; if every constraint is a zero, the margin is put on the cone instead, $\smA\vd\le-t$. The shard
-is kept if $t>10^{-7}$. Whole-space shards are not tested.
+$\sign(c_i)d_i\ge t$, and the shard is kept if $t>10^{-7}$. If every constraint is a zero, there is no sign to put a
+margin on. The test then asks for any non-zero direction of the \emph{closed} cone on the constraint subspace: for each
+$j$ and each sign it maximises $\pm d_j$ subject to $\smA\vd\le0$, the constraint rows and $\|\vd\|_\infty\le1$
+($2D$ LPs), and keeps the shard as soon as one optimum exceeds $10^{-7}$. Whole-space shards are not tested.
 
 A single fixed coordinate is only a sign constraint; a real ratio needs at least two coordinates. A harvested direction
 for \code{\{x0: 12, y1: 28\}} has the reduced ratio $3:7$. \code{check_ch03.py} checks the rows ($\pm(-7,3,0)$ plus the
 sign rows), the harvest ($7d_0=3d_1$, $d_0>0$; $\smdf=2$) and the feasibility LP in two cones.
 
-\paragraph{Possible issue (zero constraints on a lower-dimensional cone).} When every constraint is a zero, the LP asks
-for a point strictly inside \emph{every} wall of $\smcone$. A shard whose recession cone has an implicit equality (a
-slab) then fails the test even when valid directions exist. Example: the cone $\{d_2=0\}$ with \code{\{"x0": 0\}}
-admits $(0,1,0)$, but the LP reports it infeasible (\code{check_ch03.py}), so such a shard would be dropped.
+\paragraph{Why the closed cone for zero constraints.} A direction with $\smA\vd\le0$ keeps an interior start inside
+the open shard (\cref{sec:sm-cone}), so a direction on a face of $\smcone$ is a valid trajectory. Until PR~\#48 the
+zero-only test put the margin on the cone, $\smA\vd\le-t$, and asked for a point strictly inside \emph{every} wall. A
+shard whose cone is lower-dimensional (a slab), or meets the zero subspace only on a face, was then dropped although
+it admits trajectories: the cone $\{d_2=0\}$ with \code{\{"x0": 0\}} admits $(0,1,0)$, and the orthant with
+\code{\{"x0": 0\}} admits the face $d_0=0$. Both are now kept, while a cone that meets the subspace only in $\mathbf 0$
+(for example the $d_0$-axis with \code{\{"x0": 0\}}) is still dropped (\code{check_ch03_postmerge.py}).
 
 \paragraph{Scope.} The code supports only these ratio, sign and zero constraints. General linear equalities on the
 direction (R57, for example the well-poised pairings $d_{x_k}=d_{x_i}+d_{y_j}$) are being designed on a separate
 branch and are not part of this version.
 \impl{dreamer/extraction/samplers/constraints.py::constraint_rows}
 \impl{dreamer/extraction/samplers/constraints.py::constrained_cone_feasible}
+\impl{dreamer/extraction/samplers/constraints.py::_nonzero_direction_exists}
 \impl{dreamer/extraction/extractor.py::ShardExtractor.extract}
 
 \paragraph{Knobs of this chapter.}

@@ -21,19 +21,23 @@ RD has two families of searchers, both plugged in as \code{System(searcher=...)}
 \begin{itemize}
   \item the \emph{hedgehog} searcher (\code{SearcherModV1}): sample many directions once and evaluate all of them
         (\cref{sec:search-hedgehog});
-  \item the \emph{direction-space optimisers}: simulated annealing (\cref{sec:search-sa}), gradient ascent, hybrid
-        SPSA/Adam, small-angle hill climbing (\cref{sec:search-gradient}) and a genetic algorithm
+  \item the \emph{direction-space optimisers}: simulated annealing (\cref{sec:search-sa}), hybrid SPSA/Adam,
+        gradient ascent and small-angle hill climbing (the last two deprecated; \cref{sec:search-gradient}) and a
+        genetic algorithm
         (\cref{sec:search-genetic}). They choose the next directions from the values of the previous ones.
 \end{itemize}
 All optimisers share one geometry (``flatland'', \cref{sec:search-flatland}), one cached evaluator
 (\cref{sec:search-evaluator}) and one endgame (the micro-climb, \cref{sec:search-microclimb}).
 
-\paragraph{Which searcher is ``the default''.} \code{System} has no default value for \code{searcher}. The README and
-\code{examples/main_example.py} use the hedgehog searcher \code{SearcherModV1}, while the project's research runs
-(laptop and Zeus) use \code{SimulatedAnnealingMod}. Simulated annealing is the only optimiser that runs several shards
+\paragraph{Which searcher is ``the default''.} The code has no default: \code{searcher} is a required argument of
+\code{System} (\code{dreamer/system/system.py}), and no config knob selects a searcher. The user-facing material uses
+the hedgehog: the top-level README, \code{dreamer/search/README.md} (``the default hedgehog searcher'') and
+\code{examples/main_example.py} all pass \code{SearcherModV1}. The project's research runs (laptop and Zeus) use
+\code{SimulatedAnnealingMod}, and the deprecation warnings of \cref{sec:search-gradient} recommend it as ``the
+default''. In this chapter, ``the default searcher'' therefore means the hedgehog of the examples, and simulated
+annealing is called the \emph{main optimiser}. Simulated annealing is the only optimiser that runs several shards
 concurrently and speculates ahead (\cref{sec:search-concurrency}), and it is the one this chapter treats in most
-detail. \textbf{[check: decide which searcher the documentation should call the default; the README says
-hedgehog.]}
+detail.
 
 %==================================================================================================================
 \section{The search problem and its objective}\label{sec:search-objective}
@@ -136,6 +140,17 @@ $z=\operatorname{round}((\chsZ^{\top}\chsZ)^{-1}\chsZ^{\top}\vd)$, which is exac
 When the shard has no equality constraints, $\chsZ$ is the identity (true for all 60 shards of pFq$(3,2,\tfrac12)$
 measured in June 2026), and flatland is the original lattice.
 \impl{dreamer/search/methods/flatland/geometry.py::FlatlandGeometry}
+
+\paragraph{The map to real space is exact.} The real vector $\chsZ z$ (and its primitive ray, whose length is
+compared with the cap) is computed in 64-bit integers only while
+$\max_{ij}|\chsZ_{ij}|\cdot\max_j|z_j|\cdot\chsdflat<2^{62}$. Every partial sum of an entry of $\chsZ z$ is then below
+$2^{62}$ in absolute value, so nothing can overflow. Otherwise the product is taken in Python's unbounded integers. The
+case is real: simulated annealing doubles a stuck vector up to \code{ANNEAL_MAX_DOUBLINGS} $=50$ times in a row
+(\cref{sec:search-sa}), so the entries of $z$ can reach $2^{50}$ times those of the seed. On a shard with a non-trivial
+basis the int64 product used to wrap silently and give a wrong ray and a wrong length (fixed by PR \#53). The cone test
+$Mz\le10^{-9}$ is done in floating point. Apart from values within the tolerance $10^{-9}$, its outcome does not change
+when $z$ is doubled, so it needs no exact arithmetic.
+\impl{dreamer/search/methods/flatland/geometry.py::FlatlandGeometry.lift}
 
 \paragraph{Local moves and angular resolution.} Every local method moves from $z$ to one of the $2\chsdflat$
 \emph{orthogonal neighbours} $z\pm e_i$ (raw, not reduced to primitive). The angle of such a move is
@@ -261,15 +276,17 @@ Consequences for the defaults (checked numerically):
 \end{itemize}
 The logarithmic schedule is the classical one for which annealing converges to a global optimum when the constant is
 large enough \cite{c06:geman1984,c06:hajek1988}; RD keeps it from the reference implementation.
-\textbf{[check: whether $T_0=1$ with the log schedule was tuned on $\delta$ values or only taken over from the
-reference; no record found in \code{context/}.]}
+\textbf{[check, open question for the authors: was $T_0=1$ with the \code{log} schedule chosen for the $\delta$
+scale (if so, on which CMFs and by what criterion), or taken over unchanged from the reference implementation? No
+record of a tuning exists in \code{context/}.]}
 
 \subsection{Length doubling, reseeding and termination}
 When the best neighbour is rejected, or when $\chsN(z)$ is empty, SA replaces $z$ by $2z$ (same ray; the next
 neighbourhood is twice as fine, \cref{sec:search-flatland}) and increments the doubling counter; an accepted move
 resets it. Accepted vectors are not reduced either, so between reseeds the angular step size of SA never increases:
 SA starts coarse and refines where it is rejected. Once $2^j\|z\|$ exceeds the cap all neighbours are filtered out, and
-the remaining doublings cost no walks. After \code{ANNEAL_MAX_DOUBLINGS} consecutive doublings SA \emph{reseeds}: it
+the remaining doublings cost no walks (their real-space images are computed exactly however large $z$ grows,
+\cref{sec:search-flatland}). After \code{ANNEAL_MAX_DOUBLINGS} consecutive doublings SA \emph{reseeds}: it
 takes the next candidate of the seed queue, clears the tabu list, and continues with the same temperature and move
 budget.
 
@@ -362,7 +379,10 @@ and refines its own step size through doubling. The alternatives are implemented
 synthetic landscapes and showed no significant difference on a real 2F1 A/B test (sign test $p\approx0.77$), and it
 was dropped in favour of running several shards at once (\code{IDEAS_INDEX.md} C2, C3). No head-to-head benchmark of
 SA against the other optimisers on real CMFs is recorded in \code{context/}.
-\textbf{[check: add a benchmark of SA against GA / SPSA / hedgehog if the paper claims SA is the best choice.]}
+\textbf{[check, open question for the authors: does the paper claim that SA is the best searcher? If it does, a
+benchmark is needed: SA against the GA, SPSA and the hedgehog on the same real-CMF shards, at equal walk budget,
+comparing the best $\delta$ per (shard, constant). If it does not, this paragraph should say only that SA is the
+optimiser used in the project's runs.]}
 
 %==================================================================================================================
 \section{Look-ahead and concurrent shards}\label{sec:search-concurrency}
@@ -493,6 +513,12 @@ $+0.152$ with a sibling's form whose $P,Q$ share a factor of size $10^{877}$ at 
 %==================================================================================================================
 \section{Gradient-type methods and small-angle search}\label{sec:search-gradient}
 
+Of the three methods in this section only hybrid SPSA is maintained. Gradient ascent and small-angle search are
+\emph{deprecated} (2026-12-21, PR \#57): constructing \code{GradientAscentMod} or \code{SmallAngleSearchMod} emits a
+\code{DeprecationWarning} that names \code{SimulatedAnnealingMod} or \code{HybridSPSAMod} as the replacement, and
+both are to be removed in dreamer v2. Their descriptions are kept below, with the defects behind the decision.
+\impl{dreamer/utils/deprecation.py::warn_deprecated}
+
 $\delta$ is a continuous function of the direction's angle away from walls (\cref{ch:delta}). This motivates methods
 that hold a real direction $\mathbf y\in\R^{\chsdflat}$, estimate a gradient, and snap each iterate to the lattice
 (\cref{sec:search-flatland}). On the lattice the function they actually see, $\chsJ_c(\operatorname{snap}(\mathbf y))$,
@@ -500,7 +526,7 @@ is piecewise constant, so all of them stop on lattice-based criteria and finish 
 \cref{sec:search-microclimb}. All three methods of this section seed from the reservoir only (the shortest identifying
 sample, or an injected seed), not from the stored rows as SA does.
 
-\subsection{Gradient ascent}
+\subsection{Gradient ascent (deprecated)}
 \begin{enumerate}
   \item \emph{Gradient by forward differences in angle.} For each axis $i$, rotate $\mathbf y$ by
         $h=$ \code{GRAD_FD_ANGLE} $=0.1$ rad toward $e_i$ in the plane of $\mathbf y$ and $e_i$ (length preserved),
@@ -526,6 +552,13 @@ sample, or an injected seed), not from the stored rows as SA does.
 \end{enumerate}
 Since $\chsJ(2z)=\chsJ(z)$, the doubling rung evaluates the same ray again; its only effect is to double
 $\|\mathbf y\|$, which halves the angle of the next update.
+
+\paragraph{Why it is deprecated.} Three defects, all visible above: (i) the doubling rung of the recovery ladder
+re-evaluates the same ray, so it spends a recovery step without new information; (ii) the diffraction kick is not orthogonal to
+$\mathbf b$, so its angle is only roughly the drawn $\alpha$; (iii) the forward difference divides by the nominal angle
+$h$, not by the angle between the snapped probe and the current lattice point, so the gradient estimate is mis-scaled
+by a factor that differs from axis to axis. Hybrid SPSA needs two walks per step instead of $\chsdflat$ and does not
+have these defects.
 \impl{dreamer/search/methods/gradient_ascent/grad_ascent_scan.py::GradientAscentSearch}
 \impl{dreamer/search/methods/gradient_ascent/optimizers.py::optimizer_for}
 
@@ -542,8 +575,12 @@ $c_k=\max\bigl(c_0/(k+1)^{\gamma},\theta_{\min}\bigr)$ with $c_0=$ \code{SPSA_C0
 $=0.101$ (Spall's recommended value \cite{c06:spall1998}) and $\theta_{\min}=\arcsin(1/L^2)$ from
 \cref{lem:search-min-angle}. A draw is retried (up to \code{SPSA_PROBE_RETRIES} draws) when a probe cannot be snapped,
 when both probes snap to the same point, or when a probe is unidentified. $\hat g$ is fed to Adam (\code{SPSA_BETA1},
-\code{SPSA_BETA2}, \code{SPSA_EPSILON}), whose first moment smooths the noisy estimate, and the step $\eta\Delta$
-($\eta=$ \code{SPSA_LR}) is added to $\mathbf y$ and snapped.
+\code{SPSA_BETA2}, \code{SPSA_EPSILON}), whose first moment smooths the noisy estimate. The step $\eta\Delta$
+($\eta=$ \code{SPSA_LR}) is applied to the \emph{unit} direction,
+\begin{equation}\label{eq:search-spsa-step}
+  \mathbf y\;\gets\;\mathbf u+\eta\Delta,\qquad \mathbf u=\mathbf y/\|\mathbf y\|,
+\end{equation}
+and the result is snapped; only its angle matters.
 
 The macro phase stops (``stalls'') when no usable probe pair is found, when $\|\eta\Delta\|<\theta_{\min}$, when the
 step leaves the cone, when the new lattice point was visited in the last \code{SPSA_LOOP_WINDOW} steps (momentum
@@ -552,14 +589,21 @@ Phase-A climb with threshold \code{SPSA_IMPROVE_FALLBACK}. Unlike gradient ascen
 seeded.
 \impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch}
 
-\begin{remark}
-The probes perturb the unit vector $\mathbf u$, but the update is added to $\mathbf y$, whose length is that of the
-seed's flatland vector; and the stall test compares the absolute step $\|\eta\Delta\|$ with the angle $\theta_{\min}$.
-Both are consistent only when $\|\mathbf y\|\approx1$; the effective angular step is about
-$\|\eta\Delta\|/\|\mathbf y\|$. \textbf{[check: intended scaling of the SPSA step relative to $\|\mathbf y\|$.]}
+\begin{remark}[Why the step is applied to $\mathbf u$]
+The probes of \eqref{eq:search-spsa} perturb the unit vector $\mathbf u$, so $\hat g$, Adam's moments and the step
+$\mathbf v=\eta\Delta$ are all in units of the unit sphere. By \eqref{eq:search-spsa-step} the direction turns by the
+angle $\theta$ between $\mathbf u$ and $\mathbf u+\mathbf v$, with $\tan\theta=\|\mathbf v_\perp\|/(1+\mathbf v\cdot\mathbf
+u)$ ($\mathbf v_\perp$ the part of $\mathbf v$ orthogonal to $\mathbf u$). So $\theta=\|\mathbf v_\perp\|+O(\|\mathbf
+v\|^2)$, and $\sin\theta\le\|\mathbf v\|$ when $\|\mathbf v\|<1$: the turn is the step size in radians, whatever
+$\|\mathbf y\|$ is. In particular the stall test $\|\eta\Delta\|<\theta_{\min}$ compares two angles: when it fires, the step
+turns the direction by at most $\arcsin\theta_{\min}\approx\theta_{\min}$, the spacing bound of
+\cref{lem:search-min-angle}. Until December 2026 the step was added to $\mathbf y$ itself, whose length is that of the
+seed's flatland vector; the turn was then about $\|\eta\Delta\|/\|\mathbf y\|$, so a long seed made SPSA take steps
+$\|\mathbf y\|$ times smaller than intended and the stall test compare a length with an angle (fixed by PR \#56).
 \end{remark}
+\impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._apply_step}
 
-\subsection{Small-angle search}
+\subsection{Small-angle search (deprecated)}
 The oldest optimiser, a steepest-move climb on the orthogonal neighbours. From a seed (the first identifying reservoir
 sample by $\ell_2$ length, out of \code{SA_RESERVOIR_SIZE}, or an injected seed) it repeats up to \code{SA_MAX_DEPTH}
 times: evaluate all in-cone neighbours $z\pm e_i$ (raw, not reduced) as one batch; if none is inside or all score
@@ -567,6 +611,12 @@ $-\infty$, double $z$ (at most \code{SA_MAX_DOUBLINGS} times in a row, then stop
 \emph{even if it is worse} than $z$, and stop after \code{SA_PATIENCE} moves in a row whose gain is below
 \code{SA_IMPROVE_THRESHOLD}. There is no tabu list, so it can oscillate between two points until its patience runs out,
 and it does not apply the length cap $L$ to its neighbours.
+
+\paragraph{Why it is deprecated.} The two properties just stated are the reasons: without a tabu list the forced move
+to a worse neighbour can oscillate between two points until the patience runs out, and without the length cap the neighbours of a doubled vector (whose primitive rays are
+about as long as the vector) can be longer than $L$, so it walks directions whose cost the cap exists to bound
+(\cref{sec:search-objective}). Simulated annealing is the same best-neighbour move with
+a tabu list, the cap and a controlled acceptance of downhill moves.
 \impl{dreamer/search/methods/small_angle/small_angle_scan.py::SmallAngleSearch}
 
 \begin{table}[ht]
@@ -684,12 +734,13 @@ Module & Walks per step & Seeds & Shards at once\\
 \midrule
 \code{SearcherModV1} (hedgehog) & all $10^{\chsdflat}$ at once & sampler & stage pool\\
 \code{SimulatedAnnealingMod} & $\le 2\chsdflat$ (+ look-ahead) & stored rows, sampler & yes\\
-\code{GradientAscentMod} & $\le\chsdflat+1$ & sampler & no\\
+\code{GradientAscentMod}$^\dagger$ & $\le\chsdflat+1$ & sampler & no\\
 \code{HybridSPSAMod} & $2+1$ & sampler & no\\
-\code{SmallAngleSearchMod} & $\le 2\chsdflat$ & sampler & no\\
+\code{SmallAngleSearchMod}$^\dagger$ & $\le 2\chsdflat$ & sampler & no\\
 \code{GeneticSearchModV2} & $P-E$ & sampler & no\\
 \bottomrule
-\end{tabular}
+\end{tabular}\\[2pt]
+$^\dagger$deprecated (\cref{sec:search-gradient})
 \end{center}
 All optimisers end a shard with the micro-climb (\cref{sec:search-microclimb}) and the shard consolidation pass
 (\cref{sec:search-consolidation}); gradient ascent and SPSA run a Phase-A climb of their own before that. The hedgehog
