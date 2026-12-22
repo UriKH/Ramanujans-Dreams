@@ -1,3 +1,6 @@
+"""
+Ready-made constants (registered on import) and helpers that build or look up common constants.
+"""
 import sympy as sp
 from .constant import Constant, JointConstant
 from sympy.functions.special.hyper import hyper
@@ -20,12 +23,23 @@ calegary = Constant('calagari', _calegary)
 
 
 def zeta(n: int):
+    """
+    The constant ζ(n), named ``zeta-<n>``; returns the registered instance if it exists.
+    :param n: The argument of ζ.
+    :return: The constant.
+    """
     if f'zeta-{n}' not in Constant.registry:
         return Constant(f'zeta-{n}', sp.zeta(n))
     return Constant.registry[f'zeta-{n}']
 
 
 def sqrt(v: Constant | int | float):
+    """
+    The constant √v, named ``sqrt(<v>)`` (a new constant is created and registered on every call).
+    :param v: A constant or a number.
+    :raises TypeError: When ``v`` is neither a constant nor a number.
+    :return: The constant.
+    """
     if isinstance(v, Constant):
         return Constant(f'sqrt({v.name})', sp.sqrt(v.value_sympy))
     if isinstance(v, float | int):
@@ -34,19 +48,33 @@ def sqrt(v: Constant | int | float):
 
 
 def power(v: Constant, n: int):
+    """
+    The constant vⁿ, named ``<v>^<n>`` (a new constant is created and registered on every call).
+    :param v: The base constant.
+    :param n: The exponent.
+    :return: The constant.
+    """
     return Constant(f'{v.name}^{n}', v.value_sympy ** n)
 
 
 def log(n: int):
+    """
+    The constant log(n), named ``log-<n>``; returns the registered instance if it exists.
+    :param n: The argument of the logarithm.
+    :return: The constant.
+    """
     if f'log-{n}' not in Constant.registry:
         return Constant(f'log-{n}', sp.log(n))
     return Constant.registry[f'log-{n}']
 
 
 def joint(*members: Constant) -> JointConstant:
-    """Joint (common-denominator) target, e.g. ``joint(zeta(3), zeta(4))``.
-
-    Returns the registered instance when the same member list was built before.
+    """
+    Joint (common-denominator) target, e.g. ``joint(zeta(3), zeta(4))``.
+    Returns the registered instance when the same member list (in the same order) was built before.
+    :param members: Two or more distinct plain constants.
+    :raises ValueError: From :class:`JointConstant` for invalid members.
+    :return: The joint target.
     """
     from .constant import joint_name
     name = joint_name([m.name for m in members])
