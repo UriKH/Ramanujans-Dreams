@@ -66,6 +66,32 @@ class TestDBDuplicates:
 
 
 # ---------------------------------------------------------------------------
+# 2b. JSON command files (DB.from_json)
+# ---------------------------------------------------------------------------
+class TestDBFromJson:
+
+    @staticmethod
+    def _command_file(tmp_path, entry):
+        import json
+        path = tmp_path / "cmd.json"
+        path.write_text(json.dumps({"command": "insert", "data": [entry]}))
+        return str(path)
+
+    def test_exported_formatter_round_trips(self, tmp_db, tmp_path, log2):
+        """A formatter exported with ``to_json_obj`` (which writes ``consts``) is imported by ``DB.from_json``."""
+        path = self._command_file(tmp_path, pFq(log2, 2, 1, -1).to_json_obj())
+        tmp_db.from_json(path)
+        assert [d.cmf.dim() for d in tmp_db.select(log2)] == [3]
+
+    def test_old_single_const_key_still_reads(self, tmp_db, tmp_path, log2):
+        """An old file with ``const`` (a single name) instead of ``consts`` is still imported."""
+        entry = pFq(log2, 2, 1, -1).to_json_obj()
+        entry["data"]["const"] = entry["data"].pop("consts")[0]
+        tmp_db.from_json(self._command_file(tmp_path, entry))
+        assert [d.cmf.dim() for d in tmp_db.select(log2)] == [3]
+
+
+# ---------------------------------------------------------------------------
 # 3. Config consistency
 # ---------------------------------------------------------------------------
 class TestConfigConsistency:
