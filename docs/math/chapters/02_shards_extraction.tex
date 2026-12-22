@@ -199,7 +199,8 @@ such shards give the same constants along corresponding trajectories, so it is e
   \item $G^{m,n}_{p,q}$: $S_n\times S_{p-n}\times S_m\times S_{q-m}$ on the blocks $a_{:n}$, $a_{n:}$, $b_{:m}$,
         $b_{m:}$ (axes ordered $a_0..a_{p-1},b_0..b_{q-1}$).
 \end{itemize}
-Each declared block is split further by the fractional part of the shift. Swapping two coordinates with different
+Each declared block is split further by the fractional part $c-\lfloor c\rfloor$ of the shift (so $-\tfrac12$ and
+$\tfrac12$ fall in one group). Swapping two coordinates with different
 fractional shifts does not map the lattice $\ctwoshift+\Z^D$ to itself. Before use, every group is \emph{verified}
 on the CMF: a group of columns $g_0<g_1<\dots$ is kept only if every adjacent transposition $\sigma=(g_t\,g_{t+1})$
 satisfies
