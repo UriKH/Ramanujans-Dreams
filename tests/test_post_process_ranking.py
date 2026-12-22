@@ -135,3 +135,54 @@ class TestComputeTopNSets:
         # Whole CMF top 1 → the global max 0.95, which lives in shard2.
         top1 = parse_predicate_spec("top 1 highest delta in cmf")
         assert mod._compute_top_n_sets([top1])[top1.key] == {"d"}
+
+
+# ---------------------------------------------------------------------------
+# Robustness of the Tier-3 stage (R72)
+# ---------------------------------------------------------------------------
+
+def test_failing_tier3_task_does_not_abort_the_stage(tmp_path, monkeypatch):
+    """A worker that returns a TaskError is logged and skipped: the stage keeps going and writes the other rows'
+    patches (it used to read ``task.patch`` — a Tier3Task has no ``patch`` — and abort the whole module)."""
+    from dreamer.post_process import tier3_post_process_mod as mod
+    from dreamer.utils.stage_pool import TaskError
+
+    def _task(tid):
+        return mod.Tier3Task(str(tmp_path / "s.jsonl"), "c", {"trajectory_id": tid, "constant": "pi"}, None, (), {})
+
+    tasks = [_task("bad-trajectory"), _task("good-trajectory")]
+    stage = Tier3PostProcessModV1.__new__(Tier3PostProcessModV1)
+    stage._cmf_lookup = {}
+    monkeypatch.setattr(config.post_process, "TIER3_ATTRIBUTES", ("delta_sequence",))
+    monkeypatch.setattr(mod, "total_core_budget", lambda: 1)          # serial, in-process pool
+    monkeypatch.setattr(stage, "_shard_paths", lambda: [str(tmp_path / "s.jsonl")])
+    monkeypatch.setattr(stage, "_plan_jsonl", lambda path, sets: tasks)
+    monkeypatch.setattr(mod, "_tier3_task", lambda t: (
+        TaskError(t.record["trajectory_id"], "boom") if t.record["trajectory_id"].startswith("bad")
+        else {"trajectory_id": t.record["trajectory_id"], "constant": "pi", "x": 1}))
+    stage._compute_attributes_stage()
+    lines = [json.loads(s) for s in (tmp_path / "s.jsonl").read_text().splitlines()]
+    assert [r["trajectory_id"] for r in lines] == ["good-trajectory"]
+
+
+def test_each_row_uses_its_own_constant_when_a_shard_is_under_several(tmp_path):
+    """A shard listed under two constants (one CMF searched for both) has rows of both constants in its JSONL; each
+    row must be resolved to its own constant, not to the one the shard was listed under first."""
+    shard = _shard("myCMF", (1, -1, 1))
+    _, sid, _ = derive_cmf_and_shard_ids(shard)
+    a, b = _const("A"), _const("B")
+    a.value_sympy, b.value_sympy = "value-A", "value-B"
+    stage = Tier3PostProcessModV1({a: [shard], b: [shard]})
+    assert stage._constant_sympy({"shard_id": sid, "constant": "A"}) == "value-A"
+    assert stage._constant_sympy({"shard_id": sid, "constant": "B"}) == "value-B"
+
+
+def test_standalone_row_constant_is_resolved_by_its_registered_name():
+    """Without priorities (post-process run on its own) a row's constant is looked up by name in the constant
+    registry: names such as ``log-2`` or ``zeta-3`` are not sympy expressions, so parsing them gives a wrong value."""
+    from dreamer.utils.constants.ready_made_consts import log, zeta
+    import sympy as sp
+    log(2), zeta(3)
+    stage = Tier3PostProcessModV1({})
+    assert stage._constant_sympy({"shard_id": "x", "constant": "log-2"}) == sp.log(2)
+    assert stage._constant_sympy({"shard_id": "x", "constant": "zeta-3"}) == sp.zeta(3)

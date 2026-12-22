@@ -252,3 +252,22 @@ class TestSkippedShards:
         point = tuple(sp.sympify(x) for x in entry["selected_start_point"])
         rerun = extract(selected_start_points=[point], only_selected=True)
         assert [derive_cmf_and_shard_ids(s)[1] for s in rerun] == [entry["shard_id"]]
+
+
+def test_ranking_puts_a_best_score_of_zero_above_negative_scores(tmp_path, monkeypatch):
+    """Shards are ranked by best score, descending: a best score of exactly 0.0 ranks above −0.5 (``-(0.0 or -inf)``
+    used to treat 0.0 as missing and rank it last)."""
+    from types import SimpleNamespace
+    from dreamer.analysis.analyzers.serial_scan import analyzer_mod as am
+    from dreamer.utils.stage_pool import TaskError
+
+    zero, neg = (SimpleNamespace(cmf_name="c", encoding=e, dim=3, consts=[LOG2]) for e in ((1, 1, 1), (1, -1, 1)))
+    best = {derive_cmf_and_shard_ids(zero)[1]: {LOG2: 0.0}, derive_cmf_and_shard_ids(neg)[1]: {LOG2: -0.5}}
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    monkeypatch.setattr(sys_config, "EXPORT_CMFS", None)
+    monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
+    monkeypatch.setattr(am, "total_core_budget", lambda: 1)
+    monkeypatch.setattr(am, "_plan_safely", lambda shard, pt: TaskError(pt.key, "not planned in this test"))
+    mod = am.AnalyzerModV1({LOG2: [neg, zero]})
+    monkeypatch.setattr(mod, "_finish_shard", lambda run: best[run.shard_id])
+    assert mod.execute()[LOG2] == [zero, neg]

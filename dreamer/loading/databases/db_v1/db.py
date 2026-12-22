@@ -7,7 +7,7 @@ from dreamer.utils.schemes.db_scheme import DBScheme
 from dreamer.utils.constants.constant import Constant
 from dreamer.loading.funcs.formatter import Formatter
 from ...errors import ConstantAlreadyExists, ConstantDoesNotExist, NoSuchInspirationFunction, FormattingError
-from dreamer.loading.config import COMMAND_ANNOTATE, DATA_ANNOTATE, TYPE_ANNOTATE, CONST_ANNOTATE
+from dreamer.loading.config import COMMAND_ANNOTATE, DATA_ANNOTATE, TYPE_ANNOTATE
 from .config import DEFAULT_PATH
 from typing import Optional, List, Dict
 from dreamer.utils.types import CMFData
@@ -190,9 +190,10 @@ class DB(DBScheme):
     def from_json(self, path) -> None:
         """
         Runs one DB command from a JSON file: ``{"command": <DB method name, e.g. "insert", "append", "replace",
-        "update">, "data": [{"type": <formatter class>, "data": {<formatter JSON>, "const": <constant name>},
+        "update">, "data": [{"type": <formatter class>, "data": {<formatter JSON>, "consts": [<constant name>, ...]},
         "kwargs": <optional JSON string of extra keyword arguments>}, ...]}``. Each entry calls
-        ``command(constant, formatter, **kwargs)``.
+        ``command(constant, formatter, **kwargs)`` once for every constant of the formatter (the run's constants pick
+        the subset later, as on the direct ``System`` path); the old single ``"const": <constant name>`` is also read.
         :param path: The path to the JSON file.
         :raises FormattingError: If the file is missing or an entry does not have this layout.
         """
@@ -209,19 +210,12 @@ class DB(DBScheme):
                     if key not in [TYPE_ANNOTATE, DATA_ANNOTATE, "kwargs"]:
                         raise FormattingError(FormattingError.bad_format_msg)
 
-                formatter = Formatter.fetch_from_registry(d[TYPE_ANNOTATE])
-
-                if 'kwargs' in d.keys():
-                    func(
-                        Constant.get_constant(d[DATA_ANNOTATE][CONST_ANNOTATE]),
-                        formatter.from_json_obj(d),
-                        **json.loads(d['kwargs'])
-                    )
-                else:
-                    func(
-                        Constant.get_constant(d[DATA_ANNOTATE][CONST_ANNOTATE]),
-                        formatter.from_json_obj(d),
-                    )
+                formatter = Formatter.fetch_from_registry(d[TYPE_ANNOTATE]).from_json_obj(d)
+                kwargs = json.loads(d['kwargs']) if 'kwargs' in d.keys() else {}
+                # The formatter reads both ``consts`` (export format) and the old single ``const``; it is stored
+                # under every one of its constants, as on the direct System path.
+                for name in formatter.consts:
+                    func(Constant.get_constant(name), formatter, **kwargs)
         except TypeError as e:
             raise e
         except Exception:
