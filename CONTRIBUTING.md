@@ -164,7 +164,7 @@ skeleton is working.
 - **Document** every new public class/function (description + `:param`/`:return`/
   `:raises`), follow PEP 8, and keep modules small and reusable.
 - **Test** every new public function — normal operation, edge cases, and at
-  least one known-answer check. Run the suite with `pytest tests/ -v`.
+  least one known-answer check. Run the suite with `pytest tests/ -v`. Before a release, also run the end-to-end example runs (marked `slow`, about 6 min, skipped in CI): `pytest --run-slow tests/test_examples_smoke.py`.
 - **Verify mathematics numerically** (100+ digits with `mpmath`); never use
   Python `float` for mathematical computation.
 - **Keep the docs in sync.** When you change a stage's behaviour or its config,
