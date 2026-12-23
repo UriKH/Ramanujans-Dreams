@@ -211,6 +211,14 @@ class SystemConfig(Configurable):
             "this many seconds."
         )},
     )
+    POOL_BORROW_IDLE_S: float = field(
+        default=10.0,
+        metadata={"description": (
+            "Elastic cores: an eval pool that borrowed cores gives them back while still open once "
+            "its unfinished tasks stayed at or below its own worker count for this many seconds "
+            "(serial phases); its extra workers exit after their current task. 0 = only on close."
+        )},
+    )
     SYMPY_CACHE_CLEAR_AFTER_SECONDS: Optional[float] = field(
         default=1.0,
         metadata={"description": (
