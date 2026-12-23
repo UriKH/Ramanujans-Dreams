@@ -178,12 +178,14 @@ def _hammer(proxy, key, seconds, seed, log_path):
                     held.append((time.time(), got))
             else:
                 t0, n = held.pop(r.randrange(len(held)))
+                t1 = time.time()                 # before the release: [t0, t1] lies inside the real hold
                 proxy.release(key, n)
-                log.write(f"{t0} {time.time()} {n}\n")
+                log.write(f"{t0} {t1} {n}\n")
             time.sleep(r.random() * 2e-3)
         for t0, n in held:
+            t1 = time.time()
             proxy.release(key, n)
-            log.write(f"{t0} {time.time()} {n}\n")
+            log.write(f"{t0} {t1} {n}\n")
 
 
 def _max_overlap(intervals):
@@ -282,6 +284,51 @@ def test_server_exits_with_its_owner_and_clients_fail_safe():
     assert client.borrow(2) == 0 and client.give_back_all() == 0
     assert time.time() - t0 < 10
     assert not client.enabled
+
+
+def _late_watchdog_grandchild():
+    """Start the parent watchdog only after 3 s — by then the parent is already dead."""
+    time.sleep(3.0)
+    from dreamer.utils.mp_context import start_parent_watchdog
+    start_parent_watchdog(interval=0.2)
+    time.sleep(120)
+
+
+def _parent_of_late_grandchild(q):
+    from dreamer.utils.mp_context import pool_context
+    p = pool_context().Process(target=_late_watchdog_grandchild)
+    p.start()
+    q.put(p.pid)
+    time.sleep(120)
+
+
+@pytest.mark.timeout(120)
+def test_watchdog_started_after_parent_died_still_exits():
+    """Found by the SIGKILL test below: an eval worker that the pool had just started (to use borrowed cores) was
+    still importing when its shard process was killed, so its watchdog started with the dead parent already gone
+    and took the new parent (launchd / a subreaper) as "the parent" — it never exited, and kept the run's main
+    process from exiting.  The watchdog must know the parent that started it (``multiprocessing.parent_process``)."""
+    from dreamer.utils.mp_context import pool_context
+    ctx = pool_context()
+    q = ctx.Queue()
+    parent = ctx.Process(target=_parent_of_late_grandchild, args=(q,))
+    parent.start()
+    grandchild = q.get(timeout=60)
+    time.sleep(0.5)
+    os.kill(parent.pid, signal.SIGKILL)
+    parent.join(10)
+    deadline = time.time() + 20
+    def alive():
+        try:
+            return psutil.Process(grandchild).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+    while alive() and time.time() < deadline:
+        time.sleep(0.2)
+    still = alive()
+    if still:
+        psutil.Process(grandchild).kill()
+    assert not still, "a worker whose parent died before its watchdog started never exits"
 
 
 class TestClient:
