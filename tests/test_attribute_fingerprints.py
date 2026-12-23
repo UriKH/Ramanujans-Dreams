@@ -375,3 +375,165 @@ def test_exact_eigenvalues_outdate_main_v2_rows():
     version and those rows are recomputed."""
     from dreamer.utils.storage.attribute_fingerprints import ATTRIBUTE_META
     assert ATTRIBUTE_META["eigenvalues"].version == 4
+
+
+# ---------------------------------------------------------------------------
+# 4. Rows identified deeper than the current settings stay fresh (R85 scope 3)
+# ---------------------------------------------------------------------------
+#
+# User 2026-12-23: "REQUIRED_DIGITS should not make rows invalidated if they were computed for a deeper depth than what
+# will be computed now: bigger delta = more accuracy."
+
+OLD_LADDER, OLD_DIGITS = (1000, 2000, 4000), 1000      # the kite job of 2026-12-15 (δ at 1250)
+NEW_LADDER, NEW_DIGITS = (800, 1600, 3200), 800        # the R85 defaults (δ at 1000)
+
+
+def _depth_row(monkeypatch, ladder, digits, identified=True, depth=1000, walk_type=None):
+    """A stored Tier-1 row written under ``DEPTH_LADDER = ladder`` / ``REQUIRED_DIGITS = digits`` (config restored)."""
+    with monkeypatch.context() as m:
+        m.setattr(config.identification, "DEPTH_LADDER", tuple(ladder))
+        m.setattr(config.identification, "REQUIRED_DIGITS", digits)
+        fp = tier1_fingerprint(depth, walk_type)
+        return {"delta": 0.2, "identified": identified, "config_fingerprint": str(fp),
+                "tier1_depth": fp.depth_record()}
+
+
+@pytest.fixture
+def new_depth(monkeypatch):
+    """Strict policy, current settings = the R85 defaults."""
+    monkeypatch.setattr(config.system, "REUSE_POLICY", "strict")
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", NEW_LADDER)
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", NEW_DIGITS)
+
+
+class TestDeeperRowsStayFresh:
+    def test_row_records_its_depth_knobs(self, monkeypatch, new_depth):
+        """The Tier-1 fingerprint carries the knob values a row needs to be compared later: the ladder, the required
+        digits and the fingerprint of every other Tier-1 input (the base)."""
+        rec = tier1_fingerprint(1000).depth_record()
+        assert rec["depth_ladder"] == list(NEW_LADDER) and rec["required_digits"] == NEW_DIGITS
+        assert isinstance(rec["base_fingerprint"], str) and len(rec["base_fingerprint"]) == 16
+
+    def test_base_ignores_only_the_depth_knobs(self, monkeypatch, new_depth):
+        """The base fingerprint does not change with the ladder / required digits, and does change with every other
+        Tier-1 knob and with the walk depth."""
+        base = tier1_fingerprint(1000).base
+        for knob, value in (("identification.DEPTH_LADDER", OLD_LADDER), ("identification.REQUIRED_DIGITS", 1000)):
+            with monkeypatch.context() as m:
+                m.setattr(config.identification, knob.split(".")[1], value)
+                assert tier1_fingerprint(1000).base == base
+        for knob in ATTRIBUTE_META[TIER1].config:
+            if knob in af.DEPTH_KNOBS:
+                continue
+            with monkeypatch.context() as m:
+                _bump(m, knob)
+                assert tier1_fingerprint(1000).base != base, knob
+        assert tier1_fingerprint(900).base != base
+
+    def test_fingerprint_is_still_a_plain_string(self, new_depth):
+        """It compares, hashes and serialises like the stored hex string, and survives pickling (pool workers)."""
+        import json
+        import pickle
+        fp = tier1_fingerprint(1000)
+        assert fp == str(fp) and hash(fp) == hash(str(fp))
+        assert json.loads(json.dumps({"fp": fp}))["fp"] == str(fp)
+        back = pickle.loads(pickle.dumps(fp))
+        assert back == fp and back.base == fp.base and back.depth_record() == fp.depth_record()
+
+    def test_kite_rows_are_fresh_under_the_new_defaults(self, monkeypatch, new_depth):
+        """(1000, 2000, 4000) / 1000 rows — identified and not — are fresh under (800, 1600, 3200) / 800."""
+        for identified in (True, False):
+            row = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS, identified=identified)
+            assert row["config_fingerprint"] != tier1_fingerprint(1000)
+            assert tier1_is_fresh(row, 1000), identified
+
+    def test_shallower_rows_stay_stale(self, monkeypatch, new_depth):
+        """A shallower ladder (any rung) or fewer required digits → stale."""
+        for ladder, digits in (((600, 1200, 2400), 600), ((800, 1600, 3200), 600), ((600, 1600, 3200), 800),
+                               ((800, 1600, 3000), 800), ((1000, 2000, 4000), 700)):
+            row = _depth_row(monkeypatch, ladder, digits)
+            assert not tier1_is_fresh(row, 1000), (ladder, digits)
+
+    def test_more_digits_on_the_same_ladder(self, monkeypatch, new_depth):
+        """Same ladder, more required digits: an identified row holds more digits (fresh); an unidentified one may
+        have missed a form that holds the current, lower bar (stale)."""
+        assert tier1_is_fresh(_depth_row(monkeypatch, NEW_LADDER, 1000, identified=True), 1000)
+        assert not tier1_is_fresh(_depth_row(monkeypatch, NEW_LADDER, 1000, identified=False), 1000)
+
+    def test_unidentified_needs_a_bar_no_stricter_per_step(self, monkeypatch, new_depth):
+        """An unidentified row is fresh only when its required digits per fit step are ≤ the current ones at every
+        rung (then a form passing the current bar would have passed the row's bar too)."""
+        assert tier1_is_fresh(_depth_row(monkeypatch, (1000, 2000, 4000), 900, identified=False), 1000)
+        assert tier1_is_fresh(_depth_row(monkeypatch, (1000, 2000, 4000), 1000, identified=False), 1000)
+        assert not tier1_is_fresh(_depth_row(monkeypatch, (1000, 2000, 4000), 1100, identified=False), 1000)
+        assert tier1_is_fresh(_depth_row(monkeypatch, (1000, 2000, 4000), 1100, identified=True), 1000)
+
+    def test_rung_count(self, monkeypatch, new_depth):
+        """More rungs (each of the current rungs matched) → fresh; fewer rungs → stale."""
+        assert tier1_is_fresh(_depth_row(monkeypatch, (800, 1600, 3200, 6400), 800, identified=False), 1000)
+        assert not tier1_is_fresh(_depth_row(monkeypatch, (800, 1600), 800), 1000)
+
+    def test_any_other_difference_keeps_it_stale(self, monkeypatch, new_depth):
+        """A deeper row is stale when any other Tier-1 input differs: another knob, the walk depth, the walk type,
+        DELTA_DEPTH_FACTOR, or the Tier-1 code version."""
+        row = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        assert tier1_is_fresh(row, 1000)
+        assert not tier1_is_fresh(row, 900)
+        assert not tier1_is_fresh(_depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS, walk_type=2), 1000, walk_type=1)
+        for knob in ("identification.DELTA_DEPTH_FACTOR", "search.LIMIT_DIFF_ERROR_BOUND"):
+            with monkeypatch.context() as m:
+                _bump(m, knob)
+                assert not tier1_is_fresh(row, 1000), knob
+        meta = ATTRIBUTE_META[TIER1]
+        monkeypatch.setitem(ATTRIBUTE_META, TIER1, af.AttributeMeta(
+            config=meta.config, deps=meta.deps, uses_depth=meta.uses_depth, version=meta.version + 1))
+        assert not tier1_is_fresh(row, 1000)
+
+    def test_rows_without_recorded_knobs_stay_strict(self, monkeypatch, new_depth):
+        """Rows written before the knob values were stored carry only the hash: compared strictly."""
+        row = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        row.pop("tier1_depth")
+        assert not tier1_is_fresh(row, 1000)
+        row["tier1_depth"] = {"depth_ladder": None}                  # malformed → strict, no crash
+        assert not tier1_is_fresh(row, 1000)
+
+    def test_plain_string_current_fingerprint_is_strict(self, monkeypatch, new_depth):
+        """A caller passing a bare hex string (no knob values) gets the strict comparison."""
+        row = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        assert not af.tier1_record_fresh(row, str(tier1_fingerprint(1000)))
+        assert af.tier1_record_fresh(row, tier1_fingerprint(1000))
+
+    def test_policies(self, monkeypatch, new_depth):
+        """'keep' unchanged; 'recompute' still ignores rows of earlier runs, deeper or not, and reuses this run's
+        deeper rows."""
+        old = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "recompute")
+        monkeypatch.setattr(config.system, "RUN_ID", "run-B")
+        assert not tier1_is_fresh(old, 1000)
+        this_run = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        assert tier1_is_fresh(this_run, 1000)
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "keep")
+        assert tier1_is_fresh({"delta": 0.1}, 1000)
+
+    def test_attribute_report_counts_deeper_rows_fresh(self, monkeypatch, new_depth, tmp_path):
+        """The stored-attribute report applies the same rule."""
+        import json
+        from dreamer.utils.storage.attribute_report import attribute_report
+        row = _depth_row(monkeypatch, OLD_LADDER, OLD_DIGITS)
+        row.update(trajectory_id="t", constant="pi", walk_depth=1000, walk_type=1)
+        shallow = _depth_row(monkeypatch, (600, 1200, 2400), 600)
+        shallow.update(trajectory_id="u", constant="pi", walk_depth=1000, walk_type=1)
+        (tmp_path / "s.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(shallow) + "\n")
+        rep = attribute_report(str(tmp_path), attributes=[])
+        assert rep[TIER1]["fresh"] == 1 and rep[TIER1]["stale"] == 1
+
+
+def test_dto_round_trips_tier1_depth():
+    """``TrajectoryDTO`` keeps the recorded knob values as a core field (JSON line and back)."""
+    import json
+    from dreamer.utils.storage.dtos import TrajectoryDTO
+    rec = {"base_fingerprint": "0123456789abcdef", "depth_ladder": [800, 1600, 3200], "required_digits": 800}
+    dto = TrajectoryDTO(trajectory_id="t", cmf_id="c", shard_id="s", constant="pi", start_point=(0,),
+                        direction=(1,), config_fingerprint="f", tier1_depth=rec)
+    back = TrajectoryDTO.from_dict(json.loads(dto.to_json_line()))
+    assert back.tier1_depth == rec and "tier1_depth" not in back.extra

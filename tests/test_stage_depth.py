@@ -329,6 +329,21 @@ class TestStagesUseTheirOwnDepth:
         new_ids = {r["trajectory_id"] for r in _rows(env, shard)[len(rows):] if "delta" in r}
         assert not (analysis_ids & new_ids), "search recomputed rows the analysis wrote at the same depth"
 
+    def test_deeper_analysis_rows_are_reused_by_search(self, shard, env, monkeypatch):
+        """R85 scope 3: analysis deeper than the search (fit 240 / 36 digits vs 200 / 30, same digits per step) →
+        its rows record their knobs, stay fresh for the search and are reused (δ at 300, no new row for them)."""
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", (240,))
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", 36)
+        _analyse(shard)
+        rows = _rows(env, shard)
+        analysis_ids = {r["trajectory_id"] for r in rows if "delta" in r}
+        assert analysis_ids and _delta_depths(rows) == {300}
+        assert all(r["tier1_depth"]["depth_ladder"] == [240] and r["tier1_depth"]["required_digits"] == 36
+                   for r in rows if "delta" in r)
+        _search(shard)
+        new_ids = {r["trajectory_id"] for r in _rows(env, shard)[len(rows):] if "delta" in r}
+        assert not (analysis_ids & new_ids), "search recomputed rows the analysis wrote deeper than the search"
+
     def test_pool_workers_walk_at_the_analysis_depth(self, shard, env, monkeypatch):
         """With a real 2-process stage pool the workers get the analysis depth (config re-applied in workers)."""
         monkeypatch.setattr(sys_config, "STAGE_POOL_WORKERS", 2)
