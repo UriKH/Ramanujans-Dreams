@@ -98,17 +98,20 @@ def test_type_1_is_skipped_without_an_inverse():
 
 
 def test_rank_is_read_once_per_depth_range(monkeypatch):
-    """Rank ≥ 2 at depth 800 answers 720 … 799 without a new check; a frozen walk answers every later call."""
-    calls = []
+    """Rank ≥ 2 at depth 800 answers 720 … 799 without a new check; a frozen walk answers every later call.
+    Only this handler's products are counted (a frozen walk may probe other starts on its ray, R93)."""
+    calls, mine = [], []
     real = ta._rank_if_at_most_one
 
     def counted(m):
-        calls.append(1)
+        if any(m is x for x in mine):
+            calls.append(1)
         return real(m)
 
     monkeypatch.setattr(ta, "_rank_if_at_most_one", counted)
     h = _handler(2)
     full = _mat([[0, 0, 0], [0, 1, 0], [0, 0, 1]])
+    mine.append(full)
     for d in (720, 760, 799, 800):
         h._checkpoints[d] = full
     assert h._frozen_product_rank(800) is None
@@ -117,10 +120,12 @@ def test_rank_is_read_once_per_depth_range(monkeypatch):
     assert len(calls) == 1
     # a deeper depth can still drop the rank (a singular step): it is checked, and then the walk is frozen
     h._checkpoints[1000] = _mat([[0, 0, 0], [0, 0, 0], [0, 0, 1]])
+    mine.append(h._checkpoints[1000])
     h._note_no_column(1000)
     assert h._frozen_walk == {"rank": 1, "pole_steps": None, "depth": 1000}
     assert len(calls) == 2
     h._checkpoints[1200] = _mat([[0, 0, 0], [0, 0, 0], [0, 0, 1]])
+    mine.append(h._checkpoints[1200])
     for d in (1000, 1200, 800):
         h._note_no_column(d)
     assert len(calls) == 2
