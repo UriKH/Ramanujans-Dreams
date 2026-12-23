@@ -265,6 +265,10 @@ class SearchConfig(Configurable):
         default=1.25,
         metadata={"description": "Run up to cores x this factor workers in total when shards run concurrently (K = cores*factor // workers per shard). > 1 lets the extra workers use cores that one shard leaves idle (waiting for its slowest walk, start-up, seeding) — with look-ahead on, its speculative walks run there. Measured on Zeus (5-D, two rounds): 1.25 with look-ahead on was fastest (~16 % faster than look-ahead off, ~35 % faster than 1.0 with look-ahead on); 1.5 was slower; without look-ahead it gives nothing. Costs ~20 % more memory (each shard's pool still caps itself to its memory share). 1.0 = one worker per core."},
     )
+    ANNEAL_ELASTIC_CORES: bool = field(
+        default=True,
+        metadata={"description": "Elastic cores for concurrent shards: once no shard is queued, the cores of a finished shard go to a spare budget, and the eval pools of the shards still running borrow them whenever they have more queued walks than workers (micro-climb batches, SA steps wider than the pool, consolidation). The total of workers never exceeds the shard plan's K x W, borrowed cores bring their share of memory and are kept only if they fit, and a shard that ends or dies (also SIGKILL) returns them. Rows are unchanged (up to the known (p, q) cache order effect). False = every shard keeps its own workers."},
+    )
     ANNEAL_NUM_EVAL_WORKERS: int = field(
         default=0,
         metadata={"description": "Worker cap for evaluating the neighbour batch in each SA step. 0/None = use the full core budget (search_worker_budget); a positive value caps at min(value, budget). A resolved count <= 1 runs serial."},

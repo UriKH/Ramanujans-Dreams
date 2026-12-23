@@ -91,7 +91,9 @@ def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
     :param workers: Per-method worker cap (see :func:`resolve_eval_workers`);
         the effective count is capped by the global core budget.  A resolved
         count ``<= 1`` returns ``None`` (serial in-process evaluation).
-    :return: A ready :class:`ResilientPool` (``multiprocessing.Pool``-like API), or ``None``.
+    :return: A ready :class:`ResilientPool` (``multiprocessing.Pool``-like API), or ``None``.  In a shard process
+        of an elastic concurrent run it borrows the spare cores of finished shards when its queue holds more walks
+        than it has workers (:mod:`dreamer.utils.elastic_cores`).
     """
     effective = resolve_eval_workers(workers)
     if effective <= 1:
@@ -103,6 +105,7 @@ def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
         on_death=_walk_death_result,
         max_tasks_per_child=getattr(config.system, "POOL_MAX_TASKS_PER_CHILD", None),
         name="eval pool",
+        elastic=True,
     )
 
 

@@ -176,6 +176,7 @@ class ResilientPool:
         max_tasks_per_child: Optional[int] = None,
         window: int = 2,
         name: str = "pool",
+        elastic: bool = False,
     ):
         """
         Start the pool. The worker count is *processes* capped by memory (``memory_worker_cap``); a memory-aware
@@ -191,11 +192,21 @@ class ResilientPool:
             workers at the cost of re-spawning (a ``dreamer`` import per new worker).
         :param window: In-flight bound of ``imap`` / ``imap_unordered`` per worker.
         :param name: Label used in the recovery warnings and monitor events.
+        :param elastic: Borrow spare cores of the run (:mod:`dreamer.utils.elastic_cores`) when more tasks are queued
+            than there are workers; only when this process installed an elastic client (a shard process of an
+            elastic concurrent run), otherwise ignored.
         """
         from dreamer.configs import config
         from dreamer.utils.memory_budget import memory_worker_cap
         from dreamer.utils.mp_context import start_method
+        from dreamer.utils import elastic_cores
         self._requested = max(1, int(processes))
+        self._elastic = elastic_cores.installed() if elastic else None
+        #: Cores borrowed from the run's spare budget and not given back (workers beyond ``requested``).
+        self.borrowed = 0
+        self.borrows = 0
+        self._last_borrow = 0.0
+        self._no_borrow_until = 0.0
         self._processes = memory_worker_cap(self._requested)
         # Slow start (memory-aware pools that can grow): measure real per-task
         # peaks with a few workers first, then grow to every core that fits.
@@ -249,7 +260,7 @@ class ResilientPool:
             "name": self._name, "workers": self._processes, "requested": self._requested,
             "in_flight": self.in_flight(),
             "completed": self.completed, "deaths": self.deaths, "shrinks": self.shrinks,
-            "grows": self.grows, "peak_mb": round(self.peak_worker_mb, 1),
+            "grows": self.grows, "borrowed": self.borrowed, "peak_mb": round(self.peak_worker_mb, 1),
             "task_seconds": round(self.task_seconds, 1), "longest_s": round(self.longest_s, 1),
             "pids": list(procs), "closed": self._closed,
         }
@@ -328,10 +339,17 @@ class ResilientPool:
         # ProcessPoolExecutor sizes its call queue once, at construction (max_workers + 1). The limit is later raised
         # in place (_check_memory), so a queue sized for the start-up count would feed one task fewer than the grown
         # pool has workers. Size it for the ceiling, then lower the limit; processes still start lazily.
-        kwargs["max_workers"] = max(workers, self._requested)
+        kwargs["max_workers"] = max(workers, self._ceiling())
         ex = ProcessPoolExecutor(**kwargs)
         ex._max_workers = workers
         return ex
+
+    def _ceiling(self) -> int:
+        """
+        Most workers this pool may ever have: its requested count plus what an elastic client could lend.
+        :return: The count.
+        """
+        return self._requested + (self._elastic.max_extra if self._elastic is not None else 0)
 
     def _submit(self, task: _Task) -> None:
         """
@@ -341,6 +359,8 @@ class ResilientPool:
         """
         task.future = self._executor.submit(_measured_call, task.fn, task.args)
         self._ensure_workers()
+        if self._elastic is not None:
+            self._maybe_borrow()
         self._submitted_since_check += 1
         if self._submitted_since_check >= max(4, 2 * self._processes):
             self._submitted_since_check = 0
@@ -384,6 +404,82 @@ class ResilientPool:
         if wakeup is not None:           # let the manager thread watch the new workers
             wakeup.wakeup()
 
+    def _borrowed_mb(self) -> float:
+        """
+        Memory that came with the borrowed cores.
+        :return: Megabytes (0 without borrowing).
+        """
+        return self.borrowed * self._elastic.mb_per_core if self._elastic is not None else 0.0
+
+    #: Seconds after a shrink or worker death during which the pool does not borrow.
+    _BORROW_COOLDOWN = 10.0
+
+    def _maybe_borrow(self) -> None:
+        """Borrow spare cores of the run when more tasks are queued than there are workers (elastic pools only).
+
+        Asks the run's budget (:mod:`dreamer.utils.elastic_cores`) for up to the backlog (tasks in flight beyond
+        the worker limit), at most once per ``system.POOL_BORROW_INTERVAL_S``, only when the pool already runs
+        every worker it has (its own share plus what it borrowed: memory-driven growth comes first) and not within
+        :attr:`_BORROW_COOLDOWN` seconds of a shrink or worker death.  Memory-aware pools keep only the granted
+        workers that fit — each granted core brings ``mb_per_core`` of memory, a worker needs the largest measured
+        peak x 1.25 (or ``per_worker_mb()`` before any task finished), and live workers keep room to climb back to
+        it — and give the rest back at once.  The worker limit is raised in place, as in :meth:`_check_memory`.
+        """
+        ex = self._executor
+        if self._closed or not getattr(ex, "_safe_to_dynamically_spawn_children", False):
+            return
+        now = time.time()
+        from dreamer.configs import config
+        interval = float(getattr(config.system, "POOL_BORROW_INTERVAL_S", 2.0) or 0.0)
+        if now < self._no_borrow_until or now - self._last_borrow < interval:
+            return
+        if self._processes < self._requested + self.borrowed or self._processes >= self._ceiling():
+            return
+        backlog = self.in_flight() - self._processes
+        pids = list(getattr(ex, "_processes", {}) or {})
+        if backlog <= 0 or len(pids) < self._processes:
+            return
+        self._last_borrow = now
+        got = self._elastic.borrow(min(backlog, self._ceiling() - self._processes))
+        if got <= 0:
+            return
+        keep = got
+        if getattr(config.system, "MEMORY_AWARE_WORKERS", True):
+            from dreamer.utils.memory_budget import available_memory_mb, per_worker_mb, rss_mb
+            reserve = float(getattr(config.system, "MEMORY_RESERVE_MB", 1024))
+            current = [rss_mb([p]) for p in pids]
+            peak = max([self.peak_worker_mb] + current)
+            each = peak * 1.25 if self.peak_worker_mb > 0 else max(per_worker_mb(), peak * 1.25)
+            committed = sum(max(0.0, each - r) for r in current)
+            avail = available_memory_mb() + (self.borrowed + got) * self._elastic.mb_per_core
+            keep = max(0, min(got, int((avail - reserve - committed) // each))) if each > 0 else got
+        if keep < got:
+            self._elastic.give_back(got - keep)
+        if keep <= 0:
+            return
+        self.borrowed += keep
+        self.borrows += 1
+        self._processes += keep
+        ex._max_workers = self._processes
+        self._ensure_workers()
+        from dreamer.utils.logger import Logger
+        Logger.event(
+            "pool_borrow",
+            f"[{self._name}] {backlog} queued task(s) beyond its workers: borrowed {keep} spare core(s) of "
+            f"finished shards; now {self._processes} worker(s) ({self.borrowed} borrowed)",
+            Logger.Levels.info,
+            pool=self._name, workers=self._processes, borrowed=self.borrowed, granted=got, kept=keep,
+        )
+
+    def _give_back_all(self) -> None:
+        """Give every borrowed core back to the run's budget (pool closing, shrinking or recovering)."""
+        if self._elastic is None:
+            return
+        self._no_borrow_until = time.time() + self._BORROW_COOLDOWN
+        if self.borrowed:
+            self._elastic.give_back(self.borrowed)
+            self.borrowed = 0
+
     def _check_memory(self) -> None:
         """Adapt the worker count to memory, in both directions, without overlap.
 
@@ -413,14 +509,14 @@ class ResilientPool:
         import time
         from dreamer.utils.memory_budget import available_memory_mb, rss_mb
         reserve = float(getattr(config.system, "MEMORY_RESERVE_MB", 1024))
-        avail = available_memory_mb()
+        avail = available_memory_mb() + self._borrowed_mb()
         if avail < reserve and self._processes > 1:
             self.shrinks += 1
             self._shrink_drain(max(1, self._processes // 2), reserve)
             return
         ex = self._executor
         if (
-            self._processes >= self._requested
+            self._processes >= self._requested + self.borrowed
             or not getattr(ex, "_safe_to_dynamically_spawn_children", False)
             or self._completed_since_resize < 2 * self._processes
             or time.time() - self._last_resize < self._GROW_INTERVAL
@@ -441,7 +537,7 @@ class ResilientPool:
             return
         from dreamer.utils.logger import Logger
         self.grows += 1
-        self._processes = min(self._requested, self._processes + room)
+        self._processes = min(self._requested + self.borrowed, self._processes + room)
         ex._max_workers = self._processes
         self._last_resize = time.time()
         self._completed_since_resize = 0
@@ -469,6 +565,8 @@ class ResilientPool:
             Logger.Levels.warning,
             pool=self._name, workers=workers, reserve_mb=reserve,
         )
+        self._give_back_all()
+        workers = min(workers, self._requested)
         waiting = [t for t in self._outstanding.values()
                    if not t.done and t.future is not None and not t.future.running() and t.future.cancel()]
         old = self._executor
@@ -493,7 +591,8 @@ class ResilientPool:
         for t in running:
             t.suspicions += 1
         broken.shutdown(wait=False, cancel_futures=True)
-        self._processes = max(1, self._processes // 2)
+        self._give_back_all()            # memory trouble: hold no spare cores
+        self._processes = max(1, min(self._processes // 2, self._requested))
         unfinished = sum(1 for t in self._outstanding.values() if not t.done)
         Logger.event(
             "worker_died",
@@ -649,7 +748,8 @@ class ResilientPool:
                 yield r.get()
 
     def _retire(self) -> None:
-        """Leave the run monitor's pool list (once)."""
+        """Leave the run monitor's pool list (once) and give back borrowed cores."""
+        self._give_back_all()
         handle = getattr(self, "_monitor_handle", None)
         if handle is not None:
             self._monitor_handle = None
