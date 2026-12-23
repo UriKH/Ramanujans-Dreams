@@ -31,6 +31,7 @@ from typing import Callable, List, Optional, Set, Tuple
 
 import numpy as np
 
+from dreamer.configs.search import MICRO_CLIMB_SCHEDULE_CHOICES
 from dreamer.extraction.utils.fast_gcd import reduce_to_primitive
 from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
@@ -485,7 +486,9 @@ def _advance_climb(
 
 
 #: The two micro-climb schedules (``search.MICRO_CLIMB_SCHEDULE``); both give the same result.
-MICRO_CLIMB_SCHEDULES = ("rounds", "async")
+MICRO_CLIMB_SCHEDULES = MICRO_CLIMB_SCHEDULE_CHOICES
+#: Schedule when ``search.MICRO_CLIMB_SCHEDULE`` is missing (the config default).
+DEFAULT_MICRO_CLIMB_SCHEDULE = "async"
 
 
 def _resolve_schedule(schedule: Optional[str]) -> str:
@@ -497,7 +500,7 @@ def _resolve_schedule(schedule: Optional[str]) -> str:
     """
     if schedule is None:
         from dreamer.configs import config
-        schedule = getattr(config.search, "MICRO_CLIMB_SCHEDULE", "rounds")
+        schedule = getattr(config.search, "MICRO_CLIMB_SCHEDULE", DEFAULT_MICRO_CLIMB_SCHEDULE)
     if schedule not in MICRO_CLIMB_SCHEDULES:
         raise ValueError(f"search.MICRO_CLIMB_SCHEDULE must be one of {MICRO_CLIMB_SCHEDULES}, got {schedule!r}")
     return schedule

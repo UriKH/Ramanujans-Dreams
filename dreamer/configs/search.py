@@ -5,9 +5,12 @@ numerical tolerances of δ / identification, and the shared seed.
 """
 from dataclasses import dataclass, field
 from typing import Callable, Optional
-from .configurable import Configurable
+from .configurable import Configurable, require_choice, require_int
 from typing import Tuple
 import math
+
+#: Allowed values of ``MICRO_CLIMB_SCHEDULE`` (``discrete_local_max.MICRO_CLIMB_SCHEDULES`` is this tuple).
+MICRO_CLIMB_SCHEDULE_CHOICES: Tuple[str, ...] = ("rounds", "async")
 
 
 def traj_from_dim(dim: int) -> int:
@@ -346,7 +349,7 @@ class SearchConfig(Configurable):
                   "a shard's best score are climbed per constant — the top ones by exact score, then shorter "
                   "direction (SEARCH_TRAJ_NORM), then trajectory id; duplicates of a ray take no slot. A cut tie set "
                   "emits a 'micro_climb_ties_capped' event (ties, kept, cut, kept score range, best cut score). "
-                  "0/None: climb every tie. Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
+                  "0/None: climb every tie (a negative value is an error). Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
                   "to 1038 ties (micro-climbs of 5-9 h) while its three big gains came from tie sets of 1, 4 and 5; "
                   "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
                   "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
@@ -579,6 +582,17 @@ class SearchConfig(Configurable):
             "many directions from one start in the proof of concept. False = recognise per trajectory."
         )},
     )
+
+
+    def validate(self) -> None:
+        """
+        Check the micro-climb knobs, whose bad values would otherwise show only after every shard's SA (the
+        schedule, R91) or silently climb every tie (a negative cap, R84).
+        :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`, or
+            ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None.
+        """
+        require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
+        require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
 
 
 search_config: SearchConfig = SearchConfig()
