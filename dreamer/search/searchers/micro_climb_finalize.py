@@ -17,7 +17,13 @@ JSONL, which stores each trajectory's ``direction``), maps each back to its
 flatland integer vector via :meth:`FlatlandGeometry.to_flatland`, and writes any
 refined trajectory it discovers to the same JSONL through its own ``worker_pool``.
 
-Each tied best trajectory is refined by an **independent** micro-climb (its own
+The tie set is capped: only the top ``search_config.MICRO_CLIMB_MAX_TIES`` (default 20; 0 = all) distinct
+tied rays are climbed, ranked by exact score, then shorter direction, then trajectory id (a total order, so the
+capped set does not depend on the JSONL order); the log reports how many were dropped.  On the kite run (Zeus
+job 5031402) plateau shards had up to 1038 ties and 5–9 h micro-climbs, while the three large gains came from
+tie sets of 1, 4 and 5.  There is deliberately no minimum-δ gate: every shard is still climbed.
+
+Each climbed tie is refined by an **independent** micro-climb (its own
 Phase-B exploration set) so the finalized result is *complete* — every tied
 trajectory's basin is explored regardless of the order the ties are visited — and
 *reproducible*: since each climb is deterministic and the climbs are order-
@@ -32,7 +38,9 @@ the process pool stays saturated across ties (a shard with ``N`` tied bests woul
 otherwise dispatch ``N`` thin ``2·d_flat``-wide batches, idling most cores).  This
 is a pure scheduling change — the per-climb result is identical to a sequential
 ``discrete_micro_climb`` per anchor — and the shared walk cache
-(``seen_trajectories`` + ``handler_cache``) still walks each ray once.
+(``seen_trajectories`` + ``handler_cache``) still walks each ray once.  Climbs
+that reach the same ±1 local maximum share one Phase B (``merge_converged``,
+same result; see :func:`parallel_micro_climb`).
 
 With ``ENABLE_MICRO_HILL_CLIMB = False`` :func:`finalize_best_trajectories`
 returns at once and the search output contains only the method's own rows.
@@ -95,7 +103,8 @@ def _best_records_for_constant(
     :param seen: ``{trajectory_id: {constant: record}}`` rows of the shard.
     :param constant_name: The constant.
     :param objective_name: The active objective.
-    :return: ``(max_score, best_records)``; ``(-inf, [])`` when none qualify.
+    :return: ``(max_score, best_records)``, the records ranked by :func:`_tie_rank_key` (best first);
+        ``(-inf, [])`` when none qualify.
     """
     candidates: List[Tuple[float, dict]] = []
     for by_const in seen.values():           # seen: {trajectory_id: {constant: record}}
@@ -117,12 +126,53 @@ def _best_records_for_constant(
 
     max_score = max(s for s, _ in candidates)
     threshold = round(max_score, _TIE_DECIMALS)
-    best = [rec for s, rec in candidates if round(s, _TIE_DECIMALS) == threshold]
-    # Return in a deterministic order: the JSONL append order depends on which
-    # pool task finishes first, so sorting by the stable
-    # trajectory_id makes the finalization's per-tie climb sequence reproducible.
-    best.sort(key=lambda r: r.get("trajectory_id", ""))
-    return max_score, best
+    tied = [(s, rec) for s, rec in candidates if round(s, _TIE_DECIMALS) == threshold]
+    # Deterministic rank (the JSONL append order depends on which pool task
+    # finished first): see _tie_rank_key.  The tie cap keeps a prefix of it.
+    norm = getattr(search_config, "SEARCH_TRAJ_NORM", "l2")
+    tied.sort(key=lambda item: _tie_rank_key(item[0], item[1], norm))
+    return max_score, [rec for _, rec in tied]
+
+
+def _direction_length(rec: dict, norm: str) -> float:
+    """
+    Length of a record's stored (primitive, real-space) direction in the search norm.
+
+    :param rec: A trajectory record with a ``direction`` list.
+    :param norm: ``'l1'``, ``'l2'`` or ``'linf'`` (``SEARCH_TRAJ_NORM``); anything else is read as ``'l2'``,
+        as :meth:`FlatlandGeometry.traj_norm` does.
+    :return: The length; ``inf`` when the direction is missing or not numeric (such a row ranks last among equal
+        scores).
+    """
+    try:
+        v = [abs(float(x)) for x in rec.get("direction") or ()]
+    except (TypeError, ValueError):
+        return float("inf")
+    if not v:
+        return float("inf")
+    if norm == "l1":
+        return sum(v)
+    if norm == "linf":
+        return max(v)
+    return math.sqrt(sum(x * x for x in v))
+
+
+def _tie_rank_key(score: float, rec: dict, norm: str) -> Tuple[float, float, str]:
+    """
+    Sort key of a tied best record: higher exact score, then shorter direction, then trajectory id.
+
+    The ties agree only to ``_TIE_DECIMALS``; the exact score is the natural first key.  Among equal scores the
+    shorter direction goes first: its walk is the cheapest, and its Phase-B fan has the most doubling levels
+    (``K = ⌈log2(max_norm / |ray|)⌉``), so it probes the widest range of angular resolutions around the peak.
+    The trajectory id (a hash of the trajectory) makes the order total, so the capped set never depends on
+    the JSONL order.
+
+    :param score: The record's signed objective score.
+    :param rec: The record.
+    :param norm: Norm for the length (``SEARCH_TRAJ_NORM``).
+    :return: ``(-score, length, trajectory_id)``.
+    """
+    return -score, _direction_length(rec, norm), str(rec.get("trajectory_id", ""))
 
 
 def finalize_best_trajectories(
@@ -141,7 +191,8 @@ def finalize_best_trajectories(
     Run the micro-hill-climb assurance endgame on a shard's best trajectories; refined rows are appended to the
     shard's JSONL.
 
-    No-op unless ``search_config.ENABLE_MICRO_HILL_CLIMB`` is set.  Must be called
+    No-op unless ``search_config.ENABLE_MICRO_HILL_CLIMB`` is set.  Per constant, the top
+    ``search_config.MICRO_CLIMB_MAX_TIES`` distinct tied best rays are climbed.  Must be called
     *after* the search's own ``worker_pool`` has closed (so the JSONL is flushed)
     and while ``eval_pool`` / ``geom`` / ``start`` are still alive.
 
@@ -192,7 +243,7 @@ def finalize_best_trajectories(
             Logger(
                 f"Micro-climb finalization: '{const.name}' on shard {shard_id} — "
                 f"{len(best_recs)} trajectory(ies) tied within {_TIE_DECIMALS} dp of "
-                f"best {objective_name}={max_delta:.6g}; refining each.",
+                f"best {objective_name}={max_delta:.6g}.",
                 Logger.Levels.info,
             ).log()
 
@@ -216,11 +267,16 @@ def finalize_best_trajectories(
             # compute cost, distinct from the tie count and from cache-hit re-checks).
             walked_before = sum(1 for by_const in seen.values() if const.name in by_const)
 
-            # Collect the distinct start rays of the tied best trajectories.  Dedup is
+            # Collect the distinct start rays of the tied best trajectories, best-ranked
+            # first, keeping the top ``MICRO_CLIMB_MAX_TIES`` (0/None: all).  Dedup is
             # per-constant (the same ray identifies different constants differently, so
-            # a ray climbed for one must still be climbed for another).
+            # a ray climbed for one must still be climbed for another); a duplicate ray
+            # takes no slot of the cap.  Rays past the cap are still rebuilt (cheap) only
+            # to count them for the log.
+            cap = getattr(cfg, "MICRO_CLIMB_MAX_TIES", 0) or 0
             climbed_centers: Set[Tuple[int, ...]] = set()
             anchor_zs: list = []
+            dropped = 0
             for rec in best_recs:
                 try:
                     _, direction = reconstruct_positions(shard.cmf, rec)
@@ -240,7 +296,18 @@ def finalize_best_trajectories(
                 if key in climbed_centers:
                     continue  # identical start ray already collected for this constant.
                 climbed_centers.add(key)
+                if cap > 0 and len(anchor_zs) >= cap:
+                    dropped += 1  # a distinct tied ray past the cap — not climbed.
+                    continue
                 anchor_zs.append(z)
+
+            if dropped:
+                Logger(
+                    f"Micro-climb finalization: '{const.name}' on shard {shard_id} — climbing the top "
+                    f"{len(anchor_zs)} tied ray(s); {dropped} dropped by MICRO_CLIMB_MAX_TIES={cap} "
+                    f"(ranked by exact {objective_name}, then shorter direction, then trajectory id).",
+                    Logger.Levels.info,
+                ).log()
 
             # Anchor every start under the current config (batched cache hits), then
             # micro-climb all identified anchors *concurrently*: each tied trajectory's

@@ -356,16 +356,19 @@ class TestMergeConvergedClimbs:
     the final probing step runs once for them")."""
 
     def test_shared_local_max_fanned_once(self, whole_space_shard, monkeypatch):
-        """Two anchors next to the same ±1 maximum: unmerged, the maximum's fan is built twice; merged, once — with
-        fewer evaluations and the same final (z, δ) for both anchors."""
+        """Three anchors next to the same ±1 maximum: unmerged, the maximum's fan is built three times; merged, once —
+        with fewer evaluations and the same final (z, δ) for every anchor, each keeping its own peak vector."""
         geom = FlatlandGeometry(whole_space_shard)
         ctx = _ctx(whole_space_shard, geom)
         delta = _ray_landscape(((1, 1.0),))       # single peak at θ = 0: the ray (1, 0)
-        anchors = [(3, 1), (3, -1)]                # both climb (±1 in z[1]) to (3, 0) ≡ ray (1, 0)
+        # (3, ±1) climb to (3, 0); (6, 1) climbs to (6, 0) — the same ray (1, 0) as a different vector, which its
+        # unmerged climb returns (the peak is final), so the merged one must return it too.
+        anchors = [(3, 1), (3, -1), (6, 1)]
         plain, n_plain, fans_plain = _climb(anchors, geom, ctx, delta, monkeypatch, merge=False)
         merged, n_merged, fans_merged = _climb(anchors, geom, ctx, delta, monkeypatch, merge=True)
         assert _as_tuples(merged) == _as_tuples(plain)
-        assert fans_plain.count((1, 0)) == 2
+        assert [z for z, _ in _as_tuples(merged)] == [(3, 0), (3, 0), (6, 0)]
+        assert fans_plain.count((1, 0)) == 3
         assert fans_merged.count((1, 0)) == 1
         assert n_merged < n_plain
 
