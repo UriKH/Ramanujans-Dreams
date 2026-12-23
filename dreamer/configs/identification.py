@@ -45,7 +45,8 @@ class IdentificationConfig(Configurable):
                   "now\"; lower it in the future if relevant). Used by the search and post-process stages, and by "
                   "the analysis stage unless analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this "
                   "value). Rows identified with at least this many digits on a ladder at least as deep stay fresh "
-                  "(R85; attribute_fingerprints.depth_dominates)."},
+                  "(R85; attribute_fingerprints.depth_dominates; unidentified rows only with reason 'low precision "
+                  "identification')."},
     )
     REQUIRED_DIGITS_AT: str = field(
         default="delta",
