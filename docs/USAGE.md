@@ -331,7 +331,7 @@ The main fields:
 | `delta` | The irrationality measure δ (`-inf` = did not converge). |
 | `identified` | Whether a formula `p/q` for the constant was found. |
 | `p_vector`, `q_vector` | The formula: the constant is approximated by `(p · v_n)/(q · v_n)` on the walk's column. |
-| `identify_reason` | Why the row is or is not identified (`identified`, `no form`, `not converging`, …). |
+| `identify_reason` | Why the row is or is not identified (`identified`, `no form`, `not converging`, `frozen walk`, `walk failed`, …; see [identification/README.md](../dreamer/utils/identification/README.md#reasons)). |
 | `walk_type`, `walk_depth`, `delta_depth` | How the walk was computed. |
 | `verified`, `verify_digits`, … | The post-process check of the formula ([section 7.3](#73-post-process-checks-and-extra-attributes)). |
 | `code_version` | Commit and library versions, to reproduce the row. |
@@ -504,6 +504,7 @@ Every warning is also an event in `runs/<run id>/events.jsonl`.
 |---------|---------|------------|
 | `seed_on_shard_wall` | A seed's start and direction lie inside a wall and no shard ray was given; the seed was skipped. | Give another trajectory that leaves the wall, or a shard ray ([4.3](#43-seeds-your-own-start-points-and-directions)). |
 | `user_start_frozen` | The walk from your start point cannot read anything: every depth gives the same rational. | Choose another start point or direction. |
+| `frozen_walk` | A walk's start is a pole whose exact limit is frozen (rank ≤ 1), or its exact product has rank ≤ 1; the row gets `identify_reason` `frozen walk` (not `walk failed`). The message names the pole step(s) or depth and the rank. | For a pole start, try start + direction (the message gives it); otherwise another start or direction. |
 | `shard_side_frozen` | The side your shard ray picks cannot be walked into from your start point. | Choose another start point, or the other side. |
 | `type2_seed_unwalkable` | A type-2 seed, converted to type 1, cannot be walked; it was skipped. | Choose another seed. |
 | `start_check_unfinished` | The check of a seed did not finish in time; the seed is used anyway. | Check the seed if its results look constant. |
