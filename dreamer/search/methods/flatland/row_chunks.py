@@ -6,7 +6,9 @@ steps every climb as soon as its own walks are back).  :class:`ChunkedRowSink` s
 shard JSONL writer: it holds each new row under its trajectory id and its *chunk* (a virtual round, see
 :func:`~dreamer.search.methods.flatland.discrete_local_max.parallel_micro_climb`) and writes the rows of every
 complete chunk at once, sorted by ``(chunk, trajectory id)``.  Since the chunk of a row and the set of rows of a
-chunk do not depend on timing, the file is byte-identical from run to run, and between the two schedules.
+chunk do not depend on timing, the file is byte-identical from run to run, and between the two schedules — as far as
+every walk has the same outcome (limits: the shared (p, q) form cache and re-walked failed walks; see the
+``parallel_micro_climb`` docstring).
 """
 
 import math

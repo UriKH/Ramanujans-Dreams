@@ -28,6 +28,7 @@ genuinely-new walks (Case C), de-duplicating directions that share a primitive
 ray.  ``pool=None`` evaluates serially in-process.
 """
 
+import collections
 import json
 import multiprocessing as mp
 import time
@@ -549,8 +550,17 @@ class AsyncRayEvaluator:
     Works with any pool that has ``apply_async`` returning ``ready()`` / ``get()`` handles.  With
     :class:`~dreamer.utils.resilient_pool.ResilientPool` handles it sleeps on their futures (no polling); a worker
     death wakes the wait, and the handle's ``get()`` runs the pool's recovery (resubmission, smaller pool, or the
-    ``on_death`` result — a failed walk).  Elastic pools (R23) borrow spare cores when more walks are queued than
-    they have workers; this evaluator keeps every pending walk queued, which is what triggers that.
+    ``on_death`` result — a failed walk).
+
+    **Window.**  At most ``window × workers`` walks are on the pool at once (the pool's ``_window``, default 2, times
+    its current worker count ``_processes``, which includes cores an elastic pool borrowed, R23); the others wait in
+    a local FIFO and go to the pool, in request order, as walks finish (read again at every top-up, so a pool that
+    grows gets more).  The pool's own queue is FIFO and always holds about ``workers`` waiting walks while the local
+    FIFO is not empty, so the walks start in the same order as with no window: the schedule, results and rows do not
+    change.  It bounds what a worker death exposes (``ResilientPool`` blames every unfinished task of a broken
+    executor and runs a task blamed twice alone; with the whole frontier on the pool, two deaths ran hundreds of
+    walks one by one — parallelism review F2) and the cost of :meth:`wait`.  Elastic pools still see more walks
+    queued than workers, which is what makes them borrow.  A pool that tells no worker count gets every walk at once.
 
     Rows are committed in completion order (by submission order among walks that finish together); the
     micro-climb hands them to a :class:`~dreamer.search.methods.flatland.row_chunks.ChunkedRowSink`, which writes
@@ -567,8 +577,10 @@ parallel_micro_climb`).
         self.pool = pool
         self._walk_fn = walk_fn
         self._objective = active_objective()
-        # tid -> [handle, submission number, number of requests]
+        # tid -> [handle (None while in the local FIFO), submission number, number of requests]
         self._flying: Dict[str, list] = {}
+        self._queued: "collections.deque" = collections.deque()   # (tid, task args) not on the pool yet
+        self._on_pool = 0
         self._seq = 0
         self.stats = {"submitted": 0, "joined": 0, "immediate": 0}
 
@@ -620,12 +632,32 @@ parallel_micro_climb`).
         if self.pool is None or tid in ctx["handler_cache"]:
             self.stats["immediate"] += 1            # serial, or walk cached: cheap recompute, no new walk
             return tid, evaluate_in_flatland(z, **ctx)
-        fn = self._walk_fn or _pool_walk
         args = (0, direction, ctx["constant"], ctx["cmf_id"], ctx["shard_id"], ctx["shard_encoding_str"])
-        self._flying[tid] = [self.pool.apply_async(fn, (args,)), self._seq, 1]
+        self._flying[tid] = [None, self._seq, 1]
+        self._queued.append((tid, args))
         self._seq += 1
         self.stats["submitted"] += 1
+        self._top_up()
         return tid, None
+
+    def _window(self) -> Optional[int]:
+        """
+        How many walks may be on the pool now.
+        :return: ``window × workers``, or ``None`` (no limit) when the pool tells no worker count.
+        """
+        workers = getattr(self.pool, "_processes", None)
+        if not isinstance(workers, int):
+            return None
+        return max(1, int(getattr(self.pool, "_window", 2)) * workers)
+
+    def _top_up(self) -> None:
+        """Move walks from the local FIFO to the pool, in request order, up to the window."""
+        limit = self._window()
+        fn = self._walk_fn or _pool_walk
+        while self._queued and (limit is None or self._on_pool < limit):
+            tid, args = self._queued.popleft()
+            self._flying[tid][0] = self.pool.apply_async(fn, (args,))
+            self._on_pool += 1
 
     def wait(self) -> List[Tuple[str, Tuple[float, bool]]]:
         """
@@ -636,18 +668,22 @@ parallel_micro_climb`).
         """
         if not self._flying:
             return []
+        self._top_up()
         ready = self._ready()
         if not ready:
-            handles = [v[0] for v in self._flying.values()]
+            on_pool = {t: v for t, v in self._flying.items() if v[0] is not None}
+            handles = [v[0] for v in on_pool.values()]
             if not _wait_any(handles):
                 self._poll(handles)
-            ready = self._ready() or [min(self._flying, key=lambda t: self._flying[t][1])]
+            ready = self._ready() or [min(on_pool, key=lambda t: on_pool[t][1])]
         out = []
         for tid in sorted(ready, key=lambda t: self._flying[t][1]):
             handle, _seq, n = self._flying[tid]
             res = handle.get()[1]                   # after a worker death: the pool's recovery runs here
             del self._flying[tid]
+            self._on_pool -= 1
             out.append((tid, _commit_walk(self.ctx, tid, res, n, self._objective)))
+        self._top_up()
         return out
 
     def _ready(self) -> List[str]:
@@ -655,7 +691,7 @@ parallel_micro_climb`).
         Trajectory ids whose walks have finished (never blocks).
         :return: The ids.
         """
-        return [tid for tid, v in self._flying.items() if v[0].ready()]
+        return [tid for tid, v in self._flying.items() if v[0] is not None and v[0].ready()]
 
     @staticmethod
     def _poll(handles: list, interval: float = 0.005) -> None:

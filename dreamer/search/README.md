@@ -66,7 +66,11 @@ round and waits for the slowest walk of the round. Both give the same moves, res
 bytes in the shard JSONL**: the micro-climb's rows are held in a small buffer and written during the climb in
 chunks, chunk *r* being the rows the round schedule walks in round *r*, sorted by trajectory id. Under `'async'` a
 chunk is written as soon as no climb and no running walk can still add to it (`parallel_micro_climb` docstring:
-definition and proof), so the file is byte-identical from run to run and between the schedules. The buffer holds
+definition and proof), so the file is byte-identical from run to run and between the schedules, as far as every
+walk has the same outcome: the shard's shared (p, q) form cache and failed walks (not cached, walked again; a
+successful re-walk's row lands in the next flush) can depend on timing. The async evaluator keeps at most
+2 × workers walks on the pool (borrowed cores included) and the rest in a local FIFO, in request order, so a
+worker death exposes only that window. The buffer holds
 only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
 replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
 of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill

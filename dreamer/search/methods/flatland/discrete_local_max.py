@@ -414,7 +414,8 @@ def _merged_results(climbs: List[_Climb]) -> List[Tuple[np.ndarray, float]]:
     A merged climb ends where its leader ends.  The one exception is a leader that never moved after the merge
     (its final primitive center and score are the merge key): then the climb ends on its *own* center vector,
     which can be a multiple of the leader's (same ray), exactly as its unmerged climb would have stopped there.
-    Leader chains have no cycles (the score strictly increases along a climb), and are resolved with a memo.
+    Leader chains have no cycles (the score strictly increases along a climb), and are resolved iteratively with a
+    memo (no recursion limit).
 
     :param climbs: All climbs of :func:`parallel_micro_climb`, every one done.
     :return: ``(z, delta)`` per climb, in input order.
@@ -422,16 +423,19 @@ def _merged_results(climbs: List[_Climb]) -> List[Tuple[np.ndarray, float]]:
     memo: dict = {}
 
     def resolve(i: int) -> Tuple[np.ndarray, float]:
-        if i in memo:
-            return memo[i]
-        c = climbs[i]
-        if c.leader is None:
-            out = (c.center, c.delta)
-        else:
-            lz, ld = resolve(c.leader)
+        chain = []                             # walk up to a resolved climb or a leader, then resolve back down
+        while i not in memo and climbs[i].leader is not None:
+            chain.append(i)
+            i = climbs[i].leader
+        if i not in memo:
+            memo[i] = (climbs[i].center, climbs[i].delta)
+        out = memo[i]
+        for j in reversed(chain):
+            lz, ld = out
             lkey = (tuple(int(v) for v in reduce_to_primitive(np.asarray(lz, dtype=np.int64))), float(ld))
+            c = climbs[j]
             out = (c.center, c.delta) if lkey == c.merge_key else (lz, ld)
-        memo[i] = out
+            memo[j] = out
         return out
 
     return [resolve(i) for i in range(len(climbs))]
@@ -670,6 +674,18 @@ def parallel_micro_climb(
     byte-identical); an exception writes the buffer in a ``finally`` (complete lines, sorted).  The other users of
     the walk cache (``seen_trajectories``, ``handler_cache``) are updated when a walk commits, not when its row is
     written, and are read by key only, so they do not depend on the write order.
+
+    **Limits of "the same" (parallelism review F5).**  Everything above assumes every walk has the same outcome in
+    the runs compared.  Two things can break that, under both schedules and across runs, never inside one run (a
+    committed δ is fixed by the ``seen`` cache): (a) the shard's (p, q) form cache is shared live between the eval
+    workers, so which cached form a trajectory gets can depend on timing and worker count
+    (``shard_concurrency`` module docstring); (b) a *failed* walk (``WalkError``, a worker death's ``on_death``
+    result, ``TRAJECTORY_MATRIX_TIMEOUT_SECONDS``) is not cached and is walked again when requested again, and such
+    failures can depend on load.  If such a re-walk succeeds, its row keeps the chunk of the ray's first request,
+    which may be written already, so the row goes into the next flush: its position in the file then depends on
+    timing (under ``'rounds'`` it lands in the round of the re-request).  No timing-independent position exists for
+    it, because whether and when the re-walk happens and succeeds is itself timing-dependent; a walk that fails
+    every time writes no row and changes nothing.
 
     :param anchors: iterable of ``(z, delta)`` start points (identified, in-cone).
     :param geom: flatland geometry (cone filter + norm + real mapping).

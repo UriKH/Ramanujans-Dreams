@@ -359,7 +359,9 @@ class SearchConfig(Configurable):
                   "scored, so no climb waits for another climb's walks. Both give the same moves and results "
                   "(merged climbs included), walk each ray once and write byte-identical shard JSONLs (the micro-climb's "
                   "rows are written during the climb in deterministic chunks, one per virtual round, sorted by "
-                  "trajectory id); only the wall time differs. Default 'async': "
+                  "trajectory id); only the wall time differs — as far as every walk has the same outcome: the shared (p, q) "
+                  "form cache and failed walks (not cached, walked again; WalkError, worker death, matrix timeout) "
+                  "can depend on timing, see the parallel_micro_climb docstring. Default 'async': "
                   "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
                   "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
                   "end of each round), and was never slower in total."},
