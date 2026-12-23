@@ -267,7 +267,7 @@ class SearchConfig(Configurable):
     )
     ANNEAL_ELASTIC_CORES: bool = field(
         default=True,
-        metadata={"description": "Elastic cores for concurrent shards: once no shard is queued, the cores of a finished shard go to a spare budget, and the eval pools of the shards still running borrow them whenever they have more queued walks than workers (micro-climb batches, SA steps wider than the pool, consolidation). The total of workers never exceeds the shard plan's K x W, borrowed cores bring their share of memory and are kept only if they fit, and a shard that ends or dies (also SIGKILL) returns them. Rows are unchanged (up to the known (p, q) cache order effect). False = every shard keeps its own workers."},
+        metadata={"description": "Elastic cores for concurrent shards: once no shard is queued, the cores of a finished shard go to a spare budget, and the eval pools of the shards still running borrow them whenever they have more queued walks than workers (micro-climb batches, SA steps wider than the pool, consolidation). The total of workers never exceeds the shard plan's K x W, borrowed cores bring their share of memory and are kept only if they fit, and a shard that ends or dies (also SIGKILL) returns them. Rows are unchanged (up to the known (p, q) cache order effect). False = every shard keeps its own workers. Does nothing with system.POOL_START_METHOD='fork' (such pools cannot add workers mid-run; System.run warns); the default 'auto' uses forkserver/spawn."},
     )
     ANNEAL_NUM_EVAL_WORKERS: int = field(
         default=0,
@@ -583,6 +583,21 @@ class SearchConfig(Configurable):
             "many directions from one start in the proof of concept. False = recognise per trajectory."
         )},
     )
+
+
+    def config_warnings(self):
+        """
+        Valid but ineffective settings, logged at the start of ``System.run``.
+        :return: A warning when ``ANNEAL_ELASTIC_CORES`` is on while ``system.POOL_START_METHOD`` is ``'fork'``
+            (pools of that start method cannot add workers mid-run, so no core is ever lent).
+        """
+        from .system import sys_config
+        method = str(getattr(sys_config, "POOL_START_METHOD", "auto") or "auto").lower()
+        if self.ANNEAL_ELASTIC_CORES and method == "fork":
+            return ["search.ANNEAL_ELASTIC_CORES=True does nothing with system.POOL_START_METHOD='fork' (fork pools "
+                    "cannot add workers mid-run); use 'auto', 'forkserver' or 'spawn' for elastic cores, or set "
+                    "ANNEAL_ELASTIC_CORES=False"]
+        return []
 
 
 search_config: SearchConfig = SearchConfig()
