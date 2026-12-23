@@ -17,9 +17,11 @@ JSONL, which stores each trajectory's ``direction``), maps each back to its
 flatland integer vector via :meth:`FlatlandGeometry.to_flatland`, and writes any
 refined trajectory it discovers to the same JSONL through its own ``worker_pool``.
 
-The tie set is capped: only the top ``search_config.MICRO_CLIMB_MAX_TIES`` (default 20; 0 = all) distinct
+The tie set is capped: only the top ``search_config.MICRO_CLIMB_MAX_TIES`` (default 50; 0 = all) distinct
 tied rays are climbed, ranked by exact score, then shorter direction, then trajectory id (a total order, so the
-capped set does not depend on the JSONL order); the log reports how many were dropped.  On the kite run (Zeus
+capped set does not depend on the JSONL order).  A cut tie set is reported by a ``micro_climb_ties_capped``
+event (run log + run-monitor event log): ties, kept, cut, the kept score range and the best score among the
+cut ties, so the cap's effect can be watched per shard; nothing is emitted when nothing is cut.  On the kite run (Zeus
 job 5031402) plateau shards had up to 1038 ties and 5–9 h micro-climbs, while the three large gains came from
 tie sets of 1, 4 and 5.  There is deliberately no minimum-δ gate: every shard is still climbed.
 
@@ -132,6 +134,50 @@ def _best_records_for_constant(
     norm = getattr(search_config, "SEARCH_TRAJ_NORM", "l2")
     tied.sort(key=lambda item: _tie_rank_key(item[0], item[1], norm))
     return max_score, [rec for _, rec in tied]
+
+
+def _record_score(rec: dict, objective_name: str) -> float:
+    """
+    Signed objective score of a tied best record (``nan`` if it cannot be scored; tied records always can).
+
+    :param rec: A trajectory record.
+    :param objective_name: The active objective.
+    :return: The score.
+    """
+    scored = score_record(rec, objective_name)
+    return float(scored[0]) if scored is not None else float("nan")
+
+
+def _report_cut_ties(
+    shard_id: str, constant_name: str, objective_name: str, cap: int,
+    kept_scores: List[float], cut_scores: List[float],
+) -> None:
+    """
+    Report a tie set cut by ``MICRO_CLIMB_MAX_TIES`` as a ``micro_climb_ties_capped`` event (a run-log line
+    and a run-monitor event), so the cap's effect is visible per shard and constant.
+
+    :param shard_id: The shard.
+    :param constant_name: The constant.
+    :param objective_name: The active objective.
+    :param cap: The cap in force.
+    :param kept_scores: Scores of the climbed distinct tied rays, best first.
+    :param cut_scores: Scores of the distinct tied rays past the cap, best first.
+    """
+    ties, kept, cut = len(kept_scores) + len(cut_scores), len(kept_scores), len(cut_scores)
+    kept_best = kept_scores[0] if kept_scores else None
+    kept_worst = kept_scores[-1] if kept_scores else None
+    cut_best = cut_scores[0]
+    kept_range = f"{kept_best:.6g}..{kept_worst:.6g}" if kept_scores else "none"
+    Logger.event(
+        "micro_climb_ties_capped",
+        f"Micro-climb finalization: '{constant_name}' on shard {shard_id} — {ties} tied ray(s), climbing the top "
+        f"{kept} ({objective_name} {kept_range}); {cut} dropped by MICRO_CLIMB_MAX_TIES={cap}, best cut "
+        f"{objective_name}={cut_best:.6g} (ranked by exact {objective_name}, then shorter direction, then "
+        f"trajectory id).",
+        Logger.Levels.info,
+        shard=shard_id, constant=constant_name, objective=objective_name, cap=cap,
+        ties=ties, kept=kept, cut=cut, kept_best=kept_best, kept_worst=kept_worst, cut_best=cut_best,
+    )
 
 
 def _direction_length(rec: dict, norm: str) -> float:
@@ -276,7 +322,8 @@ def finalize_best_trajectories(
             cap = getattr(cfg, "MICRO_CLIMB_MAX_TIES", 0) or 0
             climbed_centers: Set[Tuple[int, ...]] = set()
             anchor_zs: list = []
-            dropped = 0
+            kept_scores: List[float] = []
+            cut_scores: List[float] = []
             for rec in best_recs:
                 try:
                     _, direction = reconstruct_positions(shard.cmf, rec)
@@ -296,18 +343,15 @@ def finalize_best_trajectories(
                 if key in climbed_centers:
                     continue  # identical start ray already collected for this constant.
                 climbed_centers.add(key)
+                score = _record_score(rec, objective_name)
                 if cap > 0 and len(anchor_zs) >= cap:
-                    dropped += 1  # a distinct tied ray past the cap — not climbed.
+                    cut_scores.append(score)  # a distinct tied ray past the cap — not climbed.
                     continue
                 anchor_zs.append(z)
+                kept_scores.append(score)
 
-            if dropped:
-                Logger(
-                    f"Micro-climb finalization: '{const.name}' on shard {shard_id} — climbing the top "
-                    f"{len(anchor_zs)} tied ray(s); {dropped} dropped by MICRO_CLIMB_MAX_TIES={cap} "
-                    f"(ranked by exact {objective_name}, then shorter direction, then trajectory id).",
-                    Logger.Levels.info,
-                ).log()
+            if cut_scores:
+                _report_cut_ties(shard_id, const.name, objective_name, cap, kept_scores, cut_scores)
 
             # Anchor every start under the current config (batched cache hits), then
             # micro-climb all identified anchors *concurrently*: each tied trajectory's

@@ -55,8 +55,10 @@ best trajectory is a true lattice local maximum. They are reproducible from
 
 The micro-climb refines the shard's best trajectory and those tied with it to
 2 decimal places, at most `config.search.MICRO_CLIMB_MAX_TIES` of them (default
-20; 0 = all): the top ones by exact score, then shorter direction, then
-trajectory id. The tied climbs run together, one batch per round, and share one
+50; 0 = all): the top ones by exact score, then shorter direction, then
+trajectory id. When the cap cuts a tie set, a `micro_climb_ties_capped` event
+(run log and run-monitor events) gives the number of ties, kept and cut, the
+kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
 walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
 maximum are merged and run the resolution-doubling probes (Phase B) once; the
 result is the same as climbing each tie on its own.
