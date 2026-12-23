@@ -106,6 +106,72 @@ class TestRecovery:
             assert list(pool.imap(_square, [3])) == [9]
 
 
+def _die_n_times(args):
+    """Kill the worker the first *deaths* times task ``x`` runs (counted by marker files); sleep briefly else."""
+    import time
+    x, killers, folder = args
+    deaths = killers.get(x, 0)
+    if deaths:
+        runs = len([f for f in os.listdir(folder) if f.startswith(f"{x}.")])
+        if runs < deaths:
+            open(os.path.join(folder, f"{x}.{runs}"), "w").close()
+            time.sleep(0.1)
+            os._exit(1)
+    time.sleep(0.05)
+    return x
+
+
+def _run_with_deaths(tmp_path, killers, n=120, queued=True):
+    """Run *n* tasks on 4 workers, the ones in *killers* killing their worker that many times; count isolations."""
+    folder = str(tmp_path)
+    isolated = []
+    with ResilientPool(4, on_death=lambda fn, a: -1, name="t") as pool:
+        real = pool._run_isolated
+
+        def spy(task):
+            isolated.append(task.args[0][0])
+            return real(task)
+        pool._run_isolated = spy
+        args = [(i, killers, folder) for i in range(n)]
+        if queued:                                   # the async micro-climb pattern: the whole frontier at once
+            out = [h.get() for h in [pool.apply_async(_die_n_times, (a,)) for a in args]]
+        else:
+            out = list(pool.imap(_die_n_times, args))
+        deaths = pool.deaths
+    return out, deaths, isolated
+
+
+class TestBlame:
+    """Regression (review 2026-12-23, F2): ``_recover`` ran after ``BrokenProcessPool`` had finished every future,
+    so no task looked "running" and *every* unfinished task was blamed; after two deaths the whole backlog (80 of
+    120 tasks in the reproducer) ran one by one in fresh processes.  Only the tasks that had started on the broken
+    executor may be blamed."""
+
+    def test_two_deaths_large_backlog_isolates_nothing(self, tmp_path):
+        """Two different tasks each kill their worker once, all 120 tasks queued: nothing runs alone."""
+        out, deaths, isolated = _run_with_deaths(tmp_path, {5: 1, 40: 1})
+        assert out == list(range(120)) and deaths == 2
+        assert isolated == []
+
+    def test_three_deaths_large_backlog_isolates_nothing(self, tmp_path):
+        """Three one-off deaths (the pool halves to 1 worker): still nothing runs alone, every result is right."""
+        out, deaths, isolated = _run_with_deaths(tmp_path, {5: 1, 40: 1, 80: 1})
+        assert out == list(range(120)) and deaths == 3
+        assert isolated == []
+
+    def test_task_dying_twice_is_the_only_one_isolated(self, tmp_path):
+        """A task that kills its worker twice is isolated (and succeeds alone); of the backlog only a task that really
+        ran on a dead worker at both deaths can be isolated with it (at most the 2 workers of the second death)."""
+        out, deaths, isolated = _run_with_deaths(tmp_path, {7: 2})
+        assert out == list(range(120)) and deaths == 2
+        assert 7 in isolated and len(isolated) <= 2, isolated
+
+    def test_windowed_imap_two_deaths(self, tmp_path):
+        """The windowed path (imap) is unchanged: two one-off deaths, nothing isolated, order kept."""
+        out, deaths, isolated = _run_with_deaths(tmp_path, {5: 1, 40: 1}, queued=False)
+        assert out == list(range(120)) and deaths == 2 and isolated == []
+
+
 # ---------------------------------------------------------------------------
 # Integration with the pipeline pools
 # ---------------------------------------------------------------------------

@@ -31,7 +31,8 @@ How
   recorded by the caller), while the killed attempt's rows serve as cached walks
   and a half-written last line is cut off.  The dead process's eval workers and
   (p, q) Manager exit on their own (``mp_context.start_parent_watchdog``), so the
-  run still exits.
+  run still exits.  With elastic cores the scheduler also waits for them (and
+  SIGKILLs stragglers after ``ORPHAN_WAIT_S``) before the attempt's cores are reused.
   A shard whose search *raises* is reported and not retried.
 * **Elastic cores** (``ANNEAL_ELASTIC_CORES``, default on): once no shard is
   queued, a finished shard's ``W`` cores go to a spare budget (in a Manager
@@ -230,6 +231,9 @@ def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
 #: Attempts per shard before it is reported as failed (its process died every time).
 MAX_SHARD_ATTEMPTS = 2
 
+#: Seconds an ended shard attempt's eval workers get to exit on their own before they are SIGKILLed (elastic runs).
+ORPHAN_WAIT_S = 5.0
+
 
 def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPlan, *,
                label: str = "shard search",
@@ -344,7 +348,9 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
                     finish(sid, f"failed: {exc!r}")
                 finally:
                     ex.shutdown(wait=True, cancel_futures=True)
-                    budget.close(keys.pop(fut))  # the attempt is over (also if killed): take back its cores
+                    key = keys.pop(fut)
+                    budget.reap(key, sid)        # its eval workers (orphans if it was killed) must be gone first
+                    budget.close(key)            # the attempt is over (also if killed): take back its cores
     finally:
         monitoring.unregister_pool(handle)
         for _sid, ex in inflight.values():       # interrupted: do not leave shard processes behind
@@ -424,6 +430,30 @@ class _ElasticBudget:
             Logger(f"{self.label}: no shard queued; {capacity} core(s) of finished shards are now lent to the "
                    f"eval pools of the {running} running shard(s) when they have queued work.",
                    Logger.Levels.info).log()
+
+    def reap(self, key: Optional[str], sid: str) -> None:
+        """
+        Wait for the eval workers an ended attempt reported to be gone (at most ``ORPHAN_WAIT_S``), SIGKILL the
+        rest — a worker of a killed shard exits through its parent watchdog, which cannot run while the worker
+        holds the GIL in a long C call — so its cores are not reused while they still run.
+        :param key: The attempt's key.
+        :param sid: Shard id (for the log).
+        """
+        if self.proxy is None or key is None:
+            return
+        try:
+            workers = self.proxy.workers(key)
+        except Exception as exc:
+            self._fail("could not read a shard attempt's workers", exc)
+            return
+        if not workers:
+            return
+        from dreamer.utils.elastic_cores import reap_workers
+        killed = reap_workers(workers, ORPHAN_WAIT_S)
+        if killed:
+            Logger(f"{self.label}: {len(killed)} eval worker(s) of shard {sid} were still running "
+                   f"{ORPHAN_WAIT_S:.0f} s after its process ended; killed them before reusing its cores "
+                   f"(pids {killed}).", Logger.Levels.warning).log()
 
     def close(self, key: Optional[str]) -> None:
         """
