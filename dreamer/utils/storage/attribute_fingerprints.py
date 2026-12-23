@@ -31,10 +31,24 @@ covered by the attribute's declaration or its dependencies.  Attributes that are
 not declared (e.g. registered at runtime) get a conservative fingerprint over
 **every** search / identification / system knob, so they are never reused across a config change.
 
+Rows identified deeper than the current settings (R85)
+------------------------------------------------------
+A Tier-1 row also stores ``tier1_depth``: the ``identification.DEPTH_LADDER`` and
+``REQUIRED_DIGITS`` it was identified with and a *base* fingerprint of every other
+Tier-1 input (walk depth, walk type, other knobs, version — the run id under
+``"recompute"``).  A row whose ``config_fingerprint`` differs is still fresh when
+its base equals the current base and its depth knobs dominate the current ones
+(:func:`depth_dominates`): at least as many rungs, each rung ≥ the current rung,
+``REQUIRED_DIGITS`` ≥ the current one, and — for an unidentified row — no
+stricter digit bar per fit step at any rung.  User 2026-12-23: "REQUIRED_DIGITS
+should not make rows invalidated if they were computed for a deeper depth than
+what will be computed now: bigger delta = more accuracy."  Rows written before
+this field existed carry only the hash and are compared strictly.
+
 Reuse policy (``system.REUSE_POLICY``)
 --------------------------------------
 * ``"strict"`` (default) — reuse a stored value only when its fingerprint
-  matches;
+  matches (for the Tier-1 core: or the row was identified deeper, see above);
 * ``"keep"`` — reuse any stored value, ignoring fingerprints (fast exploratory
   reruns; values may be stale);
 * ``"recompute"`` — ignore values from **earlier runs**.  Implemented by
@@ -62,6 +76,10 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
     # Joint targets: recognition of the frozen joint forms *is* identification.
     "joint_forms",
 )
+
+#: Tier-1 knobs a stored row may exceed and stay fresh (R85): a deeper ladder / more required digits give a δ read
+#: deeper and a form held to more digits.  Every other Tier-1 input must be equal (the base fingerprint).
+DEPTH_KNOBS: Tuple[str, ...] = ("identification.DEPTH_LADDER", "identification.REQUIRED_DIGITS")
 
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
@@ -280,17 +298,31 @@ def attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Optio
         value of :data:`WALK_TYPE_KNOB`; ``None`` = the global setting.
     :return: A 16-hex-char fingerprint.
     """
+    return _attribute_fingerprint(name, walk_depth, walk_type)
+
+
+def _attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Optional[int],
+                           exclude: Tuple[str, ...] = (), label: Optional[str] = None) -> str:
+    """
+    :func:`attribute_fingerprint`, optionally leaving some of the attribute's own knobs out.
+    :param name: Attribute name (or ``"tier1"``).
+    :param walk_depth: The trajectory's walk depth.
+    :param walk_type: The trajectory's resolved walk type (``None`` = global).
+    :param exclude: Own knobs left out of the hash (dependencies are hashed in full).
+    :param label: Name hashed in place of *name* (keeps a partial fingerprint apart from the full one).
+    :return: A 16-hex-char fingerprint.
+    """
     meta = _meta(name)
     if meta is None:
         knobs, deps, uses_depth, version = _all_knobs(), (TIER1,), True, 0
     else:
         knobs, deps, uses_depth, version = meta.config, meta.deps, meta.uses_depth, meta.version
     values = tuple((k, json.dumps(_canonical(_knob_value_for(k, walk_type)), sort_keys=True))
-                   for k in sorted(knobs))
+                   for k in sorted(knobs) if k not in exclude)
     if reuse_policy() == "recompute":
         values += (("@run", str(getattr(config.system, "RUN_ID", None))),)
     return _fingerprint_for(
-        name, version, values,
+        label or name, version, values,
         int(walk_depth) if (uses_depth and walk_depth is not None) else None,
         tuple(attribute_fingerprint(d, walk_depth, walk_type) for d in deps),
     )
@@ -311,14 +343,47 @@ def _fingerprint_for(name, version, values, depth, dep_fps) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-def tier1_fingerprint(walk_depth: Optional[int], walk_type: Optional[int] = None) -> str:
+class Tier1Fingerprint(str):
     """
-    Fingerprint of the Tier-1 core group (a row's ``config_fingerprint``).
+    The Tier-1 fingerprint (a plain hex ``str``: compares, hashes and serialises as the stored ``config_fingerprint``),
+    carrying what :func:`tier1_record_fresh` needs to accept a row identified deeper (R85): the current depth knobs
+    and the *base* fingerprint of every other Tier-1 input.
+    :ivar base: Tier-1 fingerprint without :data:`DEPTH_KNOBS`.
+    :ivar depth_ladder: Current ``identification.DEPTH_LADDER``.
+    :ivar required_digits: Current ``identification.REQUIRED_DIGITS``.
+    """
+
+    def __new__(cls, value: str, base: str, depth_ladder: Tuple[int, ...], required_digits: int):
+        obj = super().__new__(cls, value)
+        obj.base = base
+        obj.depth_ladder = tuple(int(d) for d in depth_ladder)
+        obj.required_digits = int(required_digits)
+        return obj
+
+    def __reduce__(self):
+        return Tier1Fingerprint, (str(self), self.base, self.depth_ladder, self.required_digits)
+
+    def depth_record(self) -> dict:
+        """
+        :return: The row's ``tier1_depth`` entry: ``{"base_fingerprint", "depth_ladder", "required_digits"}``.
+        """
+        return {"base_fingerprint": self.base, "depth_ladder": list(self.depth_ladder),
+                "required_digits": self.required_digits}
+
+
+def tier1_fingerprint(walk_depth: Optional[int], walk_type: Optional[int] = None) -> Tier1Fingerprint:
+    """
+    Fingerprint of the Tier-1 core group (a row's ``config_fingerprint``), with its depth knobs and base attached.
     :param walk_depth: The trajectory's walk depth.
     :param walk_type: The trajectory's resolved walk type (``None`` = global).
-    :return: The fingerprint.
+    :return: The fingerprint (a ``str``).
     """
-    return attribute_fingerprint(TIER1, walk_depth, walk_type)
+    return Tier1Fingerprint(
+        attribute_fingerprint(TIER1, walk_depth, walk_type),
+        _attribute_fingerprint(TIER1, walk_depth, walk_type, exclude=DEPTH_KNOBS, label=f"{TIER1}/base"),
+        knob_value("identification.DEPTH_LADDER"),
+        knob_value("identification.REQUIRED_DIGITS"),
+    )
 
 
 def fingerprints_for(names: Iterable[str], walk_depth: Optional[int],
@@ -352,13 +417,54 @@ def reuse_policy() -> str:
     return policy
 
 
+def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits: int, identified: bool) -> bool:
+    """
+    Whether a row identified with the stored depth knobs is at least as accurate as one identified now (R85).
+
+    With current ladder ``N_1 < … < N_k`` and bar ``R`` and the row's ladder ``N'_1 < …`` and bar ``R'``:
+
+    * ``len(N') ≥ k`` and ``N'_i ≥ N_i`` for every ``i ≤ k`` — every current rung has a rung at least as deep, so the
+      row's δ (read at ``DELTA_DEPTH_FACTOR`` × its fit rung) is read at least as deep;
+    * ``R' ≥ R`` — an identified row's form holds at least the digits the current settings ask for;
+    * an **unidentified** row also needs ``R' · N_i ≤ R · N'_i`` for every ``i ≤ k`` (its digit bar per fit step is not
+      stricter): a form's digits grow about linearly with the depth minus a fixed offset, so a form holding ``R``
+      digits at ``N_i`` holds ≥ ``R · N'_i / N_i ≥ R'`` at ``N'_i`` — had the current settings identified the
+      trajectory, the row's settings would have too.  Without this, a higher bar on the same ladder could hide a
+      form the current settings accept.
+
+    :param stored: The row's ``tier1_depth`` entry.
+    :param depth_ladder: Current ``identification.DEPTH_LADDER``.
+    :param required_digits: Current ``identification.REQUIRED_DIGITS``.
+    :param identified: Whether the row is identified.
+    :return: Whether the row dominates (False for a malformed entry).
+    """
+    try:
+        ladder = [int(d) for d in stored["depth_ladder"]]
+        digits = int(stored["required_digits"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    current = [int(d) for d in depth_ladder]
+    if len(ladder) < len(current) or digits < int(required_digits):
+        return False
+    if any(row_n < cur_n for row_n, cur_n in zip(ladder, current)):
+        return False
+    if not identified and any(digits * cur_n > int(required_digits) * row_n for row_n, cur_n in zip(ladder, current)):
+        return False
+    return True
+
+
 def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
     """
     Whether a record's Tier-1 core can be reused, given the current Tier-1 fingerprint.
     The single freshness rule for Tier-1 rows (analysis, search, optimisers):
     ``"keep"`` accepts any row that carries a δ; otherwise the stored
     ``config_fingerprint`` must equal *current_fp* (which, under
-    ``"recompute"``, embeds the run id — so only this run's rows match).
+    ``"recompute"``, embeds the run id — so only this run's rows match), or the row
+    was identified deeper (R85): its stored ``tier1_depth`` has the current base
+    fingerprint and its depth knobs dominate the current ones (:func:`depth_dominates`).
+    The second test needs *current_fp* from :func:`tier1_fingerprint` (a
+    :class:`Tier1Fingerprint`); a bare string, or a row without ``tier1_depth``
+    (written before 2026-12-23), is compared strictly.
     :param record: The stored row, or None.
     :param current_fp: The current Tier-1 fingerprint.
     :return: Whether the row is fresh.
@@ -367,7 +473,14 @@ def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
         return False
     if reuse_policy() == "keep":
         return "delta" in record
-    return record.get("config_fingerprint") == current_fp
+    if record.get("config_fingerprint") == current_fp:
+        return True
+    stored = record.get("tier1_depth")
+    if not isinstance(current_fp, Tier1Fingerprint) or not isinstance(stored, dict):
+        return False
+    return (stored.get("base_fingerprint") == current_fp.base
+            and depth_dominates(stored, current_fp.depth_ladder, current_fp.required_digits,
+                                bool(record.get("identified"))))
 
 
 def tier1_is_fresh(record: Optional[dict], walk_depth: Optional[int],

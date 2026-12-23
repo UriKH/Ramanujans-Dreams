@@ -216,10 +216,14 @@ class TrajectoryDTO:
     #   values, so a later run under a changed config recomputes instead of reusing
     #   a stale row.  ``projection_column``: the walk-matrix column p/q was
     #   projected onto (needed to reproduce the exact p_n/q_n sequence).
+    # ``tier1_depth`` (R85): ``{"base_fingerprint", "depth_ladder", "required_digits"}`` — the identification depth
+    #   knobs the row was identified with and the fingerprint of every other Tier-1 input, so a later run at a
+    #   shallower depth / lower digit bar still reuses the row (``attribute_fingerprints.tier1_record_fresh``).
     walk_type: int = 1
     walk_depth: Optional[int] = None
     config_fingerprint: Optional[str] = None
     projection_column: Optional[int] = None
+    tier1_depth: Optional[Dict[str, Any]] = None
 
     # Recurrence (symbolic ``LinearRecurrence``) — optional/heavy; ``None`` unless
     # ``build_trajectory_dto(..., compute_recurrence=True)`` or requested as a
@@ -261,7 +265,7 @@ class TrajectoryDTO:
         "trajectory_id", "cmf_id", "shard_id", "constant",
         "start_point", "direction",
         "identified", "delta", "p_vector", "q_vector",
-        "walk_type", "walk_depth", "config_fingerprint", "projection_column",
+        "walk_type", "walk_depth", "config_fingerprint", "projection_column", "tier1_depth",
         "recurrence_relation", "recurrence_order",
         "identify_reason", "delta_depth", "identify_digits", "identify_excess", "identify_line_deficit",
         "measured_digits_per_step", "code_version",
@@ -311,6 +315,7 @@ class TrajectoryDTO:
             walk_depth=d.get("walk_depth"),
             config_fingerprint=d.get("config_fingerprint"),
             projection_column=d.get("projection_column"),
+            tier1_depth=d.get("tier1_depth"),
             recurrence_relation=d.get("recurrence_relation"),
             recurrence_order=d.get("recurrence_order"),
             identify_reason=d.get("identify_reason"),
