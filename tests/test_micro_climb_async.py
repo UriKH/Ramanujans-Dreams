@@ -195,6 +195,24 @@ class TestScheduleSwitch:
             _run(None, [(3, 1), (2, 5)], geom, _ray_landscape(), monkeypatch, report=rep)
             assert rep["schedule"] == value
 
+    def test_serial_evaluation_uses_rounds(self, plane, monkeypatch):
+        """Without a pool every walk runs in-process, one at a time: there is nothing to overlap, so ``'async'``
+        runs the round schedule (same result; callers that patch ``evaluate_neighbours`` keep working)."""
+        geom = FlatlandGeometry(plane)
+        delta = _ray_landscape(MULTIMODAL)
+        calls = {"n": 0}
+
+        def ev(zs, ctx, pool=None):
+            calls["n"] += 1
+            return [(delta(z), True) for z in zs]
+        monkeypatch.setattr(dlm, "evaluate_neighbours", ev)
+        monkeypatch.setattr(dlm, "make_async_evaluator", lambda ctx, pool: pytest.fail("no async without a pool"))
+        anchors = [(np.asarray(a, dtype=np.int64), delta(a)) for a in _anchors(4, n=8)]
+        rep = {}
+        out = dlm.parallel_micro_climb(anchors, geom=geom, eval_ctx={}, max_norm=30.0, traj_norm="l2",
+                                       improve_threshold=1e-9, pool=None, schedule="async", report=rep)
+        assert rep["schedule"] == "rounds" and calls["n"] > 0 and len(out) == len(anchors)
+
     def test_finalize_passes_the_configured_schedule(self, monkeypatch):
         """The finalization does not hard-code a schedule: it leaves it to the config (``schedule`` not forced)."""
         import inspect
