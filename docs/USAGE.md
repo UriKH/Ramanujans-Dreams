@@ -282,6 +282,10 @@ Call `config.configure(...)` before `System(...).run()`. Settings that take a fu
 `NUM_TRAJECTORIES_FROM_DIM`) need a function defined at module level, not a `lambda`, because worker processes
 receive it by pickling.
 
+A mistyped or out-of-range value fails at once: `config.configure(...)` raises `ValueError` naming the setting, the
+bad value and the allowed values (and keeps the old value), and `System(...).run()` checks every setting again before
+its first stage, so a value set directly (`config.search.X = ...`) fails there too, not hours into a run.
+
 ### The settings you are most likely to change
 
 | Setting | Default | Meaning |
@@ -513,6 +517,8 @@ Every warning is also an event in `runs/<run id>/events.jsonl`.
 
 ### Errors that stop a run
 
+- **`ValueError: bad setting <category>.<KNOB> = …; allowed: …`.** A setting is mistyped or out of range (raised by
+  `config.configure` or at the start of `System.run`, before any work). Use one of the allowed values in the message.
 - **`SelectedSeedError`.** With `only_selected=True`, a seed cannot be walked (frozen start, frozen side, or an
   unwalkable type-2 seed). The message says what is wrong. Fix the seed, or run with `only_selected=False`.
 - **`ValueError` about `selected_shard_rays`.** The shard ray you gave also lies inside the wall, or points into a
