@@ -1,10 +1,13 @@
 """
-Configuration of the analysis stage (``config.analysis``): trajectory sampling per shard, the identification
-threshold that decides which constants a shard is prioritised for, and analysis logging.
+Configuration of the analysis stage (``config.analysis``): trajectory sampling per shard, the identification depth of
+the stage (:func:`analysis_identification_depth`), the identification threshold that decides which constants a shard is
+prioritised for, and analysis logging.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from .configurable import Configurable
-from typing import Callable
+from .identification import identification_config
+from typing import Callable, Iterator, Optional, Tuple
 
 
 def traj_from_dim(dim: int) -> int:
@@ -37,6 +40,23 @@ class AnalysisConfig(Configurable):
                 "that knob for the engine descriptions."
             )
         },
+    )
+    IDENTIFICATION_DEPTH_LADDER: Optional[Tuple[int, ...]] = field(
+        default=(600, 1200, 2400),
+        metadata={"description": "Fit depths of the identification ladder during the analysis stage only (it replaces "
+                  "identification.DEPTH_LADDER while the analysis runs; the search and post-process stages keep "
+                  "identification.DEPTH_LADDER). Default (600, 1200, 2400): delta read at "
+                  "identification.DELTA_DEPTH_FACTOR x 600 = 750 — the analysis only ranks shards, so it walks less "
+                  "deep than the search (R85, user 2026-12-23). None = the identification section's ladder. Rows "
+                  "written at another depth than the search's carry another Tier-1 fingerprint, so the search "
+                  "recomputes them instead of reusing them."},
+    )
+    IDENTIFICATION_REQUIRED_DIGITS: Optional[int] = field(
+        default=600,
+        metadata={"description": "Digits the identified form must hold at the fit depth during the analysis stage "
+                  "only (replaces identification.REQUIRED_DIGITS while the analysis runs). Default 600 = one digit "
+                  "per step at the first fit depth, the same ratio as the search (800 at 800). None = the "
+                  "identification section's value."},
     )
     IDENTIFY_THRESHOLD: float = field(
         default=-1,
@@ -81,3 +101,47 @@ class AnalysisConfig(Configurable):
 
 
 analysis_config: AnalysisConfig = AnalysisConfig()
+
+
+def _analysis_depth_values() -> Tuple[Tuple[int, ...], int]:
+    """
+    The identification ladder and required digits the analysis stage uses, validated.
+    :return: ``(depth ladder, required digits)`` — ``analysis.IDENTIFICATION_*``, or the identification section's
+        value where that is None.
+    :raises ValueError: When the ladder is empty, not strictly increasing or has a non-positive depth, or the digit
+        count is not positive.
+    """
+    ladder = analysis_config.IDENTIFICATION_DEPTH_LADDER
+    digits = analysis_config.IDENTIFICATION_REQUIRED_DIGITS
+    ladder = tuple(int(d) for d in (identification_config.DEPTH_LADDER if ladder is None else ladder))
+    digits = int(identification_config.REQUIRED_DIGITS if digits is None else digits)
+    if not ladder or ladder[0] <= 0 or any(b <= a for a, b in zip(ladder, ladder[1:])):
+        raise ValueError(f"analysis identification depth ladder must be non-empty, positive and strictly increasing, "
+                         f"got {ladder}")
+    if digits <= 0:
+        raise ValueError(f"analysis identification required digits must be positive, got {digits}")
+    return ladder, digits
+
+
+@contextmanager
+def analysis_identification_depth() -> Iterator[None]:
+    """
+    Run a block at the analysis stage's identification depth: ``identification.DEPTH_LADDER`` and
+    ``identification.REQUIRED_DIGITS`` are set to ``analysis.IDENTIFICATION_DEPTH_LADDER`` /
+    ``analysis.IDENTIFICATION_REQUIRED_DIGITS`` (each only when not None) and restored on exit, also after an
+    exception, so the search stage that follows identifies at its own depth (R85).
+
+    Everything the handler and the fingerprints read comes from the identification section, so inside the block walks,
+    δ depth and the Tier-1 fingerprint follow the analysis depth with no other change. Pool workers created inside the
+    block get it too: they replay ``config.export_configurations()`` of the parent at start. Nesting is harmless (the
+    inner block restores the outer values).
+
+    :raises ValueError: When the analysis values are invalid (see :func:`_analysis_depth_values`); nothing is changed.
+    """
+    ladder, digits = _analysis_depth_values()
+    saved = (identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS)
+    identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS = ladder, digits
+    try:
+        yield
+    finally:
+        identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS = saved

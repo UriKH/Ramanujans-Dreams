@@ -36,15 +36,21 @@ class IdentificationConfig(Configurable):
                   "IDENTIFY_MIN_DIGITS)."},
     )
     REQUIRED_DIGITS: int = field(
-        default=1000,
+        default=800,
         metadata={"description": "the identified form must hold at least this many digits at the fit "
                   "depth; otherwise the walk goes deeper (DEPTH_LADDER). No p, q or delta is stored from a "
-                  "less accurate approximation (reason 'low precision identification')."},
+                  "less accurate approximation (reason 'low precision identification'). Default 800 = one digit "
+                  "per step at the first fit depth (R85, 2026-12-23; was 1000 with the ladder 1000, 2000, 4000). "
+                  "Used by the search and post-process stages; the analysis stage has its own "
+                  "(analysis.IDENTIFICATION_REQUIRED_DIGITS)."},
     )
     DEPTH_LADDER: Tuple[int, ...] = field(
-        default=(1000, 2000, 4000),
+        default=(800, 1600, 3200),
         metadata={"description": "fit depths tried in order until the form holds "
-                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk)."},
+                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk). Default (800, 1600, "
+                  "3200): delta is read at DELTA_DEPTH_FACTOR x 800 = 1000 (R85, user 2026-12-23: the search must "
+                  "read an accurate delta; shallower walks oscillate). Used by the search and post-process stages; "
+                  "the analysis stage has its own (analysis.IDENTIFICATION_DEPTH_LADDER)."},
     )
     DELTA_DEPTH_FACTOR: float = field(
         default=1.25,
