@@ -74,7 +74,8 @@ from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.discrete_local_max import primitive_ray_key
 from dreamer.search.methods.flatland.seed import resolve_injected_seed, stored_seed_candidates
-from dreamer.search.methods.gradient_ascent.spsa_batched import batched_spsa_ascent
+from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
+from dreamer.search.methods.gradient_ascent.spsa_batched import batch_layout, batched_spsa_ascent
 from dreamer.search.methods.gradient_ascent.lattice import snap_to_trajectory
 from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.constants.constant import Constant
@@ -426,31 +427,42 @@ class HybridSPSASearch(SearchMethod):
             identify_fn=lambda z: evaluate_in_flatland(z, **eval_ctx)[1],
         )
 
-        def reservoir():
-            trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
-                search_config.SPSA_RESTART_RESERVOIR)
-            ranked = sorted(((float(np.linalg.norm([float(t[s]) for s in geom.symbols])), i, t)
-                             for i, t in enumerate(trajectories)), key=lambda x: (x[0], x[1]))
-            for _, _, t in ranked:
-                yield geom.to_flatland(t)
-
-        def candidates():
-            if injected is not None:
-                yield injected
-            yield from stored
-            yield from reservoir()
+        def usable(z) -> bool:
+            return bool(np.any(z)) and geom.is_inside(z) and primitive_ray_key(z, geom) not in visited
 
         def seeds():
-            for z in candidates():
-                if not np.any(z) or not geom.is_inside(z):
-                    continue
-                key = primitive_ray_key(z, geom)
-                if key in visited:
+            # injected seed and stored rows: one at a time, in order (stored rows cost no walk)
+            for z in ([injected] if injected is not None else []) + list(stored):
+                if not usable(z):
                     continue
                 delta, identified = evaluate_in_flatland(z, **eval_ctx)
-                visited.add(key)
+                visited.add(primitive_ray_key(z, geom))
                 if identified and np.isfinite(delta):
                     yield z, float(delta)
+            # reservoir (shortest first): walked SPSA_BATCH_SIZE at a time as one parallel batch, best δ first
+            trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
+                search_config.SPSA_RESTART_RESERVOIR)
+            ranked = [geom.to_flatland(t) for _, _, t in sorted(
+                ((float(np.linalg.norm([float(t[s]) for s in geom.symbols])), i, t)
+                 for i, t in enumerate(trajectories)), key=lambda x: (x[0], x[1]))]
+            q, n_line = batch_layout(search_config.SPSA_BATCH_SIZE, search_config.SPSA_PAIRS, geom.d_flat, True)
+            width = 2 * q + n_line
+            while ranked:
+                chunk, keys = [], set()
+                while ranked and len(chunk) < width:
+                    z = ranked.pop(0)
+                    if usable(z) and primitive_ray_key(z, geom) not in keys:
+                        keys.add(primitive_ray_key(z, geom))
+                        chunk.append(z)
+                if not chunk:
+                    continue
+                out = (evaluate_batch(chunk, eval_ctx=eval_ctx, pool=pool) if len(chunk) > 1
+                       else [evaluate_in_flatland(chunk[0], **eval_ctx)])
+                visited.update(keys)
+                good = sorted(((float(dl), i) for i, (dl, ok) in enumerate(out) if ok and np.isfinite(dl)),
+                              key=lambda x: (-x[0], x[1]))
+                for dl, i in good:
+                    yield chunk[i], dl
 
         result = batched_spsa_ascent(
             geom=geom, eval_ctx=eval_ctx, seeds=seeds(), rng=self._rng, visited=visited, pool=pool,

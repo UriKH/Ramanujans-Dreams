@@ -186,6 +186,8 @@ def batched_spsa_ascent(
         if delta > res.best_delta:
             res.best_z, res.best_delta = np.asarray(z, dtype=np.int64), float(delta)
 
+    merge = bool(cfg.SPSA_MERGE_BASINS)
+    trodden: set = set()                    # positions of the finished local searches
     n_kicks = max(0, int(cfg.SPSA_KICKS))
     kick_moves = max(0, int(cfg.SPSA_KICK_MOVES))
     kick_lo = float(cfg.SPSA_KICK_LO)
@@ -262,6 +264,8 @@ def batched_spsa_ascent(
         m: Optional[np.ndarray] = None
         r = 1.0
         stale = 0
+        merged = False
+        here = {primitive_ray_key(z, geom)}
         for _ in range(max_steps):
             if budget > 0 and len(walks) >= budget:
                 break
@@ -331,7 +335,12 @@ def batched_spsa_ascent(
 
             if best_i is not None:
                 z, cur = cands[best_i], best_v
-                visited.add(primitive_ray_key(z, geom))
+                key = primitive_ray_key(z, geom)
+                visited.add(key)
+                here.add(key)
+                if merge and key in trodden:
+                    merged = True                   # an earlier local search went through here: known basin
+                    break
                 stale = 0
                 if best_i in lines:
                     j = lines.index(best_i)
@@ -358,8 +367,9 @@ def batched_spsa_ascent(
             res.end = "walk_budget"
             break
         # ±1 certificate at the finest resolution reached (the shared discrete_hill_climb rule, with its walks on
-        # the budget clock), then restart.
-        while True:
+        # the budget clock), then restart. A search that merged into an earlier one's path skips it (that basin's
+        # maximum is already known).
+        while not merged:
             nbs = orthogonal_neighbours(z, geom, max_norm, norm_name)
             if not nbs:
                 break
@@ -372,8 +382,10 @@ def batched_spsa_ascent(
                 break
             z, cur = nbs[best_i], best_v
             visited.add(primitive_ray_key(z, geom))
+            here.add(primitive_ray_key(z, geom))
         note(z, cur)
-        res.local_maxima.append(dict(start=kind, seed_delta=float(seed_delta), delta=float(cur), walks=len(walks),
+        trodden.update(here)
+        res.local_maxima.append(dict(start=kind, merged=merged, seed_delta=float(seed_delta), delta=float(cur), walks=len(walks),
                                      length=raw_length(geom, z, norm_name)))
         if res.best_delta > state["best_at_start"] + thr:
             state["kicks_left"] = n_kicks           # the best moved: kick around the new best again

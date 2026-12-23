@@ -517,6 +517,10 @@ class SearchConfig(Configurable):
         default=0,
         metadata={"description": "Hybrid SPSA: workers per shard process when shards run concurrently. 0 = max(D+1, cores // #shards), as ANNEAL_WORKERS_PER_SHARD. A batched step walks SPSA_BATCH_SIZE (2*d_flat) rays, so more workers than that per shard idle."},
     )
+    SPSA_MERGE_BASINS: bool = field(
+        default=True,
+        metadata={"description": "Batched SPSA: a local search that steps onto a ray an earlier local search went through ends there (its basin's maximum is known), without re-climbing or a ±1 certificate; the walks go to new seeds instead."},
+    )
     SPSA_RESTART_RESERVOIR: int = field(
         default=200,
         metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},
