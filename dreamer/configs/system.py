@@ -203,6 +203,14 @@ class SystemConfig(Configurable):
             "trajectories on a large CMF). 0 = start at the full memory cap."
         )},
     )
+    POOL_BORROW_INTERVAL_S: float = field(
+        default=2.0,
+        metadata={"description": (
+            "Elastic cores (search.ANNEAL_ELASTIC_CORES): an eval pool with more queued tasks "
+            "than workers asks the run's spare-core budget for more workers at most once per "
+            "this many seconds."
+        )},
+    )
     SYMPY_CACHE_CLEAR_AFTER_SECONDS: Optional[float] = field(
         default=1.0,
         metadata={"description": (
