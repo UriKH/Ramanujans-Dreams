@@ -5,7 +5,10 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+
+#: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
+REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
 
 
 @dataclass
@@ -139,5 +142,16 @@ class IdentificationConfig(Configurable):
                   "(default): a heuristic tested on two shards only; the general common-factor structure per CMF is "
                   "open research (R37). Try (1, 2) to enable."},
     )
+
+    def validate(self) -> None:
+        """
+        Check the depth knobs (R85), whose bad values would otherwise fail only inside the identification workers.
+        :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
+            not an int > 0, or ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints.
+        """
+        require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
+        require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
+        require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
+
 
 identification_config: IdentificationConfig = IdentificationConfig()
