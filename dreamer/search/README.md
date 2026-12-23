@@ -104,7 +104,9 @@ Simulated Annealing — shard pFq_2_1_…, log-2: 412 evaluations → 150 reused
 `reused` = served from a stored row of an earlier run; `revisited` = computed
 earlier in this run (an optimiser came back to the same ray); `new` = walked now
 (`replacing stale rows` when a stored row's configuration fingerprint no longer
-matches); also `on a cached walk`, `failed`, `outside the cone` when non-zero.
+matches and the row was not identified deeper — a row from a deeper
+`identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (see `REQUIRED_DIGITS_AT`) counts as `reused`,
+see `utils/storage/attribute_fingerprints.py`); also `on a cached walk`, `failed`, `outside the cone` when non-zero.
 
 ### Attribute tiers
 

@@ -231,7 +231,10 @@ $N$ & digits $D_N$ & $\ln\cdQ_N$ & $\delta_N$\\
 \section{Depth and precision}\label{sec:delta-depth}
 
 \paragraph{The depth ladder.}  The fit depth is the first rung $N\in\code{DEPTH_LADDER}$ (default
-$(1000,2000,4000)$) at which the chosen form holds at least \code{REQUIRED_DIGITS} (default $1000$) correct digits.
+$(800,1600,3200)$, so $N_\delta=1000$) at which the chosen form holds at least \code{REQUIRED_DIGITS} (default $800$,
+one digit per step) correct digits.  The analysis stage, which only ranks shards, uses its own ladder
+\code{analysis.IDENTIFICATION_DEPTH_LADDER} $=(600,1200,2400)$ and $600$ digits (R85, 2026-12-23; before, both stages
+used $(1000,2000,4000)$ and $1000$ digits).
 A walk continues from the previous rung (the products $W(N)$ are kept as exact checkpoints, so a deeper rung costs only
 the additional steps).  When the best form's digit growth, extended linearly from the shallowest checked depth, cannot
 reach the required digits by the last rung, the deeper rungs are skipped (slow trajectories, e.g.\ Gompertz-type with
@@ -262,8 +265,10 @@ of large CMFs $D$ reaches $10^5$ (${}_4F_3$, $\|\vd\|_2=256$, depth 1000: $217\,
 \toprule
 Knob & Default & Role\\
 \midrule
-\code{identification.DEPTH_LADDER} & $(1000,2000,4000)$ & fit depths tried in order\\
-\code{identification.REQUIRED_DIGITS} & $1000$ & digits the form must hold at the fit depth\\
+\code{identification.DEPTH_LADDER} & $(800,1600,3200)$ & fit depths tried in order (search)\\
+\code{identification.REQUIRED_DIGITS} & $800$ & digits the form must hold at the fit depth (search)\\
+\code{analysis.IDENTIFICATION_DEPTH_LADDER} & $(600,1200,2400)$ & fit depths of the analysis stage\\
+\code{analysis.IDENTIFICATION_REQUIRED_DIGITS} & $600$ & digits at the fit depth, analysis stage\\
 \code{identification.DELTA_DEPTH_FACTOR} & $1.25$ & $N_\delta/N$\\
 \code{search.DEPTH_FROM_TRAJECTORY_LEN} & see text & walk depth $\in[1000,1500]$\\
 \code{search.DEPTH_CONVERGENCE_THRESHOLD} & $(0.9,0.95,1.0)$ & convergence-check depths (fractions)\\

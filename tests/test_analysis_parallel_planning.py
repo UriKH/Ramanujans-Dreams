@@ -66,6 +66,9 @@ def env(monkeypatch):
     # and serial paths, not δ values.
     monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
+    # The analysis stage identifies at the depth set above (R85: its own depth knobs None = the identification's).
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", None)
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", None)
 
 
 def _workers(monkeypatch, n):
