@@ -9,6 +9,8 @@ Coverage:
       * no-op (never touches disk) when ENABLE_MICRO_HILL_CLIMB is off.
       * climbs each *distinct* tied-best trajectory once, dedups trajectories
         sharing a primitive ray (no double work), and skips non-best ones.
+      * R84 (micro-climb speed): ties ranked by score, then length, then id; only
+        the top ``MICRO_CLIMB_MAX_TIES`` distinct rays are climbed (0 = all).
 """
 
 import json
@@ -174,3 +176,111 @@ class TestFinalize:
         # Exactly the two distinct best rays were climbed; the duplicate and the
         # non-best record were not.
         assert sorted(climbed_keys) == [(1, 3), (3, 1)]
+
+
+# ---------------------------------------------------------------------------
+# R84 (micro-climb speed) item (2): tie set capped to the top MICRO_CLIMB_MAX_TIES
+# ---------------------------------------------------------------------------
+
+class _CaptureLogger:
+    """Stand-in for :class:`Logger` that records every message (the real one is a printing singleton)."""
+
+    Levels = fin.Logger.Levels
+    lines: list = []
+
+    def __init__(self, msg, level=None):
+        self.msg = msg
+
+    def log(self):
+        _CaptureLogger.lines.append(self.msg)
+
+
+def _run_finalize(shard, geom, path, monkeypatch):
+    """Run the finalization on *path* with a pass-through climb; return the anchors' keys in climb order."""
+    monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True, raising=False)
+    monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", [], raising=False)
+    monkeypatch.setattr(fin, "evaluate_neighbours", lambda zs, ctx, pool: [(0.20, True) for _ in zs])
+    climbed = []
+
+    def fake_parallel(anchors, **kw):
+        climbed.extend(primitive_ray_key(z, kw["geom"]) for z, _ in anchors)
+        return [(np.asarray(z), d) for z, d in anchors]
+    monkeypatch.setattr(fin, "parallel_micro_climb", fake_parallel)
+    _CaptureLogger.lines = []
+    monkeypatch.setattr(fin, "Logger", _CaptureLogger)
+    finalize_best_trajectories(
+        shard=shard, identified_consts=[e], geom=geom,
+        start=shard.get_interior_point(), eval_pool=None,
+        cmf_id="", shard_id="sid", shard_encoding_str="", output_path=str(path),
+    )
+    return climbed
+
+
+def _write(path, records):
+    with open(path, "w") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+
+
+class TestTieCap:
+    """The tie set is ranked deterministically and only its top ``MICRO_CLIMB_MAX_TIES`` distinct rays are climbed
+    (user 2026-12-23, R84 (micro-climb speed): "cap the tie set to the top 20 trajectories"; no minimum-δ gate)."""
+
+    def test_default_cap_is_20(self):
+        """The shipped default is the user's 20."""
+        assert config.search.MICRO_CLIMB_MAX_TIES == 20
+
+    def test_ties_ranked_by_score_then_length_then_id(self, monkeypatch):
+        """Order: higher exact score first; equal scores → shorter direction (SEARCH_TRAJ_NORM) first; then
+        trajectory id — independent of the order the rows were appended (the JSONL order is nondeterministic)."""
+        monkeypatch.setattr(config.search, "SEARCH_TRAJ_NORM", "l1", raising=False)
+        recs = [
+            _rec("z", (1, 1), 0.200),    # equal score, length 2
+            _rec("a", (5, 4), 0.200),    # equal score, length 9
+            _rec("m", (2, 1), 0.200),    # equal score, length 3
+            _rec("b", (2, 1), 0.200),    # equal score + length as "m" → id decides
+            _rec("top", (7, 3), 0.204),  # best score wins regardless of length / id
+            _rec("low", (1, 2), 0.196),  # still tied at 2 dp, lowest score → last
+        ]
+        expected = ["top", "z", "b", "m", "a", "low"]
+        for order in (recs, recs[::-1], recs[2:] + recs[:2]):
+            _, best = _best_records_for_constant(_seen(*order), "e", "delta")
+            assert [r["trajectory_id"] for r in best] == expected
+
+    def test_many_ties_climb_only_top_n(self, whole_space_shard, monkeypatch, tmp_path):
+        """30 distinct tied rays, cap 5: exactly the 5 top-ranked distinct rays are climbed, and the log says how
+        many tied rays were dropped."""
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_MAX_TIES", 5, raising=False)
+        monkeypatch.setattr(config.search, "SEARCH_TRAJ_NORM", "l1", raising=False)
+        geom = FlatlandGeometry(whole_space_shard)
+        # Scores decrease with k (all tie at 2 dp: 0.2000 … 0.2029 → 0.20).
+        recs = [_rec(f"t{k:02d}", (k + 1, 1), 0.2029 - 0.0001 * k) for k in range(30)]
+        # A duplicate of the best ray must not use a slot of the cap.
+        recs.append(_rec("dup", (2, 2), 0.2029))
+        path = tmp_path / "shard.jsonl"
+        _write(path, recs[::-1])
+        climbed = _run_finalize(whole_space_shard, geom, path, monkeypatch)
+        assert climbed == [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)]
+        assert any("25 dropped" in line and "MICRO_CLIMB_MAX_TIES=5" in line for line in _CaptureLogger.lines)
+
+    def test_zero_cap_climbs_all(self, whole_space_shard, monkeypatch, tmp_path):
+        """MICRO_CLIMB_MAX_TIES = 0 (or None) means no cap: every distinct tied ray is climbed."""
+        geom = FlatlandGeometry(whole_space_shard)
+        recs = [_rec(f"t{k:02d}", (k + 1, 1), 0.2029 - 0.0001 * k) for k in range(30)]
+        path = tmp_path / "shard.jsonl"
+        _write(path, recs)
+        for cap in (0, None):
+            monkeypatch.setattr(config.search, "MICRO_CLIMB_MAX_TIES", cap, raising=False)
+            climbed = _run_finalize(whole_space_shard, geom, path, monkeypatch)
+            assert len(climbed) == 30
+
+    def test_ties_within_cap_unchanged(self, whole_space_shard, monkeypatch, tmp_path):
+        """Regression: with no more distinct tied rays than the cap, every one is climbed (as before R84) and
+        nothing is reported as dropped."""
+        geom = FlatlandGeometry(whole_space_shard)
+        recs = [_rec(f"t{k:02d}", (k + 1, 1), 0.2029 - 0.0001 * k) for k in range(20)]
+        path = tmp_path / "shard.jsonl"
+        _write(path, recs)
+        climbed = _run_finalize(whole_space_shard, geom, path, monkeypatch)
+        assert sorted(climbed) == sorted((k + 1, 1) for k in range(20))
+        assert not any("dropped" in line for line in _CaptureLogger.lines)
