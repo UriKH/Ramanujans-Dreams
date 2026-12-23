@@ -258,6 +258,21 @@ class TestFingerprints:
         _bump(monkeypatch, "search.DEPTH_CONVERGENCE_THRESHOLD")
         assert stale_attributes(row, chain, 1000) == chain
 
+    def test_analysis_stage_depth_invalidates_tier1_rows(self, monkeypatch):
+        """R85: the analysis stage identifies at its own depth (``analysis.IDENTIFICATION_*``, applied to the
+        identification knobs by ``analysis_identification_depth``), so its rows carry another Tier-1 fingerprint and
+        are recomputed — never reused — by the search; the analysis knobs are not Tier-1 knobs themselves (the search's
+        rows must not depend on them)."""
+        from dreamer.configs.analysis import analysis_identification_depth
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "strict")
+        with analysis_identification_depth():
+            row = {"delta": 0.1, "config_fingerprint": tier1_fingerprint(1000)}
+        assert not tier1_is_fresh(row, 1000)
+        assert not any(k.startswith("analysis.") for k in ATTRIBUTE_META[TIER1].config)
+        base = tier1_fingerprint(1000)
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", (100, 200))
+        assert tier1_fingerprint(1000) == base
+
     def test_walk_type_invalidates_spectral(self, monkeypatch):
         before = attribute_fingerprint("eigenvalues", 1000)
         _bump(monkeypatch, af.WALK_TYPE_KNOB)

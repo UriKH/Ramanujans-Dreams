@@ -194,26 +194,27 @@ def test_tier1_and_tier2_identical(monkeypatch, shard, walk_type, direction, dep
 
 @pytest.mark.parametrize("depth", [1200])
 def test_lll_identified_trajectory_walks_once_to_the_delta_depth(monkeypatch, shard, depth):
-    """LLL engine: one walk to the fit depth (1000, with the convergence depths on the way), then one continuation
-    to the δ depth 1.25·1000 — never a re-walk.  The handler's own walk depth does not change the fit depth."""
+    """LLL engine: one walk to the fit depth (800 by default since R85, with the convergence depths on the way), then
+    one continuation to the δ depth 1.25·800 = 1000 — never a re-walk.  The handler's own walk depth does not change
+    the fit depth."""
     monkeypatch.setattr(config.identification, "ENGINE", "lll")
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = LOG2.value_sympy
     assert h.identified()
-    assert counter.steps == round(1.25 * 1000)
+    assert counter.steps == round(1.25 * 800)
     assert len(counter.calls) == 2
 
 
 @pytest.mark.parametrize("depth", [1200])
 def test_lll_unidentified_trajectory_walks_only_the_fit_depth(monkeypatch, shard, depth):
-    """LLL engine: no form at the fit depth → stop (no deeper walk, no δ walk)."""
+    """LLL engine: no form at the fit depth (800 by default since R85) → stop (no deeper walk, no δ walk)."""
     monkeypatch.setattr(config.identification, "ENGINE", "lll")
     counter = _CountingWalk(monkeypatch)
     h = _handler(shard, depth=depth)
     h._constant = R.pi.value_sympy                # not this shard's constant
     assert not h.identified()
-    assert counter.steps == 1000
+    assert counter.steps == 800
 
 
 def test_release_walks(shard):

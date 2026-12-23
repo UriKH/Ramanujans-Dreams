@@ -53,24 +53,38 @@ def test_identification_section_holds_every_lll_knob():
 
 
 def test_handler_follows_the_section(monkeypatch):
-    """The handler reads REQUIRED_DIGITS (2000 → fit at 2000, δ at 2500) and LINE_MARGIN (None = report only)."""
+    """The handler reads REQUIRED_DIGITS (2000 on the ladder 1000, 2000, 4000 → fit at 2000, δ at 2500) and LINE_MARGIN
+    (None = report only).  The ladder is set explicitly: the test is about the knobs being read, not the defaults."""
     assert _handler()._identify_settings().line_margin == 10.0
     monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
     assert _handler()._identify_settings().line_margin is None
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (1000, 2000, 4000))
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 2000)
     h = _handler()
     assert h.identified() and h.delta_depth() == 2500
 
 
 class TestLLLEngine:
-    def test_strong_form_and_delta_at_1250(self):
-        """Case A through the handler: strong form, δ −0.2255 at the held-out depth 1250."""
+    def test_strong_form_and_delta_at_1000(self):
+        """Case A through the handler at the default search depth (R85: fit 800): strong form, δ −0.2252 at the
+        held-out depth 1000 (−0.2255 at 1250 with the old fit depth 1000)."""
         h = _handler()
         assert h.identified()
         assert _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
-        assert h.delta() == pytest.approx(-0.2255, abs=1e-3)
+        assert h.delta() == pytest.approx(-0.2252, abs=1e-3)
         assert h.identification_reason() == "identified"
-        assert h.delta_depth() == 1250
+        assert h.delta_depth() == 1000
+
+    def test_analysis_depth_reaches_the_handler(self):
+        """R85: inside the analysis-stage depth (fit 600) the handler fits at 600 and reads δ at 750 (−0.2230); after
+        it, the search depth again (δ at 1000)."""
+        from dreamer.configs.analysis import analysis_identification_depth
+        with analysis_identification_depth():
+            h = _handler()
+            assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)
+            assert h.delta_depth() == 750
+            assert h.delta() == pytest.approx(-0.2230, abs=1e-3)
+        assert _handler().delta_depth() == 1000
 
     def test_wrong_constant(self):
         """log 3 on a log 2 trajectory: not identified, δ −inf, no p/q, reason "no form"."""
@@ -91,8 +105,11 @@ def test_lirec_engine_behind_the_flag(monkeypatch):
     column's near-dependence (17, −10, 1), as main's LIReC does — main returns the equivalent representative
     (13, −2, 0)/(19, −3, 0), δ −0.772 at 1000; both converge at ≈ 0.53 digits/step — while LLL finds the strong form
     (δ −0.225).  User 2026-12-01 accepted this (option (a)): LIReC is the fallback; the dependence-residual query of
-    the bilinear prototypes (IDEAS_INDEX A21) targets this case."""
+    the bilinear prototypes (IDEAS_INDEX A21) targets this case.  The ladder (1000, 2000, 4000) and 1000 digits are set
+    explicitly (the defaults before R85), so the comparison with main stays at main's depths."""
     monkeypatch.setattr(config.identification, "ENGINE", "lirec")
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (1000, 2000, 4000))
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 1000)
     h = _handler()
     assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(((4, -8, 1), (-2, -7, 1)))
     assert h.delta_depth() == 2000 and h.delta() == pytest.approx(-0.7728, abs=3e-3)
@@ -104,11 +121,11 @@ class TestStoredRow:
         h = _handler()
         (dto,) = build_trajectory_dtos(h, cmf_id="c", shard_id="s", cmf_name="3F2", shard_encoding_str="e",
                                        start=h._start_point, direction=h._trajectory, constants=[sp.log(2)])
-        assert dto.identify_reason == "identified" and dto.delta_depth == 1250
-        assert dto.identify_digits > 1000
+        assert dto.identify_reason == "identified" and dto.delta_depth == 1000     # R85: fit 800, δ at 1000
+        assert dto.identify_digits > 800
         assert dto.identify_line_deficit is not None and abs(dto.identify_line_deficit) < 20
-        # R71: the digit slope between the fit depth (1000) and the δ depth; a genuine form's line ≈ D(N)/N
-        assert dto.measured_digits_per_step == pytest.approx(dto.identify_digits / 1000, rel=0.05)
+        # R71: the digit slope between the fit depth (800) and the δ depth; a genuine form's line ≈ D(N)/N
+        assert dto.measured_digits_per_step == pytest.approx(dto.identify_digits / 800, rel=0.05)
         assert TrajectoryDTO.from_dict(json.loads(dto.to_json_line())).measured_digits_per_step == \
             dto.measured_digits_per_step
         assert "ramanujantools" in dto.code_version
