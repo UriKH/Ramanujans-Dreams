@@ -487,9 +487,12 @@ def _busy(seconds, marker_dir, sid):
     return os.getpid()
 
 
-def _watchdog_init():
+def _watchdog_init(marker_dir):
+    """Eval worker initializer: the parent watchdog, and a ``worker-<pid>`` file so the test can count live workers
+    whatever the start method (under forkserver they are the fork server's children, not the shard process's)."""
     from dreamer.utils.mp_context import start_parent_watchdog
     start_parent_watchdog(interval=0.2)
+    open(os.path.join(marker_dir, f"worker-{os.getpid()}"), "w").close()
 
 
 def task_elastic(sid, marker_dir, n_tasks, seconds, die_after_borrow=False):
@@ -500,7 +503,8 @@ def task_elastic(sid, marker_dir, n_tasks, seconds, die_after_borrow=False):
     first = not os.path.exists(os.path.join(marker_dir, f"{sid}.attempt"))
     with open(os.path.join(marker_dir, f"{sid}.attempt"), "a") as f:
         f.write("x")
-    pool = ResilientPool(int(config.system.TOTAL_CORES), initializer=_watchdog_init, elastic=True, name="eval pool")
+    pool = ResilientPool(int(config.system.TOTAL_CORES), initializer=_watchdog_init, initargs=(marker_dir,),
+                         elastic=True, name="eval pool")
     peak = 0
     try:
         for _pid in pool.imap_unordered(functools.partial(_busy, marker_dir=marker_dir, sid=sid),
@@ -526,25 +530,28 @@ def _busy_intervals(marker_dir):
     return out
 
 
-def _sample_workers(stop, samples):
-    """Count the eval workers (children of the shard processes) of this process tree every 20 ms."""
-    me = psutil.Process()
+def _live(pid):
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def _sample_workers(stop, samples, marker_dir):
+    """Count the live eval worker processes of all shards (``worker-<pid>`` files) every 20 ms."""
     while not stop.is_set():
-        try:
-            n = 0
-            for shard_proc in me.children():
-                try:
-                    n += len(shard_proc.children())
-                except psutil.Error:
-                    pass
-            samples.append(n)
-        except psutil.Error:
-            pass
+        pids = [int(os.path.basename(p)[len("worker-"):]) for p in glob.glob(os.path.join(marker_dir, "worker-*"))]
+        samples.append(sum(1 for p in pids if _live(p)))
         time.sleep(0.02)
 
 
-@pytest.fixture
-def fast_borrow(monkeypatch):
+@pytest.fixture(params=["spawn", "forkserver"])
+def fast_borrow(request, monkeypatch):
+    """Borrow on every submit, elastic cores on; under both start methods (macOS: spawn, Linux / Zeus: forkserver)."""
+    import multiprocessing
+    if request.param not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{request.param} not available here")
+    monkeypatch.setattr(sys_config, "POOL_START_METHOD", request.param)
     monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 0.0)
     monkeypatch.setattr(config.search, "ANNEAL_ELASTIC_CORES", True)
 
@@ -560,7 +567,7 @@ def test_run_shards_tail_grows_and_never_exceeds_allocation(tmp_path, fast_borro
     jobs = [("long", ("long", str(tmp_path), 60, 0.25))] + [
         (f"s{i}", (f"s{i}", str(tmp_path), 4, 0.25)) for i in range(3)]
     stop, samples = threading.Event(), []
-    sampler = threading.Thread(target=_sample_workers, args=(stop, samples))
+    sampler = threading.Thread(target=_sample_workers, args=(stop, samples, str(tmp_path)))
     sampler.start()
     try:
         out = run_shards(task_elastic, jobs, plan)
@@ -572,7 +579,7 @@ def test_run_shards_tail_grows_and_never_exceeds_allocation(tmp_path, fast_borro
     assert len(busy) == 60 + 12
     peak = _max_overlap([(t0, t1, 1) for _s, _p, t0, t1 in busy])
     assert peak <= 4, f"{peak} eval tasks ran at once on a 4-core allocation"
-    assert samples and max(samples) <= 4, max(samples)
+    assert samples and 4 >= max(samples) >= 3, max(samples)     # >= 3: the sampler saw the grown pool
     assert int(open(tmp_path / "long.borrowed").read().split()[-1]) == 2
     assert len({p for s, p, *_ in busy if s == "long"}) > 2     # the long shard really ran on more workers
     snap = sc.LAST_ELASTIC_SNAPSHOT
