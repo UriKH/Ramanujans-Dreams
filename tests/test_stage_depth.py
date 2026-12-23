@@ -8,9 +8,11 @@ changed too to 800 to mimic the search stage. [...] This way the search can stil
 
 Pinned here:
 
-  - the defaults: ``identification.DEPTH_LADDER`` (800, 1600, 3200) with ``REQUIRED_DIGITS`` 800 (δ at 1.25 × 800 =
-    1000); ``analysis.IDENTIFICATION_DEPTH_LADDER`` and ``IDENTIFICATION_REQUIRED_DIGITS`` are ``None`` (= the search's
-    values), so by default the analysis walks at the search depth and the search reuses its rows;
+  - the defaults: ``identification.DEPTH_LADDER`` (800, 1600, 3200) with ``REQUIRED_DIGITS`` 1000 counted at the δ depth
+    (``REQUIRED_DIGITS_AT`` 'delta', δ at 1.25 × 800 = 1000; R85 scope 4, user 2026-12-23: "I approve you
+    recommendation (read at 1000)"); ``analysis.IDENTIFICATION_DEPTH_LADDER``, ``IDENTIFICATION_REQUIRED_DIGITS`` and
+    ``IDENTIFICATION_REQUIRED_DIGITS_AT`` are ``None`` (= the search's values), so by default the analysis walks at the
+    search depth and the search reuses its rows;
   - :func:`analysis_identification_depth` sets the identification knobs to the analysis values inside and restores
     them on exit — also after an exception and when nested — so nothing leaks into the search stage; ``None`` keeps
     the identification value; invalid values are refused before anything changes;
@@ -69,10 +71,10 @@ def _twelve(_dim):
 
 class TestDefaults:
     def test_search_fit_depth_800_delta_at_1000(self):
-        """Search (identification section): fit 800 → δ at 1.25 × 800 = 1000; one required digit per fit step."""
+        """Search (identification section): fit 800 → δ at 1.25 × 800 = 1000; 1000 required digits counted there."""
         ic = config.identification
         assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200)
-        assert ic.REQUIRED_DIGITS == 800
+        assert ic.REQUIRED_DIGITS == 1000 and ic.REQUIRED_DIGITS_AT == "delta"
         assert ic.DELTA_DEPTH_FACTOR == 1.25
         assert round(ic.DELTA_DEPTH_FACTOR * ic.DEPTH_LADDER[0]) == 1000
 
@@ -82,21 +84,26 @@ class TestDefaults:
         ac = config.analysis
         assert _analysis_default("IDENTIFICATION_DEPTH_LADDER") is None
         assert _analysis_default("IDENTIFICATION_REQUIRED_DIGITS") is None
+        assert _analysis_default("IDENTIFICATION_REQUIRED_DIGITS_AT") is None
         assert ac.IDENTIFICATION_DEPTH_LADDER is None and ac.IDENTIFICATION_REQUIRED_DIGITS is None
+        assert ac.IDENTIFICATION_REQUIRED_DIGITS_AT is None
         desc = ac.get_configuration_descriptions()
         assert desc["IDENTIFICATION_DEPTH_LADDER"] and desc["IDENTIFICATION_REQUIRED_DIGITS"]
+        assert desc["IDENTIFICATION_REQUIRED_DIGITS_AT"]
 
     def test_default_analysis_walks_at_the_search_depth(self):
-        """With the defaults the analysis context changes nothing: fit 800, δ at 1000, 800 digits."""
+        """With the defaults the analysis context changes nothing: fit 800, δ at 1000, 1000 digits at the δ depth."""
         ic = config.identification
         with analysis_identification_depth():
-            assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 800
+            assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 1000
+            assert ic.REQUIRED_DIGITS_AT == "delta"
             assert round(ic.DELTA_DEPTH_FACTOR * ic.DEPTH_LADDER[0]) == 1000
 
-    def test_search_keeps_one_required_digit_per_step(self):
-        """Same scaling as before R85 (1000/1000): required digits / first fit depth = 1."""
+    def test_search_keeps_one_required_digit_per_step_where_counted(self):
+        """Same scaling as before R85 (1000 digits at depth 1000), now at the depth δ is read: 1000 digits at
+        round(1.25 × 800) = 1000 (user 2026-12-23: "ensuring we have 1000 digits to work with for now")."""
         ic = config.identification
-        assert ic.REQUIRED_DIGITS / ic.DEPTH_LADDER[0] == 1.0
+        assert ic.REQUIRED_DIGITS / round(ic.DELTA_DEPTH_FACTOR * ic.DEPTH_LADDER[0]) == 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -136,11 +143,17 @@ class TestAnalysisDepthContext:
         ic, ac = config.identification, config.analysis
         monkeypatch.setattr(ac, "IDENTIFICATION_DEPTH_LADDER", None)
         monkeypatch.setattr(ac, "IDENTIFICATION_REQUIRED_DIGITS", None)
+        monkeypatch.setattr(ac, "IDENTIFICATION_REQUIRED_DIGITS_AT", None)
         with analysis_identification_depth():
-            assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 800
+            assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 1000
+            assert ic.REQUIRED_DIGITS_AT == "delta"
         monkeypatch.setattr(ac, "IDENTIFICATION_REQUIRED_DIGITS", 300)
         with analysis_identification_depth():
             assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 300
+        monkeypatch.setattr(ac, "IDENTIFICATION_REQUIRED_DIGITS_AT", "fit")
+        with analysis_identification_depth():
+            assert ic.REQUIRED_DIGITS_AT == "fit" and ic.REQUIRED_DIGITS == 300
+        assert ic.REQUIRED_DIGITS_AT == "delta"                  # restored
 
     def test_values_are_normalised(self, monkeypatch):
         """A list ladder becomes a tuple of ints (so the fingerprint is the same as for the equal tuple)."""
@@ -166,6 +179,16 @@ class TestAnalysisDepthContext:
             with analysis_identification_depth():
                 pass
         assert (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS) == before
+
+    def test_invalid_mode_refused_before_any_change(self, monkeypatch):
+        """Only 'fit' / 'delta' (or None = inherit) are accepted for the analysis mode."""
+        ic = config.identification
+        before = (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS, ic.REQUIRED_DIGITS_AT)
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS_AT", "deep")
+        with pytest.raises(ValueError):
+            with analysis_identification_depth():
+                pass
+        assert (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS, ic.REQUIRED_DIGITS_AT) == before
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +216,7 @@ class TestFingerprints:
     @pytest.mark.parametrize("knob, value", [
         ("IDENTIFICATION_DEPTH_LADDER", (500, 1000, 2000)),
         ("IDENTIFICATION_REQUIRED_DIGITS", 500),
+        ("IDENTIFICATION_REQUIRED_DIGITS_AT", "fit"),
     ])
     def test_each_analysis_knob_changes_the_analysis_fingerprint(self, monkeypatch, separate_depth, knob, value):
         """Changing either analysis knob changes the fingerprint of analysis rows (a rerun recomputes them)."""
@@ -261,7 +285,7 @@ def env(tmp_path, monkeypatch):
 @pytest.fixture
 def env_defaults(env, monkeypatch):
     """As *env*, but the analysis knobs at their defaults (only the search depth is set, shallow)."""
-    for knob in ("IDENTIFICATION_DEPTH_LADDER", "IDENTIFICATION_REQUIRED_DIGITS"):
+    for knob in ("IDENTIFICATION_DEPTH_LADDER", "IDENTIFICATION_REQUIRED_DIGITS", "IDENTIFICATION_REQUIRED_DIGITS_AT"):
         monkeypatch.setattr(config.analysis, knob, _analysis_default(knob))
     return env
 
@@ -340,7 +364,7 @@ class TestStagesUseTheirOwnDepth:
         analysis_ids = {r["trajectory_id"] for r in rows if "delta" in r}
         assert analysis_ids and _delta_depths(rows) == {300}
         assert all(r["tier1_depth"]["depth_ladder"] == [240] and r["tier1_depth"]["required_digits"] == 36
-                   for r in rows if "delta" in r)
+                   and r["tier1_depth"]["required_digits_at"] == "delta" for r in rows if "delta" in r)
         _search(shard)
         new_ids = {r["trajectory_id"] for r in _rows(env, shard)[len(rows):] if "delta" in r}
         assert not (analysis_ids & new_ids), "search recomputed rows the analysis wrote deeper than the search"
