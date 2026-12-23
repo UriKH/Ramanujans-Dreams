@@ -377,6 +377,7 @@ def finalize_best_trajectories(
                     anchors,
                     geom=geom, eval_ctx=eval_ctx, max_norm=max_norm,
                     traj_norm=traj_norm, improve_threshold=_IMPROVE_EPS, pool=eval_pool,
+                    schedule=getattr(cfg, "MICRO_CLIMB_SCHEDULE", None),
                 )
             improved_to = max([max_delta] + [d for _, d in refined])
             new_walks = sum(1 for by_const in seen.values() if const.name in by_const) - walked_before
