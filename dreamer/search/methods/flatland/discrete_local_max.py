@@ -601,14 +601,16 @@ def parallel_micro_climb(
     :param merge_converged: merge climbs that enter Phase B at the same center and score (default ``True``;
         never changes the result).
     :param schedule: ``'rounds'`` or ``'async'``; ``None`` (default) reads ``search.MICRO_CLIMB_SCHEDULE``.
-        Never changes the result.
-    :param report: optional dict, filled with ``schedule``, ``steps`` (climb steps taken), ``evaluations``
+        Without a *pool* the round schedule runs (serial walks: nothing to overlap).  Never changes the result.
+    :param report: optional dict, filled with ``schedule`` (the one that ran), ``steps`` (climb steps taken), ``evaluations``
         (candidates requested), ``rounds`` (round schedule only) and ``merges`` (``{merged climb: leader}``).
     :raises ValueError: For an unknown schedule.
     :return: refined ``(z, delta)`` per anchor, aligned with *anchors*.
     """
     from dreamer.utils import monitoring
     schedule = _resolve_schedule(schedule)
+    if pool is None:
+        schedule = "rounds"               # serial evaluation: one walk at a time, nothing to overlap
     node = monitoring.progress()          # the caller's "micro-climb shard … " node, if any
     climbs = [_Climb(z, delta) for z, delta in anchors]
     # (primitive center, δ) -> index of the first climb that entered Phase B there.
