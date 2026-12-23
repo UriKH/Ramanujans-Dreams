@@ -40,9 +40,9 @@ if __name__ == '__main__':
         extraction={
             # In this case this indicates usage of pFq symmetries utilization to reduce the number of shards
             'IGNORE_DUPLICATE_SEARCHABLES': True,
-            #   'auto'      -- try exact (lrs + MILP), fall back to heuristic on timeout (DEFAULT)
+            #   'heuristic' -- ray-shooting only, seconds even on big CMFs (DEFAULT)
+            #   'auto'      -- try exact (lrs + MILP), fall back to heuristic on timeout
             #   'exact'     -- lrs + MILP only; raises on failure
-            #   'heuristic' -- ray-shooting only (Best for high dimensional CMFs)
             #   'legacy'    -- brute-force lattice scan
             'STRATEGY': 'heuristic',
             # Under 'auto': exact extractor gets EXACT_TIMEOUT_SECONDS before

@@ -126,7 +126,7 @@ with its direction.
 
 | Field | Meaning |
 |-------|---------|
-| `NUM_TRAJECTORIES_FROM_DIM` | `lambda dim: int(...)` — how many trajectories to sample per shard. |
+| `NUM_TRAJECTORIES_FROM_DIM` | `dim -> int` — trajectories for the whole direction space of that dimension; each shard samples its volume share (at least 5). |
 | `IDENTIFY_THRESHOLD` | Minimum identified-fraction to keep a shard (`-1` disables filtering). Independent of the objective — identification is always a prerequisite; the shard is then *ranked* by `system.OPTIMIZATION_OBJECTIVE`. |
 | `SAMPLING_METHOD` | `'pt'` / `'discrete'` / `'raycast'` — sampler for analysis (independent of the search sampler). |
 | `STORE_TRAJECTORIES_SEPARATELY` | Write analysis records to their own store instead of the shared one. |
@@ -141,7 +141,7 @@ The largest category. Shared knobs plus one block per optimiser
 |-------|---------|
 | `GLOBAL_SEED` | Master RNG seed for all samplers + search methods. |
 | `DEFAULT_USES_INV_T` | Global walk type: `True` (default) = type 1 (`W^-T`), `False` = type 2 (`W`). A CMF's own `use_inv_t=True/False` overrides it for that CMF; `use_inv_t=None` follows it at walk time (see the [loading README](../loading/README.md)). Part of the fingerprints, as the row's resolved walk type. A type-2 `pFq` / `MeijerG` is walked as type 1 on its formal-adjoint CMF; rows keep the type-2 coordinates under `type2`. |
-| `NUM_TRAJECTORIES_FROM_DIM` | Trajectory count per shard during search. |
+| `NUM_TRAJECTORIES_FROM_DIM` | The same for the hedgehog search (whole-space count, scaled by each shard's volume share). |
 | `DEPTH_FROM_TRAJECTORY_LEN` | Walk depth as a function of trajectory length + dimension (default: between 1000 and 1500; shorter trajectories walk deeper). |
 | `CONSTANT_NO_DIGITS_HIGH_RES` / `MAX_CONSTANT_RESOLUTION` | Precision of the constant for δ: starts at `HIGH_RES` digits (10 000) and doubles until the estimate's error is clearly larger than the constant's rounding, up to `MAX_CONSTANT_RESOLUTION` (1 000 000). Long trajectories need ~10⁵ digits; constants are evaluated with FLINT's arb, so this is cheap (ζ(3) at 10⁶ digits ≈ 0.4 s, 20 MB). |
 | `MAX_CONSTANT_CACHE_MB` | Memory (MB, default 50) a constant may leave in mpmath's caches. Only constants arb cannot evaluate use mpmath, which keeps ≈ 0.42 MB·(digits/1000)² per precision and never frees it. Above `1000·√(MB/0.42)` digits (50 MB → ~10 900; 20 MB → ~6 900; 0 = always) RD logs a warning and frees those caches after the evaluation. Limits what stays after the call, not the peak during it; values are unchanged. |
