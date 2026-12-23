@@ -248,3 +248,33 @@ class TestKicks:
             else:
                 assert m.diagnostics["kicks"] == 0
                 assert set(starts) == {"seed"}
+
+
+class TestBasinsAndReservoir:
+    def test_second_seed_in_the_same_basin_merges(self, shard3, cmf3, monkeypatch):
+        """One smooth peak, several seeds: a later local search reaches a ray an earlier one went through and ends
+        there (merged), with no re-climb; SPSA_MERGE_BASINS=False climbs every seed to the end."""
+        geom = FlatlandGeometry(shard3)
+        syms = list(cmf3.matrices.keys())
+        for merge in (True, False):
+            land = Landscape(geom, peak=[1, 2, 2], width=0.8)
+            _install(monkeypatch, land)
+            _reservoir(monkeypatch, syms, [[7, 0, 1], [6, 1, 1], [7, 1, 0], [5, 0, 2]])
+            _cfg(monkeypatch, SPSA_WALK_BUDGET=0, SPSA_KICKS=0, SPSA_MERGE_BASINS=merge)
+            m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+            merged = [lm["merged"] for lm in m.diagnostics["local_maxima"]]
+            assert len(merged) >= 2
+            assert any(merged) is merge
+
+    def test_reservoir_seeds_are_walked_as_one_batch_best_first(self, shard3, cmf3, monkeypatch):
+        """Reservoir seeds are evaluated SPSA_BATCH_SIZE at a time in one batch, and the best of them is used first."""
+        geom = FlatlandGeometry(shard3)
+        syms = list(cmf3.matrices.keys())
+        land = Landscape(geom, peak=[1, 2, 2], width=0.3)
+        _install(monkeypatch, land)
+        vecs = [[7, 0, 1], [0, 7, 1], [1, 0, 7], [1, 2, 2], [5, 1, 1], [1, 5, 1]]
+        _reservoir(monkeypatch, syms, vecs)
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=30, SPSA_KICKS=0, SPSA_BATCH_SIZE=6)
+        m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert land.batches[0] == 6
+        assert m.diagnostics["seeds"][0] == _real(geom, geom.to_flatland(Position(dict(zip(syms, [1, 2, 2])))))
