@@ -26,6 +26,11 @@ Coverage:
   - Rows (real 2F1 log(2) SA run, 3 shards, 2 at a time, micro-climb on): byte-identical with elastic on (and cores
     really lent), off, and sequentially.
   - Parent watchdog: a worker whose parent died before the watchdog started still exits (bug found here).
+  - Review 2026-12-23 (``context/investigations/search_speed/review/parallelism/``): a memory shrink gives the
+    borrowed cores back only after the old workers exited and runs at most workers + 1 tasks on the old executor
+    (F1); the first grant is the fair share (F6); an idle pool returns borrowed cores while open, after its extra
+    workers exited (F4); a SIGKILLed shard's key is closed only after its orphaned workers — one stuck in a
+    GIL-holding C call — are gone (F3).
 
 The cross-process stress test runs 3 rounds by default; ``RD_ELASTIC_STRESS_ROUNDS=N`` runs N.
 """
@@ -473,6 +478,170 @@ class TestElasticPool:
             ec.uninstall()
 
 
+def _wait_borrowed(pool, handles, n, timeout=30.0):
+    """Drive the pool (``ready()`` is a wait point) until it borrowed *n* cores and runs that many processes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        [h.ready() for h in handles]
+        procs = getattr(pool._executor, "_processes", None) or {}
+        if pool.borrowed >= n and sum(1 for p in procs if _live(p)) >= pool._processes:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"pool did not borrow {n} cores (borrowed {pool.borrowed})")
+
+
+class TestShrinkWithBorrowedCores:
+    """Review 2026-12-23, F1: a memory shrink gave the borrowed cores back *before* the old executor's workers (own
+    + borrowed) had stopped, and that executor first ran every task of its call queue (sized for the elastic
+    ceiling, K×W+1, none cancellable).  Another shard borrowed the returned cores meanwhile: more than K×W live
+    workers (R47), and the shrink came late."""
+
+    @pytest.fixture
+    def two_shards(self, monkeypatch):
+        """K = 3, W = 2 (K×W = 6): shard A (this process) and shard B open, one slot finished (2 spare cores)."""
+        monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 0.0)
+        monkeypatch.setattr(sys_config, "MEMORY_AWARE_WORKERS", False)
+        b = ec.SpareCoreBudget(slots=3, cores_per_slot=2)
+        for k in ("A", "B"):
+            b.open(k)
+        b.set_running(2)
+        ec.install(ec.ElasticClient(b, "A", 0.0, max_extra=4))
+        yield b
+        ec.uninstall()
+
+    def test_cores_come_back_only_after_the_old_workers_exit(self, two_shards):
+        """While A shrinks, B keeps borrowing: A's live workers + B's 2 own + B's borrowed never exceed 6."""
+        from dreamer.utils.resilient_pool import ResilientPool
+        b = two_shards
+        pool = ResilientPool(2, name="A", elastic=True)
+        try:
+            rs = [pool.apply_async(_sleep_pid, (1.0,)) for _ in range(24)]
+            _wait_borrowed(pool, rs, 2)
+            old_pids = list(pool._executor._processes)
+            th = threading.Thread(target=pool._shrink_drain, args=(1, 0.0))
+            th.start()
+            b_held, over = 0, []
+            while th.is_alive():
+                b_held += b.acquire("B", 2)
+                new = [] if pool._executor is None else list(getattr(pool._executor, "_processes", None) or {})
+                a_live = sum(1 for p in set(old_pids) | set(new) if _live(p))
+                if a_live + 2 + b_held > 6:
+                    over.append((a_live, b_held))
+                time.sleep(0.02)
+            th.join()
+            assert not over, f"(A live, B borrowed) above K×W = 6: {over[:5]}"
+            b_held += b.acquire("B", 2)
+            assert b_held == 2                       # the cores did come back, after the drain
+            assert sorted(r.get() > 0 for r in rs) == [True] * 24
+        finally:
+            pool.close()
+            pool.join()
+
+    def test_old_executor_runs_only_its_running_tasks(self, two_shards):
+        """The old executor runs at most its workers + 1 tasks during the drain (was: up to K×W+1 more)."""
+        from dreamer.utils.resilient_pool import ResilientPool
+        pool = ResilientPool(2, name="A", elastic=True)
+        try:
+            rs = [pool.apply_async(_sleep_pid, (0.5,)) for _ in range(30)]
+            _wait_borrowed(pool, rs, 2)
+            t_end = time.time() + 2.0                # steady state: the executor took all it will take
+            while time.time() < t_end:
+                [r.ready() for r in rs]
+                time.sleep(0.02)
+            old_pids = set(pool._executor._processes)
+            done_before = sum(1 for r in rs if r._task.done or (r._task.future is not None and r._task.future.done()))
+            workers = pool._processes
+            pool._shrink_drain(1, 0.0)
+            pids = [r.get() for r in rs]
+            ran_in_drain = sum(1 for p in pids if p in old_pids) - done_before
+            assert ran_in_drain <= workers + 2, (ran_in_drain, workers)   # + 1 queued, + 1 for the count's race
+            assert pool._processes == 1 and pool.borrowed == 0
+        finally:
+            pool.close()
+            pool.join()
+
+
+class TestFirstBorrow:
+    """Review 2026-12-23, F6: the backlog was measured at the first submit beyond the workers (1 during a burst), so
+    the first grant was 1 core and the pool ramped one grant per interval.  The first grant is now sized by the
+    backlog seen when the owner waits, up to the budget's fair share."""
+
+    def test_first_grant_is_the_fair_share(self, elastic_budget, monkeypatch):
+        """4 spare cores, one running shard (fair share 4), 30 queued tasks, one grant per minute: it gets 4."""
+        from dreamer.utils.resilient_pool import ResilientPool
+        monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 60.0)
+        b, _c = elastic_budget
+        with ResilientPool(2, elastic=True, name="eval pool") as pool:
+            rs = [pool.apply_async(_sleep_pid, (0.1,)) for _ in range(30)]
+            [r.get() for r in rs]
+            assert pool.borrows == 1 and pool.borrowed == 4, (pool.borrows, pool.borrowed)
+        assert b.snapshot()["held_total"] == 0
+
+
+def _live_pool_pids(pool):
+    return [p for p in (getattr(pool._executor, "_processes", None) or {}) if _live(p)]
+
+
+class TestIdleGiveBack:
+    """Review 2026-12-23, F4: a pool gave borrowed cores back only when it closed, shrank or lost a worker, so the
+    first shard with a backlog kept every spare core idle through its serial phases.  Now a pool whose in-flight
+    tasks stay at or below its own worker count for ``system.POOL_BORROW_IDLE_S`` returns them (its extra workers
+    exit after their current task), also while nobody calls the pool."""
+
+    def test_default(self):
+        assert sys_config.POOL_BORROW_IDLE_S == 10.0
+
+    def test_idle_pool_returns_borrowed_cores_while_open(self, elastic_budget, monkeypatch):
+        """After a burst (4 borrowed) and 0.3 s without a backlog the cores go back while the pool stays open, its
+        extra workers exit, and the next burst borrows again."""
+        from dreamer.utils.resilient_pool import ResilientPool
+        monkeypatch.setattr(sys_config, "POOL_BORROW_IDLE_S", 0.3, raising=False)
+        b, c = elastic_budget
+        pool = ResilientPool(2, elastic=True, name="eval pool")
+        try:
+            list(pool.imap_unordered(_sleep_pid, [0.1] * 40))
+            assert pool.borrows >= 1
+            deadline = time.time() + 15
+            while time.time() < deadline and (b.snapshot()["held_total"] or len(_live_pool_pids(pool)) > 2):
+                time.sleep(0.05)                     # nobody calls the pool meanwhile
+            assert b.snapshot()["held_total"] == 0 and c.held == 0 and pool.borrowed == 0
+            assert pool._processes == 2 and len(_live_pool_pids(pool)) <= 2
+            assert sorted(pool.imap_unordered(_sleep_pid, [0.1] * 40)) and pool.borrowed > 0   # borrows again
+        finally:
+            pool.close()
+            pool.join()
+        assert b.snapshot()["held_total"] == 0
+
+    def test_cores_go_back_only_after_the_extra_workers_exit(self, elastic_budget, monkeypatch):
+        """Every give-back happens when the pool's live workers already fit the cores it keeps; tasks still
+        running meanwhile finish normally."""
+        from dreamer.utils.resilient_pool import ResilientPool
+        monkeypatch.setattr(sys_config, "POOL_BORROW_IDLE_S", 0.3, raising=False)
+        b, c = elastic_budget
+        pool = ResilientPool(2, elastic=True, name="eval pool")
+        seen = []
+        real = c.give_back
+
+        def spy(n):
+            seen.append((len(_live_pool_pids(pool)), pool._requested + c.held - n))
+            return real(n)
+        c.give_back = spy
+        try:
+            list(pool.imap_unordered(_sleep_pid, [0.1] * 40))
+            assert pool.borrowed == 4
+            rs = [pool.apply_async(_sleep_pid, (1.0,)) for _ in range(2)]    # 2 <= own workers: idle condition
+            time.sleep(2.0)
+            assert [r.get() > 0 for r in rs] == [True, True] and pool.deaths == 0
+            deadline = time.time() + 15
+            while time.time() < deadline and b.snapshot()["held_total"]:
+                time.sleep(0.05)
+            assert b.snapshot()["held_total"] == 0 and seen
+            assert all(live <= keep for live, keep in seen), seen
+        finally:
+            pool.close()
+            pool.join()
+
+
 # ---------------------------------------------------------------------------
 # run_shards end to end with synthetic tasks (module-level: shard processes import this module)
 # ---------------------------------------------------------------------------
@@ -618,6 +787,63 @@ def test_sigkilled_shard_returns_its_borrowed_cores(tmp_path, fast_borrow):
                                          for p in orphans):
         time.sleep(0.2)
     assert not any(psutil.pid_exists(p) and psutil.Process(p).status() != psutil.STATUS_ZOMBIE for p in orphans)
+
+
+def _hold_the_gil(marker_dir):
+    """An eval task stuck in one long C call that holds the GIL (as a long python-flint call can): the worker's
+    parent watchdog thread cannot run, so the worker outlives its dead shard process."""
+    open(os.path.join(marker_dir, f"stuck-{os.getpid()}"), "w").close()
+    return sum(range(10 ** 13))
+
+
+def _stuck_pids(marker_dir):
+    return [int(os.path.basename(p)[len("stuck-"):]) for p in glob.glob(os.path.join(marker_dir, "stuck-*"))]
+
+
+def task_orphan(sid, marker_dir):
+    """First attempt: start a GIL-holding eval task, then SIGKILL this shard process.  Second attempt: record
+    whether that orphaned worker still lives."""
+    from dreamer.utils.resilient_pool import ResilientPool
+    first = not os.path.exists(os.path.join(marker_dir, f"{sid}.attempt"))
+    with open(os.path.join(marker_dir, f"{sid}.attempt"), "a") as f:
+        f.write("x")
+    if first:
+        pool = ResilientPool(int(config.system.TOTAL_CORES), initializer=_watchdog_init, initargs=(marker_dir,),
+                             elastic=True, name="eval pool")
+        pool.apply_async(_hold_the_gil, (marker_dir,))
+        deadline = time.time() + 60
+        while not _stuck_pids(marker_dir) and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)                            # well inside the C call
+        os.kill(os.getpid(), signal.SIGKILL)
+    alive = [p for p in _stuck_pids(marker_dir) if _live(p)]
+    with open(os.path.join(marker_dir, f"{sid}.orphans"), "w") as f:
+        f.write("alive" if alive else "gone")
+    return sid
+
+
+@pytest.mark.timeout(240)
+def test_killed_shard_reclaims_only_after_its_workers_are_gone(tmp_path, fast_borrow, monkeypatch):
+    """Review 2026-12-23, F3: a SIGKILLed shard's key was closed (its cores reused, the shard restarted) while its
+    orphaned eval workers still ran — a worker in a long GIL-holding C call cannot run its parent watchdog.  The
+    scheduler now waits for the dead shard's workers (bounded) and SIGKILLs stragglers before it closes the key."""
+    from dreamer.search.searchers import shard_concurrency as sc
+    from dreamer.search.searchers.shard_concurrency import ShardPlan, run_shards
+    monkeypatch.setattr(sc, "ORPHAN_WAIT_S", 1.0, raising=False)
+    plan = ShardPlan(concurrent=2, workers_per_shard=1, memory_mb_per_shard=None)
+    jobs = [("victim", ("victim", str(tmp_path))), ("s0", ("s0", str(tmp_path)))]
+    try:
+        assert run_shards(task_orphan, jobs, plan) == {"victim": "ok", "s0": "ok"}
+        assert open(tmp_path / "victim.attempt").read() == "xx"
+        assert _stuck_pids(str(tmp_path))
+        assert open(tmp_path / "victim.orphans").read() == "gone"
+        assert sc.LAST_ELASTIC_SNAPSHOT["held_total"] == 0
+    finally:
+        for p in _stuck_pids(str(tmp_path)):        # never leave a CPU burner behind (before the fix)
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
