@@ -646,9 +646,11 @@ def _log2_setup(monkeypatch):
 
 
 @pytest.mark.timeout(600)
-def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("schedule", ["rounds", "async"])
+def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch, schedule):
     """A real micro-climb (2F1 log(2) shard, after a short SA) on an elastic eval pool of 2 workers with 4 spare
-    cores: its wide batches borrow, the pool grows beyond 2, and its walks run on more than 2 processes."""
+    cores: its wide batches borrow, the pool grows beyond 2, and its walks run on more than 2 processes — with the
+    round schedule (batches by ``imap_unordered``) and the asynchronous one (R91, walk by walk by ``apply_async``)."""
     from dreamer.search.methods.flatland.geometry import FlatlandGeometry
     from dreamer.search.methods.flatland.parallel_eval import make_shared_eval_pool
     from dreamer.search.searchers.annealing_mod import run_annealing_shard
@@ -659,6 +661,7 @@ def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)
     monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 0.0)
+    monkeypatch.setattr(config.search, "MICRO_CLIMB_SCHEDULE", schedule)
     shard = shards[0]
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", False)
     run_annealing_shard(shard, [l2], True)                    # rows to climb from (no elastic client installed)
@@ -675,12 +678,20 @@ def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch):
         pool, manager = make_shared_eval_pool(shard, start, 0)
         used = set()
         real_imap = pool.imap_unordered
+        real_apply = pool.apply_async
 
         def spy(fn, it, chunksize=1):
             for res in real_imap(fn, it, chunksize):
                 used.update(pool.monitor_info()["pids"])
                 yield res
+
+        def spy_apply(fn, args=(), *a, **kw):
+            """The asynchronous micro-climb (R91, default schedule) submits walk by walk."""
+            handle = real_apply(fn, args, *a, **kw)
+            used.update(pool.monitor_info()["pids"])
+            return handle
         pool.imap_unordered = spy
+        pool.apply_async = spy_apply
         try:
             mcf.finalize_best_trajectories(
                 shard=shard, identified_consts=[l2], geom=FlatlandGeometry(shard), start=start, eval_pool=pool,
