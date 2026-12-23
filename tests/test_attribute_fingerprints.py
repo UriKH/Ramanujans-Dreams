@@ -388,16 +388,23 @@ OLD_LADDER, OLD_DIGITS = (1000, 2000, 4000), 1000      # the kite job of 2026-12
 NEW_LADDER, NEW_DIGITS = (800, 1600, 3200), 800        # R85 scope 1–3 (δ at 1000, digits at the fit depth)
 
 
-def _depth_row(monkeypatch, ladder, digits, identified=True, depth=1000, walk_type=None, at="fit"):
+LOW_PRECISION = "low precision identification"
+
+
+def _depth_row(monkeypatch, ladder, digits, identified=True, depth=1000, walk_type=None, at="fit", reason=None):
     """A stored Tier-1 row written under ``DEPTH_LADDER = ladder`` / ``REQUIRED_DIGITS = digits`` /
-    ``REQUIRED_DIGITS_AT = at`` (config restored)."""
+    ``REQUIRED_DIGITS_AT = at`` (config restored).  ``identify_reason``: *reason*, by default 'identified' for an
+    identified row and 'low precision identification' (the only unidentified reason the dominance rule covers) for
+    an unidentified one."""
+    if reason is None:
+        reason = "identified" if identified else LOW_PRECISION
     with monkeypatch.context() as m:
         m.setattr(config.identification, "DEPTH_LADDER", tuple(ladder))
         m.setattr(config.identification, "REQUIRED_DIGITS", digits)
         m.setattr(config.identification, "REQUIRED_DIGITS_AT", at)
         fp = tier1_fingerprint(depth, walk_type)
-        return {"delta": 0.2, "identified": identified, "config_fingerprint": str(fp),
-                "tier1_depth": fp.depth_record()}
+        return {"delta": 0.2 if identified else float("-inf"), "identified": identified, "identify_reason": reason,
+                "config_fingerprint": str(fp), "tier1_depth": fp.depth_record()}
 
 
 @pytest.fixture
@@ -612,9 +619,10 @@ class TestWhereDigitsAreCounted:
     def test_counting_depths_follow_the_delta_factor(self):
         """depth_dominates uses round(factor·N) as the pipeline does."""
         stored = {"depth_ladder": [1000], "required_digits": 1000, "required_digits_at": "fit"}
-        assert af.depth_dominates(stored, (800,), 1000, False, required_digits_at="delta", delta_depth_factor=1.25)
+        assert af.depth_dominates(stored, (800,), 1000, False, required_digits_at="delta", delta_depth_factor=1.25,
+                                  identify_reason=LOW_PRECISION)
         assert not af.depth_dominates(stored, (800,), 1000, False, required_digits_at="delta",
-                                      delta_depth_factor=1.5)
+                                      delta_depth_factor=1.5, identify_reason=LOW_PRECISION)
         assert af.depth_dominates(stored, (800,), 1000, True, required_digits_at="delta", delta_depth_factor=1.5)
 
 
@@ -627,3 +635,46 @@ def test_dto_round_trips_tier1_depth():
                         direction=(1,), config_fingerprint="f", tier1_depth=rec)
     back = TrajectoryDTO.from_dict(json.loads(dto.to_json_line()))
     assert back.tier1_depth == rec and "tier1_depth" not in back.extra
+
+
+class TestOnlyLowPrecisionRowsDominate:
+    """Review 2026-12-23, finding 4: the digit-bar argument of :func:`depth_dominates` for an unidentified row covers
+    only ``low precision identification`` (no form held the bar).  Other unidentified outcomes (a singular step between
+    the current δ depth and the row's deeper walk, a held-out failure, no convergence, no form, a frozen walk…) do not
+    improve steadily with depth: such rows are compared strictly.  Cases from the review's ``r85_dominance.py``."""
+
+    OTHER_REASONS = ("walk failed", "frozen walk", "held-out check failed", "not converging", "no form",
+                     "sub-exponential convergence (top eigenvalue tie)", None)
+
+    def test_reason_constant_matches_the_pipeline(self):
+        from dreamer.utils.identification.pipeline import Reason
+        assert af.LOW_PRECISION_REASON == Reason.LOW_PRECISION.value == LOW_PRECISION
+
+    @pytest.mark.parametrize("ladder, at", [((1600, 3200, 6400), "delta"), (OLD_LADDER, "fit")])
+    def test_low_precision_rows_of_a_deeper_ladder_stay_fresh(self, monkeypatch, delta_defaults, ladder, at):
+        row = _depth_row(monkeypatch, ladder, 1000, identified=False, at=at, reason=LOW_PRECISION)
+        assert tier1_is_fresh(row, 1000)
+
+    @pytest.mark.parametrize("reason", OTHER_REASONS)
+    @pytest.mark.parametrize("ladder, at", [((1600, 3200, 6400), "delta"), (OLD_LADDER, "fit")])
+    def test_other_unidentified_rows_are_strict(self, monkeypatch, delta_defaults, ladder, at, reason):
+        row = _depth_row(monkeypatch, ladder, 1000, identified=False, at=at, reason=reason)
+        if reason is None:
+            row.pop("identify_reason")
+        assert not tier1_is_fresh(row, 1000), reason
+        stored = row["tier1_depth"]
+        assert not af.depth_dominates(stored, DEFAULT_LADDER, 1000, False, required_digits_at="delta",
+                                      identify_reason=reason)
+
+    @pytest.mark.parametrize("reason", OTHER_REASONS)
+    def test_same_fingerprint_is_still_fresh(self, monkeypatch, delta_defaults, reason):
+        """The strict comparison is unchanged: a row written under the current settings is fresh whatever its
+        reason."""
+        row = _depth_row(monkeypatch, DEFAULT_LADDER, DEFAULT_DIGITS, identified=False, at="delta", reason=reason)
+        assert tier1_is_fresh(row, 1000)
+
+    @pytest.mark.parametrize("ladder, at", [((1600, 3200, 6400), "delta"), (OLD_LADDER, "fit")])
+    def test_identified_rows_of_a_deeper_ladder_stay_fresh(self, monkeypatch, delta_defaults, ladder, at):
+        """An identified row: its form held ≥ R digits and its δ was read deeper (user 2026-12-23: "bigger delta =
+        more accuracy")."""
+        assert tier1_is_fresh(_depth_row(monkeypatch, ladder, 1000, identified=True, at=at), 1000)

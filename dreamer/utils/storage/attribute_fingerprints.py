@@ -41,8 +41,9 @@ fingerprint of every other Tier-1 input (walk depth, walk type, other knobs incl
 base and its depth knobs dominate the current ones (:func:`depth_dominates`): at
 least as many rungs, each rung ≥ the current rung, ``REQUIRED_DIGITS`` ≥ the
 current one, an identified row counted at the fit depth or both at the δ depth,
-and — for an unidentified row — digits counted at least as deep and no stricter
-digit bar per counted step at any rung.  User 2026-12-23: "REQUIRED_DIGITS
+and — for an unidentified row, only with reason ``low precision identification``
+— digits counted at least as deep and no stricter digit bar per counted step at
+any rung (other unidentified reasons do not improve steadily with depth: strict).  User 2026-12-23: "REQUIRED_DIGITS
 should not make rows invalidated if they were computed for a deeper depth than
 what will be computed now: bigger delta = more accuracy."  Rows written before
 this field existed carry only the hash and are compared strictly.
@@ -452,8 +453,14 @@ def _counting_depths(ladder, at: str, delta_depth_factor: float) -> Optional[Lis
     return None
 
 
+#: ``identification.pipeline.Reason.LOW_PRECISION`` (kept as a string: this module does not import the pipeline): the
+#: only unidentified outcome :func:`depth_dominates` covers.
+LOW_PRECISION_REASON = "low precision identification"
+
+
 def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits: int, identified: bool,
-                    required_digits_at: str = "fit", delta_depth_factor: float = 1.25) -> bool:
+                    required_digits_at: str = "fit", delta_depth_factor: float = 1.25,
+                    identify_reason: Optional[str] = None) -> bool:
     """
     Whether a row identified with the stored depth knobs is at least as accurate as one identified now (R85).
 
@@ -470,7 +477,11 @@ def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits
       per counted step is not stricter, counted at least as deep): a form's digits grow about linearly with the depth
       minus a fixed offset, so a form holding ``R`` digits at ``C_i`` holds ≥ ``R · C'_i / C_i ≥ R'`` at ``C'_i`` — had
       the current settings identified the trajectory, the row's settings would have too.  Without this, a higher bar
-      (or one counted shallower) could hide a form the current settings accept.
+      (or one counted shallower) could hide a form the current settings accept.  This argument covers only the
+      reason ``low precision identification`` (no form held the bar): any other unidentified outcome (walk failed,
+      e.g. a singular step between the current and the row's depths; frozen walk; held-out check failed; not
+      converging; no form; …) does not improve steadily with depth, so such a row (or one without a reason) is
+      compared strictly (False here).
 
     A stored entry without ``required_digits_at`` (written before R85 scope 4) was counted at the fit depth.
 
@@ -480,8 +491,12 @@ def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits
     :param identified: Whether the row is identified.
     :param required_digits_at: Current ``identification.REQUIRED_DIGITS_AT``.
     :param delta_depth_factor: Current ``identification.DELTA_DEPTH_FACTOR``.
-    :return: Whether the row dominates (False for a malformed entry or an unknown mode).
+    :param identify_reason: The row's ``identify_reason`` (used only when it is not identified).
+    :return: Whether the row dominates (False for a malformed entry, an unknown mode, or an unidentified row whose
+        reason is not :data:`LOW_PRECISION_REASON`).
     """
+    if not identified and identify_reason != LOW_PRECISION_REASON:
+        return False
     try:
         ladder = [int(d) for d in stored["depth_ladder"]]
         digits = int(stored["required_digits"])
@@ -531,7 +546,7 @@ def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
     return (stored.get("base_fingerprint") == current_fp.base
             and depth_dominates(stored, current_fp.depth_ladder, current_fp.required_digits,
                                 bool(record.get("identified")), current_fp.required_digits_at,
-                                current_fp.delta_depth_factor))
+                                current_fp.delta_depth_factor, record.get("identify_reason")))
 
 
 def tier1_is_fresh(record: Optional[dict], walk_depth: Optional[int],
