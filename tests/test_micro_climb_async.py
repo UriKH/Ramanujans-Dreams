@@ -506,7 +506,7 @@ def _real_ctx(shard, sink):
 class TestRealCMF:
     def test_log2_async_equals_rounds(self, log2_shard):
         """Real walks (inline, results ready in random order): same refined (z, δ) per anchor and the same rows."""
-        anchors_z = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (2, 1, 1), (1, 2, 1)]
+        anchors_z = [(0, 0, 1), (0, 1, 2), (1, 0, 3), (0, 2, 3), (1, 1, 2), (2, 1, 3)]
         out = {}
         for schedule, seed in (("rounds", 0), ("async", 1), ("async", 2)):
             sink = []
@@ -571,7 +571,7 @@ def _climb_on_pool(plane, pool, schedule, anchors):
     res = dlm.parallel_micro_climb(
         [(np.asarray(z, dtype=np.int64), _landscape_delta(z)) for z in anchors], geom=geom, eval_ctx=ctx,
         max_norm=25.0, traj_norm="l2", improve_threshold=1e-9, pool=pool, schedule=schedule)
-    tids = [d.trajectory_id for _, _, d in sink]
+    tids = [tuple(d.direction) for _, _, d in sink]           # the stub rows share one trajectory_id
     return [(tuple(int(v) for v in z), d) for z, d in res], tids
 
 

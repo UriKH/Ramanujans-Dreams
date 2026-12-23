@@ -351,6 +351,14 @@ class SearchConfig(Configurable):
                   "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
                   "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
     )
+    MICRO_CLIMB_SCHEDULE: str = field(
+        default="async",
+        metadata={"description": "How the tied climbs of a shard share the eval pool during the micro-climb (R91). "
+                  "'rounds': every round batches the candidates of all active climbs and waits for the slowest "
+                  "walk of the round. 'async': each climb takes its next step as soon as its own candidates are "
+                  "scored, so no climb waits for another climb's walks. Both give the same moves and results "
+                  "(merged climbs included) and walk each ray once; only the wall time differs."},
+    )
 
     # ============================== Genetic search — parallelism ==============================
     GA_NUM_EVAL_WORKERS: int = field(

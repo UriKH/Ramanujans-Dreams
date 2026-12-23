@@ -32,7 +32,7 @@ from dreamer.extraction.utils.fast_gcd import reduce_to_primitive
 from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.lattice import snap_to_trajectory
-from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
+from dreamer.search.methods.flatland.parallel_eval import AsyncRayEvaluator, evaluate_batch
 
 
 def orthogonal_neighbours(
@@ -476,6 +476,49 @@ def _advance_climb(
             c.phase = "A"                                    # re-certify the improver
 
 
+#: The two micro-climb schedules (``search.MICRO_CLIMB_SCHEDULE``); both give the same result.
+MICRO_CLIMB_SCHEDULES = ("rounds", "async")
+
+
+def _resolve_schedule(schedule: Optional[str]) -> str:
+    """
+    The micro-climb schedule to use.
+    :param schedule: ``'rounds'``, ``'async'``, or ``None`` for ``search.MICRO_CLIMB_SCHEDULE``.
+    :raises ValueError: For any other value.
+    :return: The schedule.
+    """
+    if schedule is None:
+        from dreamer.configs import config
+        schedule = getattr(config.search, "MICRO_CLIMB_SCHEDULE", "rounds")
+    if schedule not in MICRO_CLIMB_SCHEDULES:
+        raise ValueError(f"search.MICRO_CLIMB_SCHEDULE must be one of {MICRO_CLIMB_SCHEDULES}, got {schedule!r}")
+    return schedule
+
+
+def make_async_evaluator(eval_ctx: dict, pool) -> AsyncRayEvaluator:
+    """
+    The single-ray asynchronous evaluator the ``'async'`` schedule uses (a seam for tests and offline replays).
+    :param eval_ctx: Evaluation context.
+    :param pool: Per-shard eval pool or ``None``.
+    :return: An object with ``submit(z) -> (key, result | None)``, ``wait() -> [(key, result)]`` and ``pending()``.
+    """
+    return AsyncRayEvaluator(eval_ctx, pool)
+
+
+def _candidates(c: _Climb, geom: FlatlandGeometry, max_norm: float, traj_norm: str) -> List[np.ndarray]:
+    """
+    The rays a climb needs scored for its next step: its ±1 neighbours (phase A) or its resolution fan (phase B).
+    :param c: An active climb.
+    :param geom: Flatland geometry.
+    :param max_norm: Trajectory norm cap.
+    :param traj_norm: Norm of the length cap.
+    :return: The candidate rays.
+    """
+    if c.phase == "A":
+        return orthogonal_neighbours(c.center, geom, max_norm, traj_norm)
+    return resolution_probe_rays(c.center, geom, max_norm, traj_norm, c.visited)
+
+
 def parallel_micro_climb(
     anchors,
     *,
@@ -486,27 +529,40 @@ def parallel_micro_climb(
     improve_threshold: float,
     pool=None,
     merge_converged: bool = True,
+    schedule: Optional[str] = None,
+    report: Optional[dict] = None,
 ) -> List[Tuple[np.ndarray, float]]:
     """
-    Micro-climb many anchors concurrently — one saturated batch per round.
+    Micro-climb many anchors concurrently, sharing one walk cache and one eval pool.
 
     Semantically identical to calling :func:`discrete_micro_climb` on each anchor
     with its own fresh ``visited`` set: every climb's move depends only on its own
     candidates' δ (read from the shared walk cache ``eval_ctx['seen_trajectories']``),
     so interleaving the climbs changes only *scheduling*, not the result.
 
-    The win is core utilisation.  Each round unions the candidate rays of **all**
-    still-active climbs — their Phase-A ±1 neighbours or their Phase-B fans — into a
-    single :func:`evaluate_neighbours` call, so a shard with *N* tied bests dispatches
-    a few ~N×-wider batches instead of *N* separate thin ones (``2·d_flat`` at a
-    time), keeping every core busy.  :func:`evaluate_batch` de-duplicates shared rays
-    by trajectory id, so a ray on several climbs' frontiers is still walked once.
+    **Schedules** (``schedule``, default ``search.MICRO_CLIMB_SCHEDULE``):
+
+    * ``'rounds'`` — each round unions the candidate rays of **all** still-active climbs (their Phase-A ±1
+      neighbours or Phase-B fans) into one :func:`evaluate_neighbours` call and waits for all of it, so a shard
+      with *N* tied bests dispatches a few ~N×-wider batches instead of *N* thin ones.  A climb whose walks are
+      back still waits for the slowest walk of the round (kite walks take 1.5–25 s).
+    * ``'async'`` (R91) — each climb takes its next step as soon as its **own** candidates are scored.  The
+      candidates are requested one by one from :func:`make_async_evaluator` (an
+      :class:`~dreamer.search.methods.flatland.parallel_eval.AsyncRayEvaluator`): cached rays answer at once, new
+      ones are queued on the pool, and a ray already walking for another climb is joined, not walked again.
+      Whenever walks finish, every climb whose candidates are now complete advances (lowest index first) and
+      immediately queues its next candidates, so the pool's queue holds the frontier of every climb.  Each
+      climb's sequence of moves is the round schedule's, because a move is a function of the climb's own state
+      and its own candidates' δ only.
+
+    In both schedules a ray shared by several climbs is walked once (batch de-duplication / in-flight joining and
+    the shared cache).
 
     **Merging climbs that meet** (``merge_converged``).  Whenever a climb enters Phase B — after its first Phase A
-    or after re-certifying a Phase-B improver — at a center whose key ``(primitive center, δ)`` an earlier climb
-    already entered Phase B with (an earlier round, or the same round and a lower index), it stops and is
-    *merged*: its result is that earlier climb's (the *leader's*) result.  So Phase B runs once per distinct
-    local maximum instead of once per tie that reaches it.  The result equals the unmerged one, anchor by anchor:
+    or after re-certifying a Phase-B improver — at a center whose key ``(primitive center, δ)`` another climb
+    already entered Phase B with, it stops and is *merged*: its result is that other climb's (the *leader's*)
+    result.  So Phase B runs once per distinct local maximum instead of once per tie that reaches it.  The result
+    equals the unmerged one, anchor by anchor:
 
     1. From Phase-B entry on, a climb's moves depend only on its key and on its ``visited`` set.  The fan is built
        from ``reduce_to_primitive(center)`` (the same rays, in the same order, for both climbs); a move goes to
@@ -516,65 +572,157 @@ def parallel_micro_climb(
        increases, and every ray in its ``visited`` scored at most its center δ of that time plus
        ``improve_threshold`` (otherwise the climb would have moved to it or to a better ray).  The fan's first
        strict improver over the running best (the move rule) is therefore the same with or without those rays,
-       and an empty fan stops the climb just as a fan without improvers does.
+       and an empty fan stops the climb just as a fan without improvers does.  This holds for the rays of either
+       climb's ``visited``, since both have the same δ at the merge.
     3. Hence the merged climb would have made exactly the leader's moves from the merge point: it ends where the
        leader ends.  If the leader never moves again, the climb would have stopped at once, on its own center
        vector (it may be a multiple of the leader's, the same ray), which is what it keeps
        (:func:`_merged_results`).
 
-    Which climb leads depends only on the climbs' rounds and indices, and the result does not depend on the
-    leader at all, so determinism and order independence are kept.  Merging saves Phase-B fan construction and
-    the (cached) evaluations of the merged climbs; it saves no walk, because the shared walk cache already walks
-    each ray once.  ``merge_converged=False`` keeps the unmerged schedule (for tests and comparison).
+    **The leader without lockstep.**  The leader of a key is the climb that entered Phase B there *first*: in
+    ``'rounds'`` the earliest round, then the lowest index; in ``'async'`` the first in time (completions that
+    arrive together: lowest index first).  So under ``'async'`` *which* climb leads depends on walk timing — but by
+    1–3 the result of every climb is its own unmerged result whoever leads, so the returned list does not depend
+    on timing, and the set of rays walked does not either (a leader's and a follower's fans differ only by rays in
+    their ``visited`` sets, which are walked already).  A leader may itself merge later into another key; along
+    such a chain δ strictly increases (a climb re-enters Phase B only after a strict improvement), so chains end.
+    Merging saves Phase-B fan construction and the (cached) evaluations of the merged climbs; it saves no walk.
+    ``merge_converged=False`` keeps the unmerged schedule (for tests and comparison).
 
     :param anchors: iterable of ``(z, delta)`` start points (identified, in-cone).
     :param geom: flatland geometry (cone filter + norm + real mapping).
-    :param eval_ctx: evaluation context for :func:`evaluate_neighbours`.
+    :param eval_ctx: evaluation context for :func:`evaluate_neighbours` / :func:`make_async_evaluator`.
     :param max_norm: trajectory norm cap (lattice resolution radius).
     :param traj_norm: norm used for the length cap (``SEARCH_TRAJ_NORM``).
     :param improve_threshold: minimum δ gain for a move/ray to count as better.
-    :param pool: optional per-shard process pool for the batched walks.
+    :param pool: optional per-shard process pool for the walks.
     :param merge_converged: merge climbs that enter Phase B at the same center and score (default ``True``;
         never changes the result).
+    :param schedule: ``'rounds'`` or ``'async'``; ``None`` (default) reads ``search.MICRO_CLIMB_SCHEDULE``.
+        Never changes the result.
+    :param report: optional dict, filled with ``schedule``, ``steps`` (climb steps taken), ``evaluations``
+        (candidates requested), ``rounds`` (round schedule only) and ``merges`` (``{merged climb: leader}``).
+    :raises ValueError: For an unknown schedule.
     :return: refined ``(z, delta)`` per anchor, aligned with *anchors*.
     """
     from dreamer.utils import monitoring
+    schedule = _resolve_schedule(schedule)
     node = monitoring.progress()          # the caller's "micro-climb shard … " node, if any
     climbs = [_Climb(z, delta) for z, delta in anchors]
-    index_of = {id(c): i for i, c in enumerate(climbs)}
     # (primitive center, δ) -> index of the first climb that entered Phase B there.
     phase_b_leaders: dict = {}
-    rounds = 0
-    while True:
-        batch: List[np.ndarray] = []
-        plan: List[Tuple[_Climb, int, List[np.ndarray]]] = []
-        for c in climbs:
-            if c.done:
-                continue
-            if c.phase == "A":
-                cands = orthogonal_neighbours(c.center, geom, max_norm, traj_norm)
-            else:
-                cands = resolution_probe_rays(c.center, geom, max_norm, traj_norm, c.visited)
-            plan.append((c, len(batch), cands))
-            batch.extend(cands)
-        if not plan:                       # every climb has converged
-            break
-        results = evaluate_neighbours(batch, eval_ctx, pool) if batch else []
-        entered_b: List[int] = []
-        for c, start, cands in plan:
-            was_a = c.phase == "A"
-            _advance_climb(c, cands, results[start:start + len(cands)], geom, improve_threshold)
-            if was_a and c.phase == "B":
-                entered_b.append(index_of[id(c)])
-        if merge_converged:
-            for i in entered_b:                       # input order: the lowest index leads a same-round tie
-                c = climbs[i]
-                key = _phase_b_key(c)
-                leader = phase_b_leaders.setdefault(key, i)
-                if leader != i:
-                    c.leader, c.merge_key, c.done = leader, key, True
-        rounds += 1
+    merges: dict = {}
+    counts = {"steps": 0, "evaluations": 0, "rounds": 0}
+
+    def step(i: int, cands: List[np.ndarray], results: List[Tuple[float, bool]]) -> bool:
+        """Advance climb *i* by one step; return whether it entered Phase B (merging is the caller's)."""
+        c = climbs[i]
+        was_a = c.phase == "A"
+        _advance_climb(c, cands, results, geom, improve_threshold)
+        counts["steps"] += 1
+        return was_a and c.phase == "B"
+
+    def merge(i: int) -> None:
+        """Climb *i* just entered Phase B: merge it into the first climb that entered Phase B with its key."""
+        if not merge_converged:
+            return
+        c = climbs[i]
+        key = _phase_b_key(c)
+        leader = phase_b_leaders.setdefault(key, i)
+        if leader != i:
+            c.leader, c.merge_key, c.done = leader, key, True
+            merges[i] = leader
+
+    def progress(in_flight: Optional[int] = None) -> None:
         node.set(done=sum(1 for c in climbs if c.done))       # climbs converged / anchors
-        node.metric(round=rounds, active=sum(1 for c in climbs if not c.done),
-                    best=max((c.delta for c in climbs), default=None), batch=len(batch))
+        node.metric(steps=counts["steps"], active=sum(1 for c in climbs if not c.done),
+                    best=max((c.delta for c in climbs), default=None),
+                    **({"in_flight": in_flight} if in_flight is not None else {"round": counts["rounds"]}))
+
+    if schedule == "rounds":
+        while True:
+            batch: List[np.ndarray] = []
+            plan: List[Tuple[int, int, List[np.ndarray]]] = []
+            for i, c in enumerate(climbs):
+                if c.done:
+                    continue
+                cands = _candidates(c, geom, max_norm, traj_norm)
+                plan.append((i, len(batch), cands))
+                batch.extend(cands)
+            if not plan:                       # every climb has converged
+                break
+            results = evaluate_neighbours(batch, eval_ctx, pool) if batch else []
+            counts["evaluations"] += len(batch)
+            entered_b = [i for i, start, cands in plan
+                         if step(i, cands, results[start:start + len(cands)])]
+            for i in entered_b:                # input order: the lowest index leads a same-round tie
+                merge(i)
+            counts["rounds"] += 1
+            progress()
+    else:
+        _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm,
+                   make_async_evaluator(eval_ctx, pool))
+
+    if report is not None:
+        report.update(schedule=schedule, merges=dict(merges), **counts)
     return _merged_results(climbs)
+
+
+def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm, evaluator) -> None:
+    """
+    The ``'async'`` schedule of :func:`parallel_micro_climb`: every climb steps as soon as its own candidates are in.
+
+    :param climbs: The climbs (advanced in place).
+    :param step: ``step(i, cands, results) -> entered Phase B`` of :func:`parallel_micro_climb`.
+    :param merge: ``merge(i)`` for a climb that just entered Phase B.
+    :param progress: ``progress(in_flight)`` monitor update.
+    :param counts: Counters (``evaluations`` is updated here).
+    :param geom: Flatland geometry.
+    :param max_norm: Trajectory norm cap.
+    :param traj_norm: Norm of the length cap.
+    :param evaluator: ``submit`` / ``wait`` / ``pending`` evaluator (:func:`make_async_evaluator`).
+    :raises RuntimeError: If climbs wait for results while the evaluator has nothing pending (a broken evaluator).
+    """
+    waiting: dict = {}          # evaluator key -> [(climb index, candidate slot)]
+    open_steps: dict = {}       # climb index -> [cands, results, number of results still missing]
+
+    def launch(i: int) -> None:
+        """Request climb *i*'s candidates; advance it at once for as long as they are all known already."""
+        while not climbs[i].done:
+            cands = _candidates(climbs[i], geom, max_norm, traj_norm)
+            counts["evaluations"] += len(cands)
+            results: list = [None] * len(cands)
+            missing = 0
+            for k, z in enumerate(cands):
+                key, res = evaluator.submit(z)
+                if res is None:
+                    waiting.setdefault(key, []).append((i, k))
+                    missing += 1
+                else:
+                    results[k] = res
+            if missing:
+                open_steps[i] = [cands, results, missing]
+                return
+            if step(i, cands, results):
+                merge(i)
+
+    for i in range(len(climbs)):
+        launch(i)
+    while open_steps:
+        finished = evaluator.wait()
+        if not finished and not evaluator.pending():
+            raise RuntimeError("micro-climb: climbs wait for walks but the evaluator has none pending")
+        ready = []
+        for key, res in finished:
+            for i, k in waiting.pop(key, ()):
+                entry = open_steps[i]
+                entry[1][k] = res
+                entry[2] -= 1
+                if entry[2] == 0:
+                    ready.append(i)
+        for i in sorted(ready):                # completions that arrive together: lowest index first
+            cands, results, _ = open_steps.pop(i)
+            if step(i, cands, results):
+                merge(i)
+            launch(i)
+        progress(evaluator.pending())
