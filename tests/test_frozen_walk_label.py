@@ -107,3 +107,51 @@ def test_type_1_frozen_prefix_is_a_frozen_walk(screen, events):
     assert r.reason == Reason.FROZEN_WALK
     frozen = [e for e in events if e[0] == "frozen_walk"]
     assert len(frozen) == 1 and frozen[0][2]["rank"] == 1 and frozen[0][2]["pole_steps"] == [0]
+
+
+@pytest.fixture
+def warnings_logged(monkeypatch):
+    """Records the messages of the handler's plain ``Logger(...).log()`` calls."""
+    got = []
+    monkeypatch.setattr(ta.Logger, "log", lambda self: got.append(str(self.msg)))
+    return got
+
+
+def test_rank_0_walk_logs_one_frozen_event_and_no_normalise_warning(screen, events, warnings_logged):
+    """log2_3f2_wp#112 through the FLINT identification source: one ``frozen_walk`` event for the whole ladder (not one
+    per depth), and the plain "Could not normalize" warning is not printed for a frozen walk."""
+    h = _handler(3, 2, R(1, 2), (2, 1, 1, 2, 2), (-1, 8, -9, -9, 8), sp.log(2), 2)
+    assert h._identification().reason == Reason.FROZEN_WALK
+    assert len([e for e in events if e[0] == "frozen_walk"]) == 1
+    assert not [m for m in warnings_logged if "Could not normalize" in m]
+
+
+def test_no_normalisable_column_warns_once(screen, events, warnings_logged, monkeypatch):
+    """When no column can be normalised and the walk is not known to be frozen (rank not readable), the warning is
+    printed once per trajectory, not once per depth the identification asks for."""
+    monkeypatch.setattr(TrajectoryAttributesHandler, "_frozen_product_rank", lambda self, depth: None)
+    h = _handler(3, 2, R(1, 2), (2, 1, 1, 2, 2), (-1, 8, -9, -9, 8), sp.log(2), 2)
+    assert h._identification().reason == Reason.WALK_FAILED
+    assert len([m for m in warnings_logged if "Could not normalize" in m]) == 1
+    assert not [e for e in events if e[0] == "frozen_walk"]
+
+
+def test_frozen_prefix_lists_its_pole_steps_without_a_second_bad_steps_pass(screen, events, monkeypatch):
+    """Review 2026-12-23, finding 7: the pole steps in the ``frozen_walk`` event come from the prefix computation
+    itself; the bad steps (a symbolic det M(n) for type 1) are not computed a second time outside its time limit."""
+    from dreamer.utils import walk_start
+    calls = []
+    original = walk_start._bad_steps_of
+
+    def counted(*a, **k):
+        calls.append(1)
+        return original(*a, **k)
+
+    monkeypatch.setattr(walk_start, "_bad_steps_of", counted)
+    for args, wt in (((3, 2, R(1, 2), (2, 1, 1, 2, 2), (3, 5, 7, -2, -4), sp.log(2)), 2),
+                     ((3, 2, R(-1, 3), WALL, (2, 1, 1, 1, 3), sp.pi / sp.sqrt(3)), 1)):
+        h = _handler(*args, wt)
+        calls.clear()
+        assert h._try_prefix() is False
+        assert len(calls) == 1, wt
+        assert h._frozen_walk["pole_steps"] == [0]
