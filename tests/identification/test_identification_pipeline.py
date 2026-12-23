@@ -227,6 +227,32 @@ class TestRankSafeguardIncompleteDependences:
         search = pl._Search(ic, pl._members(sp.pi), [d], pl.IdentifySettings())
         assert search.accept((q, (p,)), 300) is None
 
+    def test_denominator_in_span_of_an_incomplete_d_is_kept(self):
+        """Kite shard 60dabb8e (4 of the 19 rows): q = (60,−60,0,−45) = 15·d with d = (4,−4,0,−3) the only dependence
+        found, so the kernel of [p; q; D] has α = 0 ("q·v → 0, the ratio diverges") — yet p·v/q·v holds π to 17 143
+        digits, because p lies in the same dependence plane.  Same column construction as above with q = d."""
+        import mpmath as mp
+        from dreamer.utils.identification.scoring import IntegerColumn
+        X, x = 10 ** 90, 10 ** 60
+        u1, d, p = (1, 2, 1, -6), (2, -1, 0, 0), (4, 4, 6, 3)          # d·u1 = p·u1 = 0
+        with mp.workdps(150):                                          # p·w = π·d·w with w = (x, 0, 0, y)
+            y = int(mp.nint(2 * x * mp.pi / 3 - 4 * x / 3))
+        ic = IntegerColumn([X * u + v for u, v in zip(u1, (x, 0, 0, y))], 1)
+        form = (p, d)
+        s = pl.score(ic, form, sp.pi, 200)
+        assert s.digits > 55 and pl.is_rational_limit_form(form, [d])
+        assert not pl.is_rational_limit_form(form, [d], column=ic, digits=s.digits)
+        assert pl._Search(ic, pl._members(sp.pi), [d], pl.IdentifySettings()).accept((d, (p,)), 300) is not None
+
+    def test_denominator_in_span_d_with_a_diverging_ratio_is_rejected(self):
+        """q·v → 0 while p·v does not: the ratio diverges (α = 0, holds no digit of L) — still rejected."""
+        from dreamer.utils.identification.scoring import IntegerColumn
+        X = 10 ** 90
+        ic = IntegerColumn([X * 1 + 3, X * 2 - 1, X * 1, X * -6 + 5], 1)   # d·a = 7 tiny, p = e_0 not ⊥ u1
+        form = ((1, 0, 0, 0), (2, -1, 0, 0))
+        s = pl.score(ic, form, sp.pi, 200)
+        assert pl.is_rational_limit_form(form, [(2, -1, 0, 0)], column=ic, digits=s.digits)
+
 
 class TestTunedForms:
     """Run-spec row #24 as a walk-type-1 ray (3F2(4), start (1,1,½,1,1), direction (1,1,0,0,0), L(2,χ₋₃) as its 3F2
