@@ -41,16 +41,28 @@ class ConfigManager:
         Override fields of several sections at once, e.g.
         ``config.configure(system={"CONSTANTS": ["pi"]}, search={"GLOBAL_SEED": 1})``.
         An unknown section name is logged as an error and skipped (not raised); field names are not validated
-        (``setattr`` on the section).
+        (``setattr`` on the section). Each changed section's values are then checked (``validate``); on a bad value
+        that section's fields are restored and the error is raised.
         :param overrides: ``section name -> {field name: value}``.
+        :raises ValueError: When a value is out of range (names the knob, the value and the allowed values).
         """
         from dreamer.utils.logger import Logger
         warned = False
         for section, values in overrides.items():
             cfg = getattr(self, section, None)
             if cfg is not None:
+                before = {key: getattr(cfg, key) for key in values if hasattr(cfg, key)}
                 for key, val in values.items():
                     setattr(cfg, key, val)
+                try:
+                    cfg.validate()
+                except ValueError:
+                    for key in values:
+                        if key in before:
+                            setattr(cfg, key, before[key])
+                        else:
+                            delattr(cfg, key)
+                    raise
             else:
                 Logger(
                     f'section {section} is not defined, try: {" / ".join(self.SECTION_ORDER)}',
@@ -62,6 +74,20 @@ class ConfigManager:
                         'Note that these are the builtin sections: ' + ', '.join(self.SECTION_ORDER),
                         Logger.Levels.exception
                     ).log()
+
+    def validate(self) -> List[str]:
+        """
+        Check every section (``Configurable.validate``); called at the start of ``System.run``, before any stage, so
+        a setting changed directly on a section (not through :meth:`configure`) also fails fast.
+        :raises ValueError: At the first bad value (names the knob, the value and the allowed values).
+        :return: The sections' warnings (``Configurable.config_warnings``), in section order.
+        """
+        warnings: List[str] = []
+        for name in self.SECTION_ORDER:
+            section = getattr(self, name)
+            section.validate()
+            warnings.extend(section.config_warnings())
+        return warnings
 
     def get_configurables(self) -> Dict[str, List[str]]:
         """
