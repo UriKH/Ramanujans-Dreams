@@ -2,26 +2,42 @@
 Simulated Annealing Search — trajectory optimisation with Metropolis acceptance.
 
 The algorithm follows the lab's reference implementation (``annealing.py`` /
-``positions.py``; "reference" below).  Key design choices:
+``positions.py``; "reference" below), with the R87 schedule as default.  Key design choices:
 
 * Genomes are flatland integer vectors (via :class:`FlatlandGeometry`).
 * Neighbours = raw (non-reduced) ±1 unit steps in flatland, filtered by
-  ``geom.is_inside`` and excluding the tabu list.
-* Temperature decreases only on accepted moves (reference semantics).
-* On a rejected step the current genome is doubled (length-doubling, no GCD
-  reduce); a doubling counter is incremented; on exceeding
-  ``ANNEAL_MAX_DOUBLINGS`` the counter is reset and a fresh seed direction is
-  drawn (the reference's unreachable "give up" branch, implemented as intended).
+  ``geom.is_inside`` and excluding the tabu list; SA moves to the best one when it
+  is not worse, else with Metropolis probability ``exp(Δ/T)``.
+* Temperature (``ANNEAL_SCHEDULE``): ``'target'`` (default, R87) sets T from the
+  measured scale of the objective — ``T = median |Δδ| of the recent worsening
+  best-neighbour moves / ln(1/p)``, the target acceptance ``p`` of a typical
+  worsening move falling geometrically from ``ANNEAL_P0`` to ``ANNEAL_P_END`` over
+  ``ANNEAL_WALK_BUDGET`` new walks (distinct rays evaluated), which is also the
+  stop.  Legacy ``'log'`` / ``'linear'``: ``T0/ln(k+1)`` / ``T0/(k+1)`` on the
+  accepted-move count k (reference), stopping after ``ANNEAL_MAX_ITERS`` moves.
+  On the kite the legacy T was ~150× the typical |Δδ|: 97.5 % of worsening moves
+  were accepted and SA was a random walk (see :func:`_target_temp`).
+* On a rejected step (or with no valid neighbour) the current genome goes to the
+  next resolution (no GCD reduce; ``ANNEAL_SCALE_MODE``: ``m·p -> (m+1)·p``, or
+  the reference's doubling ``2m·p``); after ``ANNEAL_MAX_DOUBLINGS`` such steps the
+  direction is *stuck*.
+* A stuck run first *kicks* (``ANNEAL_KICKS`` times): it restarts near its best
+  point so far — the lattice point nearest to the best direction at a random
+  resolution (iterated local search; :meth:`SimulatedAnnealingSearch._kick_candidate`)
+  — and then reseeds (the reference's unreachable "give up" branch, implemented as
+  intended).
 * Seeds (initial and every reseed) come from one queue: the shard's stored
   identified rows — usually the analysis stage's — best first, then the fresh
-  reservoir.  Rays already used as a seed or accepted as a position are
-  skipped, so each reseed lands somewhere new.
-* On reseed the tabu list is fully cleared — the old region's history is
+  reservoir (``ANNEAL_RESERVOIR_SIZE``).  Rays already used as a seed or accepted
+  as a position are skipped, so each reseed lands somewhere new.
+* On reseed or kick the tabu list is fully cleared — the old region's history is
   irrelevant to the new starting point.
 * A hard ``ANNEAL_MAX_TOTAL_STEPS`` ceiling prevents infinite stalls from
   tabu-deadlock (all neighbours blocked) combined with low-temperature
   near-zero Metropolis acceptance.
 * Output uses the modern ``worker_pool`` sink / Tier-1 DTO pipeline.
+
+``dreamer.configs.search.LEGACY_ANNEAL_SETTINGS`` restores the pre-R87 schedule.
 """
 
 import math
@@ -48,7 +64,7 @@ from dreamer.utils.rand import derive_py_random
 from dreamer.utils.constants.constant import Constant
 from dreamer.utils.logger import Logger
 from dreamer.utils import monitoring
-from runmon.estimators import sa_estimator
+from runmon.estimators import ClockEstimator, sa_estimator
 from dreamer.utils.schemes.searcher_scheme import SearchMethod
 from dreamer.utils.storage.optimization_objectives import score_record
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
@@ -85,6 +101,59 @@ def _get_temp(T0: float, k: int, schedule: str) -> float:
     if schedule == "log":
         return T0 / math.log(k + 1) if k > 0 else T0
     return T0 / (k + 1)
+
+
+#: Valid ``ANNEAL_SCHEDULE`` values: the measured-Δδ schedule (default) and the two legacy cooling laws.
+SCHEDULES = ("target", "log", "linear")
+
+
+def _target_temp(worsening: List[float], *, walks: int, budget: int, p0: float, p_end: float, window: int,
+                 T0: float) -> float:
+    """
+    Temperature of the ``'target'`` schedule (R87): a typical worsening move is accepted with a target probability
+    that falls along the walk budget.
+
+    ``T = m / ln(1/p)``, where ``m`` is the median ``|Δδ|`` of the last *window* worsening best-neighbour moves and
+    ``p = p0 · (p_end/p0)^min(1, walks/budget)``, so ``exp(-m/T) = p``.  The scale ``m`` is measured, not a constant:
+    δ differences change with the CMF, the depth and the angular resolution (the legacy ``T0 = 1`` was ~150× the
+    kite's typical ``|Δδ|`` and accepted 97.5 % of worsening moves).
+
+    :param worsening: ``|Δδ|`` of the worsening best-neighbour moves seen so far (oldest first).
+    :param walks: Distinct rays evaluated so far (the schedule's clock).
+    :param budget: The walk budget (``ANNEAL_WALK_BUDGET``).
+    :param p0: Target acceptance of a typical worsening move at the start (``ANNEAL_P0``).
+    :param p_end: Target acceptance at the end of the budget (``ANNEAL_P_END``).
+    :param window: How many of the latest worsening moves set the scale (``ANNEAL_TEMP_WINDOW``).
+    :param T0: Temperature before the first worsening move (``ANNEAL_T0``).
+    :return: The temperature.
+    """
+    if not worsening:
+        return T0
+    m = float(np.median(worsening[-window:]))
+    p = p0 * (p_end / p0) ** min(1.0, walks / max(1, budget))
+    return max(m, 1e-300) / math.log(1.0 / p)
+
+
+def _scale_up(z: np.ndarray, mode: str) -> np.ndarray:
+    """
+    Next resolution of a stuck direction (no GCD reduce, so the ±1 neighbours become finer).
+
+    * ``'next'`` — ``m·p -> (m+1)·p`` (``p`` the primitive flatland vector, ``m`` its multiple): every resolution
+      1, 2, 3, … is visited.  R87: on the kite the best ray of shard 32cf, (3, 3, 9, -9, -3, 1), is a ±1 neighbour
+      of a resolution-3 point only; doubling (1, 2, 4, 8) never visits it.
+    * ``'double'`` — ``m·p -> 2m·p`` (the reference / legacy behaviour).
+
+    :param z: Integer flatland vector.
+    :param mode: ``'next'`` or ``'double'`` (``ANNEAL_SCALE_MODE``).
+    :raises ValueError: on an unknown mode.
+    :return: The scaled vector.
+    """
+    if mode == "double":
+        return z * 2
+    if mode == "next":
+        g = int(np.gcd.reduce(np.abs(np.asarray(z, dtype=np.int64)))) if np.any(z) else 1
+        return (z // g) * (g + 1)
+    raise ValueError(f"ANNEAL_SCALE_MODE must be 'next' or 'double', got {mode!r}")
 
 
 class SimulatedAnnealingSearch(SearchMethod):
@@ -156,11 +225,14 @@ class SimulatedAnnealingSearch(SearchMethod):
         Run SA for a single constant, emitting Tier-1 DTOs to *sink*.
 
         Termination conditions (whichever fires first):
-        1. ``iter_left == 0`` — ``ANNEAL_MAX_ITERS`` accepted moves completed.
-        2. ``T <= Tmin`` — temperature dropped below the minimum threshold.
-        3. ``total_steps >= ANNEAL_MAX_TOTAL_STEPS`` — hard ceiling on total
+        1. ``'target'`` schedule: ``ANNEAL_WALK_BUDGET`` distinct rays evaluated (the step in progress finishes its
+           neighbourhood).  Legacy schedules: ``ANNEAL_MAX_ITERS`` accepted moves, or ``T <= ANNEAL_TMIN``.
+        2. ``total_steps >= ANNEAL_MAX_TOTAL_STEPS`` — hard ceiling on total
            loop iterations, preventing infinite stalls from tabu-deadlock at
            low temperature.
+        3. ``ANNEAL_MAX_RESEEDS`` consecutive reseeds that found no candidate.
+
+        After the run ``self.walks_used`` holds the number of distinct rays it evaluated.
 
         :param constant: The constant to optimise δ for.
         :param cmf_id: Parent CMF identifier (forwarded to DTOs).
@@ -226,13 +298,28 @@ class SimulatedAnnealingSearch(SearchMethod):
         T0 = search_config.ANNEAL_T0
         Tmin = search_config.ANNEAL_TMIN
         schedule = search_config.ANNEAL_SCHEDULE
+        if schedule not in SCHEDULES:
+            raise ValueError(f"ANNEAL_SCHEDULE must be one of {SCHEDULES}, got {schedule!r}")
+        target = schedule == "target"
         max_iters = search_config.ANNEAL_MAX_ITERS
+        walk_budget = search_config.ANNEAL_WALK_BUDGET
+        p0, p_end = search_config.ANNEAL_P0, search_config.ANNEAL_P_END
+        temp_window = search_config.ANNEAL_TEMP_WINDOW
+        scale_mode = search_config.ANNEAL_SCALE_MODE
         max_doublings = search_config.ANNEAL_MAX_DOUBLINGS
+        max_kicks = search_config.ANNEAL_KICKS
         max_total_steps = search_config.ANNEAL_MAX_TOTAL_STEPS
         max_reseeds = search_config.ANNEAL_MAX_RESEEDS
         tabu_size = search_config.ANNEAL_TABU_SIZE
         max_traj_len = search_config.SEARCH_MAX_TRAJ_LEN
         traj_norm_name = search_config.SEARCH_TRAJ_NORM
+        _scale_up(np.zeros(1, dtype=np.int64), scale_mode)  # validate the mode before any walk
+
+        # Kicks draw from their own stream, so the Metropolis stream is the same with and without kicks.
+        self._rng_kick = derive_py_random(shard_id, "annealing_kick", constant.name)
+        # Distinct rays (trajectory ids) evaluated by this run — walked or served from a stored row; the
+        # 'target' schedule's clock and walk budget (see _evaluate).
+        self._queried: set = set()
 
         # Seed candidates for the initial seed and every reseed (see _select_seed):
         # the shard's stored identified rows (best first), then the reservoir.
@@ -252,22 +339,26 @@ class SimulatedAnnealingSearch(SearchMethod):
             initial_trajectory = getattr(shard, "selected_trajectory", None)
         cur_z = resolve_injected_seed(
             geom, initial_trajectory, shard_id, constant,
-            identify_fn=lambda z: evaluate_in_flatland(z, **eval_ctx)[1],
+            identify_fn=lambda z: self._evaluate(z, eval_ctx)[1],
         )
         if cur_z is None:
             cur_z = self._select_seed(geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name)
         else:
             self._used_rays.add(self._ray_id(cur_z, eval_ctx))
-        cur_delta, _ = evaluate_in_flatland(cur_z, **eval_ctx)
+        cur_delta, _ = self._evaluate(cur_z, eval_ctx)
         best_delta = cur_delta
+        best_z = cur_z
 
         T = T0
-        iter_left = max_iters
+        accepted_moves = 0
         doubling_count = 0
+        kicks_since_reseed = 0
         total_steps = 0
         consecutive_failed_reseeds = 0
         end_reason = None
         started_at = time.time()
+        # |Δδ| of the worsening best-neighbour moves seen so far ('target' temperature scale).
+        worsening: List[float] = []
 
         # Tabu: bounded recent-position list (reference update_old_list_neighs).
         old_pos_list: List[bytes] = [cur_z.tobytes()]
@@ -283,12 +374,49 @@ class SimulatedAnnealingSearch(SearchMethod):
         #: diagnostics and tests.
         self.lookahead_stats = prefetcher.stats if prefetcher is not None else None
 
-        # Run-monitor progress of this shard × constant.  SA has no fixed length: it
-        # ends at the first exhausted budget — accepted moves (max_iters, or the move
-        # count at which T reaches Tmin) or the total-step cap (runmon.estimators).
+        # Run-monitor progress of this shard × constant.  'target' ends on the walk budget; the legacy schedules at
+        # the first exhausted budget — accepted moves (max_iters, or the move count at which T reaches Tmin) or the
+        # total-step cap (runmon.estimators).
         progress = monitoring.progress()
 
-        while iter_left > 0 and T > Tmin:
+        def stuck() -> bool:
+            """
+            The direction is stuck (doubling budget used up): kick from the best point while kicks are left,
+            else reseed.  Updates the loop state in place.
+            :return: False when the run must end (too many consecutive failed reseeds).
+            """
+            nonlocal cur_z, cur_delta, old_pos_list, kicks_since_reseed, consecutive_failed_reseeds
+            if kicks_since_reseed < max_kicks:
+                kick = self._kick_candidate(best_z, geom, eval_ctx, max_traj_len, traj_norm_name)
+                if kick is not None:
+                    kicks_since_reseed += 1
+                    cur_z = kick
+                    cur_delta, _ = self._evaluate(cur_z, eval_ctx)
+                    old_pos_list = [cur_z.tobytes()]
+                    monitoring.event("sa_kick", "annealing kicked from its best point", constant=constant.name)
+                    return True
+            fresh = self._try_reseed(geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name)
+            if fresh is not None:
+                consecutive_failed_reseeds = 0
+                kicks_since_reseed = 0
+                cur_z = fresh
+                cur_delta, _ = self._evaluate(cur_z, eval_ctx)
+                # Full tabu clear on reseed: old region's history is
+                # irrelevant to the new starting point and would otherwise
+                # block all of its neighbours (tabu deadlock).
+                old_pos_list = [cur_z.tobytes()]
+                return True
+            consecutive_failed_reseeds += 1
+            if consecutive_failed_reseeds >= max_reseeds:
+                Logger(
+                    f"Simulated Annealing: {max_reseeds} consecutive failed reseeds "
+                    f"in shard {shard_id} — terminating early.",
+                    Logger.Levels.debug,
+                ).log()
+                return False
+            return True
+
+        while (len(self._queried) < walk_budget) if target else (accepted_moves < max_iters and T > Tmin):
             total_steps += 1
             if total_steps > max_total_steps:
                 Logger(
@@ -298,11 +426,14 @@ class SimulatedAnnealingSearch(SearchMethod):
                 ).log()
                 end_reason = "total_steps"
                 break
-            est = sa_estimator(max_iters - iter_left, total_steps, T0=T0, Tmin=Tmin,
-                               max_iters=max_iters, max_total_steps=max_total_steps,
-                               schedule=schedule)
+            if target:
+                est = ClockEstimator(walks=(len(self._queried), walk_budget), steps=(total_steps, max_total_steps))
+            else:
+                est = sa_estimator(accepted_moves, total_steps, T0=T0, Tmin=Tmin,
+                                   max_iters=max_iters, max_total_steps=max_total_steps,
+                                   schedule=schedule)
             progress.estimate(est.fraction(), T=float(T), best=float(best_delta),
-                              accepted=max_iters - iter_left, steps=total_steps,
+                              accepted=accepted_moves, steps=total_steps, walks=len(self._queried),
                               clock=est.dominant())
 
             # Generate in-cone, non-tabu, within-traj-length neighbours.
@@ -317,30 +448,14 @@ class SimulatedAnnealingSearch(SearchMethod):
                 neighbours.append(cand)
 
             if not neighbours:
-                # No valid neighbour: double and continue (reference adaptive scaling).
+                # No valid neighbour: go to the next resolution and continue (reference adaptive scaling).
                 if doubling_count >= max_doublings:
                     doubling_count = 0
-                    fresh = self._try_reseed(geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name)
-                    if fresh is not None:
-                        consecutive_failed_reseeds = 0
-                        cur_z = fresh
-                        cur_delta, _ = evaluate_in_flatland(cur_z, **eval_ctx)
-                        # Full tabu clear on reseed: old region's history is
-                        # irrelevant to the new starting point and would otherwise
-                        # block all of its neighbours (tabu deadlock).
-                        old_pos_list = [cur_z.tobytes()]
-                    else:
-                        consecutive_failed_reseeds += 1
-                        if consecutive_failed_reseeds >= max_reseeds:
-                            Logger(
-                                f"Simulated Annealing: {max_reseeds} consecutive failed reseeds "
-                                f"in shard {shard_id} — terminating early.",
-                                Logger.Levels.debug,
-                            ).log()
-                            end_reason = "failed_reseeds"
-                            break
+                    if not stuck():
+                        end_reason = "failed_reseeds"
+                        break
                 else:
-                    cur_z = cur_z * 2  # no GCD reduce
+                    cur_z = _scale_up(cur_z, scale_mode)  # no GCD reduce
                     doubling_count += 1
                 continue
 
@@ -348,6 +463,7 @@ class SimulatedAnnealingSearch(SearchMethod):
             # Neighbours are already filtered in-cone/non-tabu/within-cap above.
             # With a pool the batch is walked across worker processes; otherwise
             # each neighbour is walked serially in this process.
+            self._queried.update(self._ray_id(nb, eval_ctx) for nb in neighbours)
             if pool is not None:
                 speculate = (
                     _ranked_next_groups(
@@ -381,55 +497,50 @@ class SimulatedAnnealingSearch(SearchMethod):
 
             accepted = False
             if new_delta >= cur_delta:
-                cur_z = new_z
-                cur_delta = new_delta
                 accepted = True
-                iter_left -= 1
             else:
                 diff = new_delta - cur_delta
+                if math.isfinite(diff):
+                    worsening.append(-diff)
                 if self._rng_py.random() < math.exp(diff / T):
-                    cur_z = new_z
-                    cur_delta = new_delta
                     accepted = True
-                    iter_left -= 1
 
             if accepted:
+                cur_z = new_z
+                cur_delta = new_delta
+                accepted_moves += 1
                 self._used_rays.add(self._ray_id(cur_z, eval_ctx))
                 doubling_count = 0
                 if cur_delta > best_delta:
                     best_delta = cur_delta
-                # Temperature decreases only on accepted moves (reference).
-                T = _get_temp(T0, max_iters - iter_left, schedule)
+                    best_z = cur_z
+                if not target:
+                    # Temperature decreases only on accepted moves (reference).
+                    T = _get_temp(T0, accepted_moves, schedule)
             else:
-                # Adaptive scaling: double on rejection (reference).
+                # Adaptive scaling on rejection: the next resolution (reference: doubling).
                 if doubling_count >= max_doublings:
                     doubling_count = 0
-                    fresh = self._try_reseed(geom, eval_ctx, shard_id, constant, max_traj_len, traj_norm_name)
-                    if fresh is not None:
-                        consecutive_failed_reseeds = 0
-                        cur_z = fresh
-                        cur_delta, _ = evaluate_in_flatland(cur_z, **eval_ctx)
-                        # Full tabu clear on reseed (same reason as above).
-                        old_pos_list = [cur_z.tobytes()]
-                    else:
-                        consecutive_failed_reseeds += 1
-                        if consecutive_failed_reseeds >= max_reseeds:
-                            Logger(
-                                f"Simulated Annealing: {max_reseeds} consecutive failed reseeds "
-                                f"in shard {shard_id} — terminating early.",
-                                Logger.Levels.debug,
-                            ).log()
-                            end_reason = "failed_reseeds"
-                            break
+                    if not stuck():
+                        end_reason = "failed_reseeds"
+                        break
                 else:
-                    cur_z = cur_z * 2  # no GCD reduce
+                    cur_z = _scale_up(cur_z, scale_mode)  # no GCD reduce
                     doubling_count += 1
+            if target:
+                # After every evaluated step: the measured Δδ scale, cooled along the walk budget.
+                T = _target_temp(worsening, walks=len(self._queried), budget=walk_budget,
+                                 p0=p0, p_end=p_end, window=temp_window, T0=T0)
 
         if end_reason is None:
-            end_reason = "accepted_moves" if iter_left <= 0 else "temperature"
+            if target:
+                end_reason = "walk_budget"
+            else:
+                end_reason = "accepted_moves" if accepted_moves >= max_iters else "temperature"
+        self.walks_used = len(self._queried)
         monitoring.event("sa_end", f"annealing ended ({end_reason}) after {total_steps} steps",
                          constant=constant.name, reason=end_reason, steps=total_steps,
-                         accepted=max_iters - iter_left, T=float(T), best=float(best_delta),
+                         accepted=accepted_moves, walks=len(self._queried), T=float(T), best=float(best_delta),
                          elapsed=time.time() - started_at)
 
     # ------------------------------------------------------------------
@@ -493,7 +604,7 @@ class SimulatedAnnealingSearch(SearchMethod):
             )
             if not has_valid_neighbour:
                 continue
-            _, identified = evaluate_in_flatland(z, **eval_ctx)
+            _, identified = self._evaluate(z, eval_ctx)
             if identified:
                 self._used_rays.add(ray)
                 return z
@@ -559,6 +670,75 @@ class SimulatedAnnealingSearch(SearchMethod):
             scored.append((score, trajectory_id, z))
         scored.sort(key=lambda item: (-item[0], item[1]))
         return [z for _, _, z in scored]
+
+    def _evaluate(self, z: np.ndarray, eval_ctx: dict) -> Tuple[float, bool]:
+        """
+        Evaluate one direction and count its ray in ``self._queried`` (the walk-budget clock).
+        :param z: Flatland vector.
+        :param eval_ctx: Evaluation context (forwarded to :func:`evaluate_in_flatland`).
+        :return: ``(score, identified)``.
+        """
+        queried = getattr(self, "_queried", None)
+        if queried is not None:
+            queried.add(self._ray_id(z, eval_ctx))
+        return evaluate_in_flatland(z, **eval_ctx)
+
+    def _kick_candidate(
+        self,
+        best_z: np.ndarray,
+        geom: FlatlandGeometry,
+        eval_ctx: dict,
+        max_traj_len: float,
+        traj_norm_name: str,
+    ) -> Optional[np.ndarray]:
+        """
+        A kick (iterated local search): a lattice point near the best direction so far at a random resolution, plus
+        ``ANNEAL_KICK_MOVES`` random ±1 unit moves; inside the cone, within the length cap and not the best ray
+        itself.  Drawn from the run's kick stream (``derive_py_random(shard, 'annealing_kick', constant)``).
+
+        * ``ANNEAL_KICK_MODE='round'`` (default): ``round(t·p)``, ``p`` the best point's primitive flatland vector and
+          the length ``t·|p|`` uniform in ``[ANNEAL_KICK_LO·|p|, SEARCH_MAX_TRAJ_LEN]`` — rational approximations of
+          the best direction with coarser and finer denominators.
+        * ``'scale'``: ``s·p`` with ``s`` from ``ANNEAL_KICK_SCALES`` (finer only; at a long best ray every ``s > 1``
+          exceeds the cap).
+
+        Why (R87): on the kite the best rays lie on a narrow diagonal δ-ridge on a wall of the shard cone; ±1 moves
+        leave the ridge, so a cool SA stops at the first ridge point it reaches.  Another rational approximation of
+        the best direction is another ridge point (e.g. (3, 3, 9, -9, -3, 1), δ 0.1986, = round(0.4 · (7, 7, 23, -23,
+        -7, 3)), the ray a cool SA stopped at); the walks a hot SA spent wandering go into these restarts instead.
+
+        :param best_z: Best point so far (flatland vector).
+        :param geom: Flatland geometry of the shard.
+        :param eval_ctx: Evaluation context (for the ray id).
+        :param max_traj_len: Trajectory-length cap (``SEARCH_MAX_TRAJ_LEN``).
+        :param traj_norm_name: Norm of the cap (``SEARCH_TRAJ_NORM``).
+        :return: The kick point, or ``None`` when 50 draws found none.
+        """
+        rng = self._rng_kick
+        mode = search_config.ANNEAL_KICK_MODE
+        if mode not in ("round", "scale"):
+            raise ValueError(f"ANNEAL_KICK_MODE must be 'round' or 'scale', got {mode!r}")
+        scales = tuple(search_config.ANNEAL_KICK_SCALES)
+        lo = float(search_config.ANNEAL_KICK_LO)
+        moves = int(search_config.ANNEAL_KICK_MOVES)
+        base = np.asarray(best_z, dtype=np.int64)
+        base = base // int(np.gcd.reduce(np.abs(base)))
+        best_ray = self._ray_id(base, eval_ctx)
+        base_norm = geom.traj_norm(base, traj_norm_name)
+        for _ in range(50):
+            if mode == "round":
+                target = rng.uniform(lo * base_norm, max_traj_len)
+                z = np.rint(base * (target / base_norm)).astype(np.int64)
+            else:
+                z = base * rng.choice(scales)
+            for _ in range(moves):
+                i = rng.randrange(len(z))
+                z = z.copy()
+                z[i] += rng.choice((-1, 1))
+            if (np.any(z) and geom.is_inside(z) and geom.traj_norm(z, traj_norm_name) <= max_traj_len
+                    and self._ray_id(z, eval_ctx) != best_ray):
+                return z
+        return None
 
     @staticmethod
     def _ray_id(z: np.ndarray, eval_ctx: dict) -> str:
@@ -657,8 +837,8 @@ def _next_step_candidates(
     Candidate neighbourhoods of every possible next SA center, keyed by center.
 
     After this step the center is either one of *neighbours* (the best one, if
-    accepted) or ``2 · cur_z`` (on rejection, while doubling is still allowed; a
-    reseed is not predicted).  Each candidate's neighbourhood is filtered like the
+    accepted) or ``cur_z`` at its next resolution (on rejection, while doubling is still
+    allowed; :func:`_scale_up` with ``ANNEAL_SCALE_MODE``; a kick or reseed is not predicted).  Each candidate's neighbourhood is filtered like the
     real loop (in-cone, within the length cap, not tabu); the predicted tabu list
     is the current one plus this step's neighbours and center.  A mismatch with
     the real next neighbourhood (e.g. tabu truncation) only costs a cache miss.
@@ -669,7 +849,7 @@ def _next_step_candidates(
     :param geom: Flatland geometry of the shard.
     :param max_traj_len: Trajectory-length cap (``SEARCH_MAX_TRAJ_LEN``).
     :param traj_norm_name: Norm used for the cap (``SEARCH_TRAJ_NORM``).
-    :param doubling_allowed: Whether a rejection would double the center (doubling budget not exhausted).
+    :param doubling_allowed: Whether a rejection would scale the center up (resolution-step budget not exhausted).
     :return: ``(key, group)`` pairs, neighbours first (``key`` = the
         neighbour's index in *neighbours*), then the doubled center
         (``key = -1``); empty groups are left out.
@@ -679,7 +859,7 @@ def _next_step_candidates(
     tabu.add(cur_z.tobytes())
     centers = list(enumerate(neighbours))
     if doubling_allowed:
-        centers.append((-1, cur_z * 2))
+        centers.append((-1, _scale_up(cur_z, search_config.ANNEAL_SCALE_MODE)))
     out: List[Tuple[int, List[np.ndarray]]] = []
     for key, center in centers:
         group = [

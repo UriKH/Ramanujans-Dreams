@@ -217,25 +217,65 @@ class SearchConfig(Configurable):
     )
 
     # ============================== Simulated Annealing settings ==============================
+    ANNEAL_SCHEDULE: str = field(
+        default="target",
+        metadata={"description": "Cooling schedule. 'target' (default, R87): T = median |Δδ| of the last ANNEAL_TEMP_WINDOW worsening best-neighbour moves / ln(1/p), the target acceptance p of a typical worsening move falling geometrically from ANNEAL_P0 to ANNEAL_P_END over ANNEAL_WALK_BUDGET new walks; the run ends on the walk budget. Legacy: 'log' (T0/log(k+1)) or 'linear' (T0/(k+1)), k = accepted moves, ending on ANNEAL_MAX_ITERS / ANNEAL_TMIN (see LEGACY_ANNEAL_SETTINGS)."},
+    )
     ANNEAL_T0: float = field(
         default=1.0,
-        metadata={"description": "Initial temperature for simulated annealing cooling schedule."},
+        metadata={"description": "Initial temperature. 'target': only until the first worsening move is measured; 'log'/'linear': the schedule's scale."},
     )
     ANNEAL_TMIN: float = field(
         default=1e-4,
-        metadata={"description": "Minimum temperature threshold; annealing stops when T drops below this. Lower than T0/(MAX_ITERS+1) means Tmin acts as a safety net rather than the primary stop condition."},
-    )
-    ANNEAL_SCHEDULE: str = field(
-        default="log",
-        metadata={"description": "Cooling schedule type: 'linear' (T0/(k+1)) or 'log' (T0/log(k+1))."},
+        metadata={"description": "Legacy schedules only: annealing stops when T drops below this (a safety net; never reached with 'log'). Ignored by 'target', whose T legitimately goes below 1e-4."},
     )
     ANNEAL_MAX_ITERS: int = field(
         default=500,
-        metadata={"description": "Maximum number of accepted moves (primary stop condition). Primary termination criterion; Tmin is a secondary safety net."},
+        metadata={"description": "Legacy schedules only: accepted moves after which the run stops (their primary stop). 'target' stops on ANNEAL_WALK_BUDGET."},
+    )
+    ANNEAL_WALK_BUDGET: int = field(
+        default=1200,
+        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated (walked or served from a stored row) — the cost, and the cooling clock. R87 tuning on the kite: 1200 reached every shard's best δ tried (the legacy schedule used ~2000 per shard)."},
+    )
+    ANNEAL_P0: float = field(
+        default=0.5,
+        metadata={"description": "'target' schedule: acceptance probability of a typical (median) worsening move at the start of the walk budget."},
+    )
+    ANNEAL_P_END: float = field(
+        default=0.01,
+        metadata={"description": "'target' schedule: acceptance probability of a typical worsening move at the end of the walk budget."},
+    )
+    ANNEAL_TEMP_WINDOW: int = field(
+        default=100,
+        metadata={"description": "'target' schedule: how many of the latest worsening best-neighbour moves set the |Δδ| scale (it follows the current region and resolution)."},
+    )
+    ANNEAL_SCALE_MODE: str = field(
+        default="next",
+        metadata={"description": "Resolution step of a stuck direction (rejection or no valid neighbour): 'next' (default, R87) m·p -> (m+1)·p, so every resolution 1, 2, 3, ... is visited; 'double' (legacy) m·p -> 2m·p."},
     )
     ANNEAL_MAX_DOUBLINGS: int = field(
-        default=50,
-        metadata={"description": "Cap on consecutive trajectory length-doublings on rejection before reseeding. Reference effectively uses infinity; 50 keeps reseeding rare while acting as a safety net."},
+        default=3,
+        metadata={"description": "Consecutive resolution steps (see ANNEAL_SCALE_MODE) on a stuck direction before a kick or a reseed. R87: 3 (legacy 50 kept a stuck run wandering in one region)."},
+    )
+    ANNEAL_KICKS: int = field(
+        default=2,
+        metadata={"description": "When a direction is stuck, restart this many times near the best point so far (a lattice point near its direction at a random resolution, see ANNEAL_KICK_MODE, plus ANNEAL_KICK_MOVES random ±1 moves) before reseeding; the count resets on a reseed. 0 = reseed directly (legacy)."},
+    )
+    ANNEAL_KICK_MODE: str = field(
+        default="round",
+        metadata={"description": "Where a kick starts: 'round' (default) = the best point's primitive vector scaled to a random length in [ANNEAL_KICK_LO x its length, SEARCH_MAX_TRAJ_LEN] and rounded (coarser and finer approximations of the best direction); 'scale' = the primitive vector times a value from ANNEAL_KICK_SCALES."},
+    )
+    ANNEAL_KICK_LO: float = field(
+        default=0.25,
+        metadata={"description": "'round' kicks: shortest kick length as a fraction of the best primitive ray's length."},
+    )
+    ANNEAL_KICK_MOVES: int = field(
+        default=0,
+        metadata={"description": "Random ±1 unit moves added to a kick point (R87 tuning: 0 and 1 did equally well with 'round' kicks; 'scale' kicks need some)."},
+    )
+    ANNEAL_KICK_SCALES: tuple = field(
+        default=(1, 2, 3),
+        metadata={"description": "'scale' kicks: resolutions (multiples of the best point's primitive flatland vector) a kick starts from."},
     )
     ANNEAL_MAX_TOTAL_STEPS: int = field(
         default=10_000,
@@ -250,8 +290,8 @@ class SearchConfig(Configurable):
         metadata={"description": "Maximum number of recent positions kept in the tabu list (reference: 14*5)."},
     )
     ANNEAL_RESERVOIR_SIZE: int = field(
-        default=10,
-        metadata={"description": "Number of initial candidate trajectories sampled for the SA seed selection."},
+        default=200,
+        metadata={"description": "Fresh trajectories sampled for the SA seed queue once the stored rows are used up. R87: 200 (legacy 10 ran out with fast reseeding); the kite sampler takes ~0.5 s for 200."},
     )
     ANNEAL_CONCURRENT_SHARDS: int = field(
         default=0,
@@ -554,5 +594,11 @@ class SearchConfig(Configurable):
         )},
     )
 
+
+#: The simulated-annealing settings before R87 (log cooling on accepted moves, 500 moves, doubling, 50 doublings
+#: before a reseed, 10 reservoir seeds, no kicks): ``config.configure(search=LEGACY_ANNEAL_SETTINGS)`` restores the
+#: old schedule, e.g. to compare with or reproduce runs made before the change.
+LEGACY_ANNEAL_SETTINGS = dict(ANNEAL_SCHEDULE="log", ANNEAL_T0=1.0, ANNEAL_MAX_ITERS=500, ANNEAL_SCALE_MODE="double",
+                              ANNEAL_MAX_DOUBLINGS=50, ANNEAL_RESERVOIR_SIZE=10, ANNEAL_KICKS=0)
 
 search_config: SearchConfig = SearchConfig()
