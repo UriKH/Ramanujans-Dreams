@@ -117,4 +117,13 @@ class IdentificationConfig(Configurable):
                   "open research (R37). Try (1, 2) to enable."},
     )
 
+    LLL_BACKEND: str = field(
+        default="flint",
+        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'flint' "
+                  "(python-flint fmpz_mat.lll, about 4x faster, 12x on the largest lattices) or 'fpylll' (fplll, the "
+                  "previous backend). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
+                  "lattice; the bases may differ, so a form can change in rare cases (parity: "
+                  "context/investigations/search_speed/r89_parity)."},
+    )
+
 identification_config: IdentificationConfig = IdentificationConfig()

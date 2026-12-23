@@ -41,6 +41,25 @@ def pytest_addoption(parser):
         default=False,
         help="Also run tests marked slow (end-to-end example runs; minutes each). Same as RD_RUN_SLOW=1.",
     )
+    parser.addoption(
+        "--lll-backend",
+        action="store",
+        choices=("flint", "fpylll"),
+        default=None,
+        help="Run with this identification LLL backend as the default (R89: run the suite once per backend).",
+    )
+
+
+@pytest.fixture(autouse=True)
+def lll_backend_option(request, monkeypatch):
+    """``--lll-backend``: makes that backend the default of the config and of the lattice module for every test."""
+    backend = request.config.getoption("--lll-backend")
+    if backend is not None:
+        from dreamer.configs import config
+        from dreamer.utils.identification import lattice
+        monkeypatch.setattr(config.identification, "LLL_BACKEND", backend)
+        monkeypatch.setattr(lattice, "DEFAULT_LLL_BACKEND", backend)
+    yield
 
 
 def pytest_configure(config):
