@@ -165,8 +165,18 @@ def test_failed_walk_returns_none():
     assert h._effective_walk_values(10) == (None, None)
 
 
-def test_delta_unchanged_on_case_a_type_1():
-    """Known answer: case A (3F2(½), log 2, walk type 1) keeps δ ≈ −0.2252 at the held-out depth 1250."""
+def test_delta_unchanged_on_case_a_type_1(monkeypatch):
+    """Known answer: case A (3F2(½), log 2, walk type 1) keeps δ ≈ −0.2252 at the held-out depth 1250.
+
+    The depth settings the known answer was measured with are pinned here (ladder (1000, 2000, 4000), δ at 1.25 × the
+    fit depth, 1000 digits counted at the fit depth), so the test does not follow a change of the defaults (R85).
+    """
+    from dreamer.configs import config
+    monkeypatch.setattr(config.identification, "DEPTH_LADDER", (1000, 2000, 4000))
+    monkeypatch.setattr(config.identification, "DELTA_DEPTH_FACTOR", 1.25)
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 1000)
+    # R85 counts the required digits at the fit or the δ depth; the known answer is from the fit depth
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS_AT", "fit", raising=False)
     factory, start, direction, wt = CASES[0]
     h = _handler(factory(), start, direction, wt)
     r = h._identification()
