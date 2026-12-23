@@ -284,3 +284,14 @@ class TestTieCap:
         climbed = _run_finalize(whole_space_shard, geom, path, monkeypatch)
         assert sorted(climbed) == sorted((k + 1, 1) for k in range(20))
         assert not any("dropped" in line for line in _CaptureLogger.lines)
+
+    def test_direction_length_norms_and_bad_rows(self):
+        """Edge cases of the length key: each norm of SEARCH_TRAJ_NORM, and a missing / empty / non-numeric direction
+        ranks last (inf) instead of raising."""
+        rec = {"direction": [3, -4, 0]}
+        assert fin._direction_length(rec, "l1") == 7
+        assert fin._direction_length(rec, "linf") == 4
+        assert fin._direction_length(rec, "l2") == pytest.approx(5.0)
+        assert fin._direction_length(rec, "other") == pytest.approx(5.0)   # read as l2, like FlatlandGeometry
+        for bad in ({}, {"direction": []}, {"direction": None}, {"direction": ["x", 1]}):
+            assert fin._direction_length(bad, "l1") == float("inf")
