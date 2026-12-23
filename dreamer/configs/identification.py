@@ -36,15 +36,28 @@ class IdentificationConfig(Configurable):
                   "IDENTIFY_MIN_DIGITS)."},
     )
     REQUIRED_DIGITS: int = field(
-        default=800,
-        metadata={"description": "the identified form must hold at least this many digits at the fit "
-                  "depth; otherwise the walk goes deeper (DEPTH_LADDER). No p, q or delta is stored from a "
-                  "less accurate approximation (reason 'low precision identification'). Default 800 = one digit "
-                  "per step at the first fit depth (R85, 2026-12-23; was 1000 with the ladder 1000, 2000, 4000). "
-                  "Used by the search and post-process stages, and by the analysis stage unless "
-                  "analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this value). Rows identified with "
-                  "at least this many digits on a ladder at least as deep stay fresh (R85, user 2026-12-23; "
-                  "attribute_fingerprints.depth_dominates)."},
+        default=1000,
+        metadata={"description": "the identified form must hold at least this many digits where "
+                  "REQUIRED_DIGITS_AT counts them (default: at the delta depth); otherwise the walk goes deeper "
+                  "(DEPTH_LADDER). No p, q or delta is stored from a less accurate approximation (reason 'low "
+                  "precision identification'). Default 1000 = 1000 correct digits at depth 1000, where delta is read "
+                  "with the default ladder (R85, user 2026-12-23: \"ensuring we have 1000 digits to work with for "
+                  "now\"; lower it in the future if relevant). Used by the search and post-process stages, and by "
+                  "the analysis stage unless analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this "
+                  "value). Rows identified with at least this many digits on a ladder at least as deep stay fresh "
+                  "(R85; attribute_fingerprints.depth_dominates)."},
+    )
+    REQUIRED_DIGITS_AT: str = field(
+        default="delta",
+        metadata={"description": "where REQUIRED_DIGITS are counted (R85, user 2026-12-23: \"I approve you "
+                  "recommendation (read at 1000). [...] this method should be configurable\"): 'delta' (default) — "
+                  "at the delta depth DELTA_DEPTH_FACTOR x fit depth, on the held-out column where delta is read "
+                  "(fit 800 -> 1000 digits at 1000); 'fit' — at the fit depth (the behaviour before R85). In 'delta' "
+                  "mode a form must hold REQUIRED_DIGITS x fit/delta depth - DIGIT_MARGIN digits at the fit depth "
+                  "before its held-out column is walked (that value is also the required-digits LLL weight). The "
+                  "LIReC engine reads delta at the fit depth, so there both modes count at the fit depth. Rows "
+                  "store the mode (tier1_depth); a row counted at the fit depth with as many digits stays fresh "
+                  "under 'delta' (attribute_fingerprints.depth_dominates)."},
     )
     DEPTH_LADDER: Tuple[int, ...] = field(
         default=(800, 1600, 3200),
@@ -95,8 +108,8 @@ class IdentificationConfig(Configurable):
                   "dependences (scalar targets; a joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
                   "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
                   "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
-                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS at the fit "
-                  "depth, otherwise the next depth of DEPTH_LADDER is tried."},
+                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS where "
+                  "REQUIRED_DIGITS_AT counts them, otherwise the next depth of DEPTH_LADDER is tried."},
     )
 
     LINE_MARGIN: Optional[float] = field(

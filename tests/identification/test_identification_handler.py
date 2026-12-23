@@ -53,15 +53,21 @@ def test_identification_section_holds_every_lll_knob():
 
 
 def test_handler_follows_the_section(monkeypatch):
-    """The handler reads REQUIRED_DIGITS (2000 on the ladder 1000, 2000, 4000 → fit at 2000, δ at 2500) and LINE_MARGIN
-    (None = report only).  The ladder is set explicitly: the test is about the knobs being read, not the defaults."""
+    """The handler reads REQUIRED_DIGITS / REQUIRED_DIGITS_AT (2000 on the ladder 1000, 2000, 4000: case A holds ≈ 1814
+    at 1000 and ≈ 2270 at 1250 → counted at the fit depth: fit at 2000, δ at 2500; counted at the δ depth: δ at 1250)
+    and LINE_MARGIN (None = report only).  The ladder is set explicitly: the test is about the knobs being read, not
+    the defaults."""
     assert _handler()._identify_settings().line_margin == 10.0
     monkeypatch.setattr(config.identification, "LINE_MARGIN", None)
     assert _handler()._identify_settings().line_margin is None
     monkeypatch.setattr(config.identification, "DEPTH_LADDER", (1000, 2000, 4000))
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 2000)
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS_AT", "fit")
     h = _handler()
     assert h.identified() and h.delta_depth() == 2500
+    monkeypatch.setattr(config.identification, "REQUIRED_DIGITS_AT", "delta")
+    h = _handler()
+    assert h.identified() and h.delta_depth() == 1250
 
 
 class TestLLLEngine:

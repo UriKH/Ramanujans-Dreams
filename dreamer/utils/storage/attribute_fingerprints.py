@@ -33,14 +33,16 @@ not declared (e.g. registered at runtime) get a conservative fingerprint over
 
 Rows identified deeper than the current settings (R85)
 ------------------------------------------------------
-A Tier-1 row also stores ``tier1_depth``: the ``identification.DEPTH_LADDER`` and
-``REQUIRED_DIGITS`` it was identified with and a *base* fingerprint of every other
-Tier-1 input (walk depth, walk type, other knobs, version — the run id under
-``"recompute"``).  A row whose ``config_fingerprint`` differs is still fresh when
-its base equals the current base and its depth knobs dominate the current ones
-(:func:`depth_dominates`): at least as many rungs, each rung ≥ the current rung,
-``REQUIRED_DIGITS`` ≥ the current one, and — for an unidentified row — no
-stricter digit bar per fit step at any rung.  User 2026-12-23: "REQUIRED_DIGITS
+A Tier-1 row also stores ``tier1_depth``: the ``identification.DEPTH_LADDER``,
+``REQUIRED_DIGITS`` and ``REQUIRED_DIGITS_AT`` it was identified with and a *base*
+fingerprint of every other Tier-1 input (walk depth, walk type, other knobs incl.
+``DELTA_DEPTH_FACTOR``, version — the run id under ``"recompute"``).  A row whose
+``config_fingerprint`` differs is still fresh when its base equals the current
+base and its depth knobs dominate the current ones (:func:`depth_dominates`): at
+least as many rungs, each rung ≥ the current rung, ``REQUIRED_DIGITS`` ≥ the
+current one, an identified row counted at the fit depth or both at the δ depth,
+and — for an unidentified row — digits counted at least as deep and no stricter
+digit bar per counted step at any rung.  User 2026-12-23: "REQUIRED_DIGITS
 should not make rows invalidated if they were computed for a deeper depth than
 what will be computed now: bigger delta = more accuracy."  Rows written before
 this field existed carry only the hash and are compared strictly.
@@ -79,7 +81,8 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 
 #: Tier-1 knobs a stored row may exceed and stay fresh (R85): a deeper ladder / more required digits give a δ read
 #: deeper and a form held to more digits.  Every other Tier-1 input must be equal (the base fingerprint).
-DEPTH_KNOBS: Tuple[str, ...] = ("identification.DEPTH_LADDER", "identification.REQUIRED_DIGITS")
+DEPTH_KNOBS: Tuple[str, ...] = ("identification.DEPTH_LADDER", "identification.REQUIRED_DIGITS",
+                                "identification.REQUIRED_DIGITS_AT")
 
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
@@ -139,6 +142,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LIREC_RETRY_FRACTION",
             "identification.LIREC_RETRY_MIN_DIGITS",
             "identification.REQUIRED_DIGITS",
+            "identification.REQUIRED_DIGITS_AT",
             "identification.DEPTH_LADDER",
             "identification.DELTA_DEPTH_FACTOR",
             "identification.ALPHA",
@@ -187,6 +191,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # column dependences — stored forms change (δ does not).
         # v9 (2026-12-06, R55): identification.EIGEN = 'auto' covers Meijer-G (exact tie stop, LLL rungs per digit
         # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
+        # Not bumped (R85 scope 4, 2026-12-23): identification.REQUIRED_DIGITS_AT is a new knob of this group (the hash
+        # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
@@ -351,24 +357,32 @@ class Tier1Fingerprint(str):
     :ivar base: Tier-1 fingerprint without :data:`DEPTH_KNOBS`.
     :ivar depth_ladder: Current ``identification.DEPTH_LADDER``.
     :ivar required_digits: Current ``identification.REQUIRED_DIGITS``.
+    :ivar required_digits_at: Current ``identification.REQUIRED_DIGITS_AT`` ('fit' | 'delta').
+    :ivar delta_depth_factor: Current ``identification.DELTA_DEPTH_FACTOR`` (part of the base; needed to compare the
+        depths where the digits are counted).
     """
 
-    def __new__(cls, value: str, base: str, depth_ladder: Tuple[int, ...], required_digits: int):
+    def __new__(cls, value: str, base: str, depth_ladder: Tuple[int, ...], required_digits: int,
+                required_digits_at: str = "fit", delta_depth_factor: float = 1.25):
         obj = super().__new__(cls, value)
         obj.base = base
         obj.depth_ladder = tuple(int(d) for d in depth_ladder)
         obj.required_digits = int(required_digits)
+        obj.required_digits_at = str(required_digits_at)
+        obj.delta_depth_factor = float(delta_depth_factor)
         return obj
 
     def __reduce__(self):
-        return Tier1Fingerprint, (str(self), self.base, self.depth_ladder, self.required_digits)
+        return Tier1Fingerprint, (str(self), self.base, self.depth_ladder, self.required_digits,
+                                  self.required_digits_at, self.delta_depth_factor)
 
     def depth_record(self) -> dict:
         """
-        :return: The row's ``tier1_depth`` entry: ``{"base_fingerprint", "depth_ladder", "required_digits"}``.
+        :return: The row's ``tier1_depth`` entry: ``{"base_fingerprint", "depth_ladder", "required_digits",
+            "required_digits_at"}``.
         """
         return {"base_fingerprint": self.base, "depth_ladder": list(self.depth_ladder),
-                "required_digits": self.required_digits}
+                "required_digits": self.required_digits, "required_digits_at": self.required_digits_at}
 
 
 def tier1_fingerprint(walk_depth: Optional[int], walk_type: Optional[int] = None) -> Tier1Fingerprint:
@@ -383,6 +397,8 @@ def tier1_fingerprint(walk_depth: Optional[int], walk_type: Optional[int] = None
         _attribute_fingerprint(TIER1, walk_depth, walk_type, exclude=DEPTH_KNOBS, label=f"{TIER1}/base"),
         knob_value("identification.DEPTH_LADDER"),
         knob_value("identification.REQUIRED_DIGITS"),
+        knob_value("identification.REQUIRED_DIGITS_AT"),
+        knob_value("identification.DELTA_DEPTH_FACTOR"),
     )
 
 
@@ -417,40 +433,70 @@ def reuse_policy() -> str:
     return policy
 
 
-def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits: int, identified: bool) -> bool:
+def _counting_depths(ladder, at: str, delta_depth_factor: float) -> Optional[List[int]]:
+    """
+    The depths at which a ladder's rungs count the required digits (as ``pipeline.required_digits_depth``).
+    :param ladder: Fit depths.
+    :param at: 'fit' or 'delta'.
+    :param delta_depth_factor: ``DELTA_DEPTH_FACTOR``.
+    :return: N_i for 'fit', round(factor·N_i) for 'delta'; None for an unknown mode.
+    """
+    if at == "fit":
+        return [int(n) for n in ladder]
+    if at == "delta":
+        return [round(delta_depth_factor * int(n)) for n in ladder]
+    return None
+
+
+def depth_dominates(stored: dict, depth_ladder: Tuple[int, ...], required_digits: int, identified: bool,
+                    required_digits_at: str = "fit", delta_depth_factor: float = 1.25) -> bool:
     """
     Whether a row identified with the stored depth knobs is at least as accurate as one identified now (R85).
 
-    With current ladder ``N_1 < … < N_k`` and bar ``R`` and the row's ladder ``N'_1 < …`` and bar ``R'``:
+    With current ladder ``N_1 < … < N_k``, bar ``R`` counted at ``C_i`` (``C_i = N_i`` for 'fit', round(f·N_i) for
+    'delta', f = ``DELTA_DEPTH_FACTOR``, equal for both since it is in the base) and the row's ``N'``, ``R'``, ``C'``:
 
     * ``len(N') ≥ k`` and ``N'_i ≥ N_i`` for every ``i ≤ k`` — every current rung has a rung at least as deep, so the
-      row's δ (read at ``DELTA_DEPTH_FACTOR`` × its fit rung) is read at least as deep;
+      row's δ (read at f × its fit rung) is read at least as deep;
     * ``R' ≥ R`` — an identified row's form holds at least the digits the current settings ask for;
-    * an **unidentified** row also needs ``R' · N_i ≤ R · N'_i`` for every ``i ≤ k`` (its digit bar per fit step is not
-      stricter): a form's digits grow about linearly with the depth minus a fixed offset, so a form holding ``R``
-      digits at ``N_i`` holds ≥ ``R · N'_i / N_i ≥ R'`` at ``N'_i`` — had the current settings identified the
-      trajectory, the row's settings would have too.  Without this, a higher bar on the same ladder could hide a
-      form the current settings accept.
+    * an **identified** row counted at the δ depth says nothing about its digits at the fit depth: under a current
+      'fit' bar it is stale (strict).  A row counted at the fit depth satisfies a 'delta' bar, since an identified
+      form holds more digits at the δ depth than at N (held-out gain check; the LIReC engine reads δ at N);
+    * an **unidentified** row also needs, for every ``i ≤ k``, ``C'_i ≥ C_i`` and ``R' · C_i ≤ R · C'_i`` (its digit bar
+      per counted step is not stricter, counted at least as deep): a form's digits grow about linearly with the depth
+      minus a fixed offset, so a form holding ``R`` digits at ``C_i`` holds ≥ ``R · C'_i / C_i ≥ R'`` at ``C'_i`` — had
+      the current settings identified the trajectory, the row's settings would have too.  Without this, a higher bar
+      (or one counted shallower) could hide a form the current settings accept.
+
+    A stored entry without ``required_digits_at`` (written before R85 scope 4) was counted at the fit depth.
 
     :param stored: The row's ``tier1_depth`` entry.
     :param depth_ladder: Current ``identification.DEPTH_LADDER``.
     :param required_digits: Current ``identification.REQUIRED_DIGITS``.
     :param identified: Whether the row is identified.
-    :return: Whether the row dominates (False for a malformed entry).
+    :param required_digits_at: Current ``identification.REQUIRED_DIGITS_AT``.
+    :param delta_depth_factor: Current ``identification.DELTA_DEPTH_FACTOR``.
+    :return: Whether the row dominates (False for a malformed entry or an unknown mode).
     """
     try:
         ladder = [int(d) for d in stored["depth_ladder"]]
         digits = int(stored["required_digits"])
-    except (KeyError, TypeError, ValueError):
+        row_at = str(stored.get("required_digits_at", "fit"))
+    except (KeyError, TypeError, ValueError, AttributeError):
         return False
     current = [int(d) for d in depth_ladder]
+    row_c = _counting_depths(ladder, row_at, delta_depth_factor)
+    cur_c = _counting_depths(current, required_digits_at, delta_depth_factor)
+    if row_c is None or cur_c is None:
+        return False
     if len(ladder) < len(current) or digits < int(required_digits):
         return False
     if any(row_n < cur_n for row_n, cur_n in zip(ladder, current)):
         return False
-    if not identified and any(digits * cur_n > int(required_digits) * row_n for row_n, cur_n in zip(ladder, current)):
-        return False
-    return True
+    if identified:
+        return not (row_at == "delta" and required_digits_at == "fit")
+    return all(row_ci >= cur_ci and digits * cur_ci <= int(required_digits) * row_ci
+               for row_ci, cur_ci in zip(row_c, cur_c))
 
 
 def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
@@ -480,7 +526,8 @@ def tier1_record_fresh(record: Optional[dict], current_fp: str) -> bool:
         return False
     return (stored.get("base_fingerprint") == current_fp.base
             and depth_dominates(stored, current_fp.depth_ladder, current_fp.required_digits,
-                                bool(record.get("identified"))))
+                                bool(record.get("identified")), current_fp.required_digits_at,
+                                current_fp.delta_depth_factor))
 
 
 def tier1_is_fresh(record: Optional[dict], walk_depth: Optional[int],

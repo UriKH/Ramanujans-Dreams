@@ -57,6 +57,13 @@ class AnalysisConfig(Configurable):
                   "identification.REQUIRED_DIGITS while the analysis runs (and, like the ladder, gives the analysis "
                   "rows another Tier-1 fingerprint)."},
     )
+    IDENTIFICATION_REQUIRED_DIGITS_AT: Optional[str] = field(
+        default=None,
+        metadata={"description": "Where the required digits are counted during the analysis stage only: 'delta' (at "
+                  "the delta depth) or 'fit' (at the fit depth). Default None = the search's "
+                  "identification.REQUIRED_DIGITS_AT (R85, user 2026-12-23). A value replaces it while the analysis "
+                  "runs (and, like the ladder, gives the analysis rows another Tier-1 fingerprint)."},
+    )
     IDENTIFY_THRESHOLD: float = field(
         default=-1,
         metadata={"description": "Minimum fraction (0-1) of a shard's sampled trajectories that must identify a constant for the shard to be prioritised for that constant (and the constant to have a best score); -1 (default) keeps every shard with a best score."},
@@ -102,32 +109,37 @@ class AnalysisConfig(Configurable):
 analysis_config: AnalysisConfig = AnalysisConfig()
 
 
-def _analysis_depth_values() -> Tuple[Tuple[int, ...], int]:
+def _analysis_depth_values() -> Tuple[Tuple[int, ...], int, str]:
     """
-    The identification ladder and required digits the analysis stage uses, validated.
-    :return: ``(depth ladder, required digits)`` — ``analysis.IDENTIFICATION_*``, or the identification section's
-        value where that is None.
-    :raises ValueError: When the ladder is empty, not strictly increasing or has a non-positive depth, or the digit
-        count is not positive.
+    The identification ladder, required digits and where they are counted, as the analysis stage uses them, validated.
+    :return: ``(depth ladder, required digits, required digits at)`` — ``analysis.IDENTIFICATION_*``, or the
+        identification section's value where that is None.
+    :raises ValueError: When the ladder is empty, not strictly increasing or has a non-positive depth, the digit
+        count is not positive, or the counting place is not 'fit' / 'delta'.
     """
     ladder = analysis_config.IDENTIFICATION_DEPTH_LADDER
     digits = analysis_config.IDENTIFICATION_REQUIRED_DIGITS
+    at = analysis_config.IDENTIFICATION_REQUIRED_DIGITS_AT
     ladder = tuple(int(d) for d in (identification_config.DEPTH_LADDER if ladder is None else ladder))
     digits = int(identification_config.REQUIRED_DIGITS if digits is None else digits)
+    at = str(identification_config.REQUIRED_DIGITS_AT if at is None else at)
+    if at not in ("fit", "delta"):
+        raise ValueError(f"analysis identification required digits must be counted at 'fit' or 'delta', got {at!r}")
     if not ladder or ladder[0] <= 0 or any(b <= a for a, b in zip(ladder, ladder[1:])):
         raise ValueError(f"analysis identification depth ladder must be non-empty, positive and strictly increasing, "
                          f"got {ladder}")
     if digits <= 0:
         raise ValueError(f"analysis identification required digits must be positive, got {digits}")
-    return ladder, digits
+    return ladder, digits, at
 
 
 @contextmanager
 def analysis_identification_depth() -> Iterator[None]:
     """
-    Run a block at the analysis stage's identification depth: ``identification.DEPTH_LADDER`` and
-    ``identification.REQUIRED_DIGITS`` are set to ``analysis.IDENTIFICATION_DEPTH_LADDER`` /
-    ``analysis.IDENTIFICATION_REQUIRED_DIGITS`` (each only when not None) and restored on exit, also after an
+    Run a block at the analysis stage's identification depth: ``identification.DEPTH_LADDER``,
+    ``identification.REQUIRED_DIGITS`` and ``identification.REQUIRED_DIGITS_AT`` are set to
+    ``analysis.IDENTIFICATION_DEPTH_LADDER`` / ``analysis.IDENTIFICATION_REQUIRED_DIGITS`` /
+    ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT`` (each only when not None) and restored on exit, also after an
     exception, so the search stage that follows identifies at its own depth (R85).
 
     Everything the handler and the fingerprints read comes from the identification section, so inside the block walks,
@@ -137,10 +149,11 @@ def analysis_identification_depth() -> Iterator[None]:
 
     :raises ValueError: When the analysis values are invalid (see :func:`_analysis_depth_values`); nothing is changed.
     """
-    ladder, digits = _analysis_depth_values()
-    saved = (identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS)
-    identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS = ladder, digits
+    ic = identification_config
+    values = _analysis_depth_values()
+    saved = (ic.DEPTH_LADDER, ic.REQUIRED_DIGITS, ic.REQUIRED_DIGITS_AT)
+    ic.DEPTH_LADDER, ic.REQUIRED_DIGITS, ic.REQUIRED_DIGITS_AT = values
     try:
         yield
     finally:
-        identification_config.DEPTH_LADDER, identification_config.REQUIRED_DIGITS = saved
+        ic.DEPTH_LADDER, ic.REQUIRED_DIGITS, ic.REQUIRED_DIGITS_AT = saved

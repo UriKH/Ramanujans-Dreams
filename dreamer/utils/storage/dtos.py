@@ -216,8 +216,8 @@ class TrajectoryDTO:
     #   values, so a later run under a changed config recomputes instead of reusing
     #   a stale row.  ``projection_column``: the walk-matrix column p/q was
     #   projected onto (needed to reproduce the exact p_n/q_n sequence).
-    # ``tier1_depth`` (R85): ``{"base_fingerprint", "depth_ladder", "required_digits"}`` — the identification depth
-    #   knobs the row was identified with and the fingerprint of every other Tier-1 input, so a later run at a
+    # ``tier1_depth`` (R85): ``{"base_fingerprint", "depth_ladder", "required_digits", "required_digits_at"}`` — the
+    #   identification depth knobs the row was identified with and the fingerprint of every other Tier-1 input, so a later run at a
     #   shallower depth / lower digit bar still reuses the row (``attribute_fingerprints.tier1_record_fresh``).
     walk_type: int = 1
     walk_depth: Optional[int] = None

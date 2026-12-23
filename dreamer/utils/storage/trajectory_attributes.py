@@ -242,7 +242,8 @@ def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
     :param walk_type: The trajectory's resolved walk type (1 or 2; a per-CMF
         ``use_inv_t`` overrides the global).  ``None`` = the global setting.
-    A row identified at a deeper ``DEPTH_LADDER`` / higher ``REQUIRED_DIGITS`` (all else equal) stays fresh even
+    A row identified at a deeper ``DEPTH_LADDER`` / higher ``REQUIRED_DIGITS`` (counted where ``REQUIRED_DIGITS_AT``
+    says; all else equal) stays fresh even
     though this hash differs (R85): the returned string carries the depth knobs and the base fingerprint, stored
     in the row as ``tier1_depth`` (see ``attribute_fingerprints.tier1_record_fresh``).
 
@@ -2206,6 +2207,7 @@ class TrajectoryAttributesHandler:
         from dreamer.utils.identification import pipeline as pl
         return pl.IdentifySettings(
             required_digits=int(identification_config.REQUIRED_DIGITS),
+            required_digits_at=str(identification_config.REQUIRED_DIGITS_AT),
             depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
             delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
             alpha=float(identification_config.ALPHA),
