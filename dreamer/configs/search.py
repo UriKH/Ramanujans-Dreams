@@ -69,7 +69,7 @@ class SearchConfig(Configurable):
     PARALLEL_SEARCH: bool = field(default=True, metadata={"description": "Evaluate trajectories in a process pool in the hedgehog search (SerialSearcher) and the deprecated GeneticSearchMethod; the other search methods size their pools with their *_NUM_EVAL_WORKERS fields."})
     NUM_TRAJECTORIES_FROM_DIM: Callable = field(
         default=traj_from_dim,
-        metadata={"description": "Callable mapping the shard dimension to the number of trajectories the hedgehog search samples per shard. Default 10 ** dim."},
+        metadata={"description": "Callable mapping the shard dimension d to the number of trajectories the hedgehog search samples in the whole d-dimensional direction space; each shard samples that count times its cone-volume fraction (x 1.05), at least 5. Default 10 ** dim."},
     )
     DEPTH_FROM_TRAJECTORY_LEN: Callable = field(
         default=depth_from_len,

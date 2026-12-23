@@ -24,7 +24,7 @@ class AnalysisConfig(Configurable):
     # ============================= Parallelism and efficiency =============================
     NUM_TRAJECTORIES_FROM_DIM: Callable = field(
         default=traj_from_dim,
-        metadata={"description": "Callable mapping the shard (searchable) dimension to the number of trajectories the analysis stage samples per shard. Default 10 ** dim."},
+        metadata={"description": "Callable mapping the shard (searchable) dimension d to the number of trajectories the analysis stage samples in the whole d-dimensional direction space; each shard samples that count times its cone-volume fraction (x 1.05), at least 5. Default 10 ** dim."},
     )
     SAMPLING_METHOD: str = field(
         default="pt",

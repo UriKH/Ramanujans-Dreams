@@ -18,7 +18,7 @@ Ramanujan's Dreams is a modular system for advanced search in CMFs.
 If you are a Windows user, it is recommended to use [Windows Subsystem for Linux](https://learn.microsoft.com/en-us/windows/wsl/install) (WSL).
 * Install the package via:
     ```bash
-    pip install git+https://github.com/UriKH/RamanujansDreams.git
+    pip install git+https://github.com/UriKH/Ramanujans-Dreams.git
     ```
 * _Possible Issues:_
   * For Mac-OS users you might get an error trying to install `psycopg` or `psycopg2`.  
@@ -73,6 +73,9 @@ To extend the system with your own modules, see [CONTRIBUTING.md](CONTRIBUTING.m
 
 
 ## Usage
+The full usage guide — inputs, seeds, configuration, results, reuse, monitoring, recipes and troubleshooting — is
+[docs/USAGE.md](docs/USAGE.md).
+
 Interaction with the system is via the System class (`from dreamer import System`) and using the config files.
 
 [//]: # (Common usage example with detailed instructions in [colab]&#40;https://colab.research.google.com/drive/1t6qo0LBBHTHTQyojXH566cNJRBhziN_3?usp=sharing&#41;.  )
@@ -108,7 +111,7 @@ config.<CATEGORY>.display()
 ```
 
 There are a few important configurations you might want to change:
-- `config.search.NUM_TRAJECTORIES_FROM_DIM` - a lambda function of the form `lambda dim: int(...)` which computes the number of trajectories to be generated from a given dimension.
+- `config.search.NUM_TRAJECTORIES_FROM_DIM` - a module-level function `dim -> int`: the number of trajectories for the whole direction space of that dimension; each shard samples its volume share of it (at least 5).
 - `config.analysis.NUM_TRAJECTORIES_FROM_DIM` - same configuration as above but for analysis stage.
 - `config.analysis.IDENTIFY_THRESHOLD` - "what fraction of the shard was identified as containing the constant?"
 
