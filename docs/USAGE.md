@@ -307,6 +307,7 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
+| `identification.LLL_BACKEND` | `'flint'` | LLL implementation: `'flint'` (python-flint, about 4× faster) or `'fpylll'` (the previous backend). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
