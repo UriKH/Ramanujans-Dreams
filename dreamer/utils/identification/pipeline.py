@@ -269,6 +269,8 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]],
     (2,1,2,1)) = 3q − d holds 3061 digits of π and was rejected).  So, given the column and the form's digits, the
     premise is checked on the column: the form is rational-limit only when its ratio is at least as close to r as to L
     (|p·v/q·v − r| ≤ 10^−digits); a ratio holding L to ``digits`` digits and further from r converges to L, not to r.
+    When q itself is in span D (α = 0: "q·v → 0, the ratio diverges"), the form is rejected only when it holds no digit
+    of L (digits ≤ 0).
     Without the column the structural verdict is returned.  Forms with p, q ∈ span D (extra rank 0, "0/0") are kept:
     they can carry the constant at the next order (3F2 row 27).
     :param form: (p, q).
@@ -284,9 +286,14 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]],
     if column is None or digits is None:
         return True
     ab = _limit_combination(rows)
-    if ab is None or ab[0] == 0:
-        return True                    # β·q ∈ span D (q·v → 0): the ratio does not converge to L either
+    if ab is None:
+        return True
     alpha, beta = ab
+    if alpha == 0:
+        # q ∈ span D: the structural claim is q·v → 0, a diverging ratio — false when p lies in the same (partly
+        # found) dependence plane (kite shard 60dabb8e: q = 15·d, 17 143 digits of π).  A diverging ratio holds no
+        # digit of L.
+        return digits <= 0
     off = abs(alpha * column.dot(form[0]) + beta * column.dot(form[1]))      # |α|·|q·v|·|p·v/q·v − r|
     den = abs(alpha * column.dot(form[1]))
     if off == 0 or den == 0:
