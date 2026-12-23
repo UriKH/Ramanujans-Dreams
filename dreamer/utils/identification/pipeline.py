@@ -301,9 +301,10 @@ def _frozen(ics: Dict[int, IntegerColumn]) -> bool:
     order = sorted(ics)
     ref = ics[order[-1]]
     j = max(range(ref.k), key=lambda i: abs(ref.a[i]))
+    r = ref.fmpz_entries                    # cross products of numbers with up to ~10^5 digits: FLINT
     for d in order[:-1]:
-        a = ics[d].a
-        if any(a[i] * ref.a[j] != ref.a[i] * a[j] for i in range(ref.k)):
+        a = ics[d].fmpz_entries
+        if any(a[i] * r[j] != r[i] * a[j] for i in range(ref.k)):
             return False
     return True
 
@@ -885,20 +886,20 @@ def walk_correct_digits(ic_shallow: IntegerColumn, ic: IntegerColumn) -> Optiona
     :param ic: The column at N.
     :return: ⌊−log10 (worst relative change)⌋, or None for an unchanged or degenerate column.
     """
-    from fractions import Fraction
-    a, b = ic.a, ic_shallow.a
+    from flint import fmpq                  # exact reduced rationals like Fraction, with FLINT's fast gcd
+    a, b = ic.fmpz_entries, ic_shallow.fmpz_entries
     ref = next((i for i, x in enumerate(a) if x != 0), None)
     if ref is None or b[ref] == 0:
         return None
-    worst = Fraction(0)
+    worst = fmpq(0)
     for i in range(len(a)):
         if i == ref or a[i] == 0:
             continue
-        deep, shallow = Fraction(a[i], a[ref]), Fraction(b[i], b[ref])
+        deep, shallow = fmpq(a[i], a[ref]), fmpq(b[i], b[ref])
         worst = max(worst, abs((shallow - deep) / deep))
     if worst == 0:
         return None
-    return math.floor(log10_int(worst.denominator) - log10_int(worst.numerator))
+    return math.floor(log10_int(int(worst.q)) - log10_int(int(worst.p)))
 
 
 def line_tolerance(settings: "IdentifySettings", form: Form) -> Optional[float]:

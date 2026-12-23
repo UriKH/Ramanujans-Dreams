@@ -22,7 +22,9 @@ basis is not unique).  FLINT is ≈ 4× faster on RD's lattices and ≈ 12× on 
 import math
 from typing import List, Optional, Sequence, Tuple
 
-from dreamer.utils.identification.scoring import Form, IntegerColumn
+from flint import fmpz
+
+from dreamer.utils.identification.scoring import Form, IntegerColumn, _pow10_fmpz, pow10
 
 _LOG2_10 = math.log2(10)
 
@@ -65,10 +67,10 @@ def lll_reduce(rows: Sequence[Sequence[int]], backend: Optional[str] = None) -> 
     return [[int(B[i, j]) for j in range(B.ncols)] for i in range(B.nrows)]
 
 
-def _truncate(x: int, shift: int) -> int:
+def _truncate(x, shift: int):
     """
     Drop ``shift`` low bits of |x|, keeping the sign (truncation towards zero).
-    :param x: An integer.
+    :param x: An integer (Python ``int`` or FLINT ``fmpz``; the result has the same type).
     :param shift: The number of bits to drop.
     :return: The truncated integer.
     """
@@ -88,19 +90,22 @@ def _lattice_entries(column: IntegerColumn, lints: Sequence[int], precision: int
     """
     if precision < weight + 1:
         raise ValueError(f"constant precision {precision} must exceed the weight {weight}")
-    lmax = max(abs(x) for x in lints) / 10 ** precision if lints else 0.0
+    lmax = max(abs(x) for x in lints) / pow10(precision) if lints else 0.0
     bits = math.ceil(weight * _LOG2_10 + math.log2(1 + lmax)) + 3
     amax = column.amax
     shift = max(0, amax.bit_length() - bits)
-    a_t = [_truncate(x, shift) for x in column.a]
-    amax_t = amax >> shift
+    # FLINT floor division (//) and shifts have Python's semantics; results are converted back to Python ints
+    a_t = [_truncate(x, shift) for x in column.fmpz_entries]
+    amax_t = fmpz(amax) >> shift
     p_e = weight + 1
-    ten_w = 10 ** weight
-    X = [x * ten_w // amax_t for x in a_t]
+    ten_w = _pow10_fmpz(weight)
+    X = [int(x * ten_w // amax_t) for x in a_t]
     LX = []
+    cut, scale = _pow10_fmpz(precision - p_e), amax_t * _pow10_fmpz(p_e)
     for lint in lints:
-        lt = lint // 10 ** (precision - p_e) if lint >= 0 else -((-lint) // 10 ** (precision - p_e))
-        LX.append([x * lt * ten_w // (amax_t * 10 ** p_e) for x in a_t])
+        lint = fmpz(lint)
+        lt = lint // cut if lint >= 0 else -((-lint) // cut)
+        LX.append([int(x * lt * ten_w // scale) for x in a_t])
     return X, LX
 
 
@@ -236,7 +241,8 @@ def column_relations_ladder(column: IntegerColumn, weights: Sequence[int], backe
         if U is None:
             rows = [[1 if i == j else 0 for j in range(k)] + [X[i]] for i in range(k)]
         else:
-            rows = [list(U[i]) + [sum(U[i][t] * X[t] for t in range(k))] for i in range(k)]
+            fx = [fmpz(x) for x in X]
+            rows = [list(U[i]) + [int(sum((U[i][t] * fx[t] for t in range(k)), fmpz(0)))] for i in range(k)]
         U = [r[:k] for r in lll_reduce(rows, backend)]
         out = []
         for d in U:

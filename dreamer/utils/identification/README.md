@@ -66,3 +66,7 @@ backend.
   fpylll, chosen by `identification.LLL_BACKEND`, both with δ = 0.99, η = 0.51 (fpylll's defaults). Both return an
   LLL-reduced basis of the same lattice; the bases can differ, so the backend is a switch and the parity runs are in
   `context/investigations/search_speed/r89_parity` (main checkout).
+- **Big integers.** `IntegerColumn` keeps its entries as Python ints and mirrors them as FLINT `fmpz`
+  (`fmpz_entries`); `dot`, `from_rationals`, `lint_from_mpf` (cached 10^P), the lattice entries, the significance
+  residual, the frozen-walk test and `walk_correct_digits` (`fmpq` instead of `Fraction`) compute in FLINT and return
+  Python ints — bit-identical to the pure-Python formulas (`tests/identification/test_fmpz_arithmetic.py`).
