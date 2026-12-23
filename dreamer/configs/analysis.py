@@ -42,21 +42,20 @@ class AnalysisConfig(Configurable):
         },
     )
     IDENTIFICATION_DEPTH_LADDER: Optional[Tuple[int, ...]] = field(
-        default=(600, 1200, 2400),
-        metadata={"description": "Fit depths of the identification ladder during the analysis stage only (it replaces "
-                  "identification.DEPTH_LADDER while the analysis runs; the search and post-process stages keep "
-                  "identification.DEPTH_LADDER). Default (600, 1200, 2400): delta read at "
-                  "identification.DELTA_DEPTH_FACTOR x 600 = 750 — the analysis only ranks shards, so it walks less "
-                  "deep than the search (R85, user 2026-12-23). None = the identification section's ladder. Rows "
-                  "written at another depth than the search's carry another Tier-1 fingerprint, so the search "
-                  "recomputes them instead of reusing them."},
+        default=None,
+        metadata={"description": "Fit depths of the identification ladder during the analysis stage only. Default "
+                  "None = the search's identification.DEPTH_LADDER (fit 800, delta at 1000), so the search reuses the "
+                  "analysis rows (R85, user 2026-12-23). A tuple replaces identification.DEPTH_LADDER while the "
+                  "analysis runs (the search and post-process stages keep identification.DEPTH_LADDER); rows written "
+                  "at a depth other than the search's carry another Tier-1 fingerprint, so the search recomputes them "
+                  "instead of reusing them."},
     )
     IDENTIFICATION_REQUIRED_DIGITS: Optional[int] = field(
-        default=600,
+        default=None,
         metadata={"description": "Digits the identified form must hold at the fit depth during the analysis stage "
-                  "only (replaces identification.REQUIRED_DIGITS while the analysis runs). Default 600 = one digit "
-                  "per step at the first fit depth, the same ratio as the search (800 at 800). None = the "
-                  "identification section's value."},
+                  "only. Default None = the search's identification.REQUIRED_DIGITS. A value replaces "
+                  "identification.REQUIRED_DIGITS while the analysis runs (and, like the ladder, gives the analysis "
+                  "rows another Tier-1 fingerprint)."},
     )
     IDENTIFY_THRESHOLD: float = field(
         default=-1,

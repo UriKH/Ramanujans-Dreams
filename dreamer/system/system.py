@@ -464,7 +464,7 @@ class System:
                 case _:
                     raise TypeError(f'unknown analyzer type {analyzer}')
 
-        # Every analyzer identifies at the analysis stage's own depth (R85); the search depth is restored after.
+        # Every analyzer identifies at the analysis stage's depth (R85; default = the search's), restored after.
         with analysis_identification_depth():
             analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
         priorities = self.__compact_analysis_results(analyzers_results) if analyzers_results else {}

@@ -139,7 +139,8 @@ class AnalyzerModV1(AnalyzerModScheme):
         with what is needed to rerun it); a failed walk is logged and not counted.
 
         Every walk runs at the analysis stage's identification depth (``analysis.IDENTIFICATION_DEPTH_LADDER`` /
-        ``IDENTIFICATION_REQUIRED_DIGITS``, R85), applied by :func:`~dreamer.configs.analysis.analysis_identification_depth`
+        ``IDENTIFICATION_REQUIRED_DIGITS``, R85; default None = the search's depth, so the search reuses the rows),
+        applied by :func:`~dreamer.configs.analysis.analysis_identification_depth`
         around the whole stage (pool workers start inside it) and restored afterwards.
 
         :return: ``{constant: [shards kept for it, best first]}`` (an empty list when none passed).
