@@ -462,8 +462,8 @@ class HybridSPSASearch(SearchMethod):
         self.best_trajectory = result.best_z
         self.macro_steps = result.steps
         self.used_discrete_fallback = False
-        self.diagnostics = dict(steps=result.steps, restarts=result.restarts, walks=result.walks,
-                                end=result.end, seeds=result.seeds)
+        self.diagnostics = dict(steps=result.steps, restarts=result.restarts, kicks=result.kicks, walks=result.walks,
+                                end=result.end, seeds=result.seeds, local_maxima=result.local_maxima)
         Logger(
             f"Batched SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
             f"{result.walks} walks, {result.steps} steps, {result.restarts} restarts, end={result.end}.",

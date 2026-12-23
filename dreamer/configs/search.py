@@ -497,6 +497,14 @@ class SearchConfig(Configurable):
         default=1200,
         metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
     )
+    SPSA_KICKS: int = field(
+        default=2,
+        metadata={"description": "Batched SPSA: kick batches after a local search, before the next seed. A kick batch walks SPSA_BATCH_SIZE random realisations of the best ray at a random finer length (best primitive ray x t, t uniform up to SEARCH_MAX_TRAJ_LEN, rounded, plus SPSA_KICK_MOVES random ±1 moves) and starts a local search from the best identified one, even when it is worse (the kite's best rays sit next to worse ones; SA reaches them by accepting worse moves). The count is reset whenever a local search raised the best δ. 0 = no kicks."},
+    )
+    SPSA_KICK_MOVES: int = field(
+        default=1,
+        metadata={"description": "Batched SPSA: random ±1 moves added to each kick realisation."},
+    )
     SPSA_RESTART_RESERVOIR: int = field(
         default=200,
         metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},

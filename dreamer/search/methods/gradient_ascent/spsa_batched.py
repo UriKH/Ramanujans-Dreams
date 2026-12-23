@@ -41,6 +41,7 @@ from typing import Callable, Iterator, List, Optional, Tuple
 import numpy as np
 
 from dreamer.configs import config
+from dreamer.extraction.utils.fast_gcd import reduce_to_primitive
 from dreamer.search.methods.flatland.discrete_local_max import orthogonal_neighbours, primitive_ray_key
 from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
@@ -60,8 +61,11 @@ class BatchedResult:
     steps: int = 0
     restarts: int = 0
     walks: int = 0
+    kicks: int = 0
     end: str = "seeds_exhausted"
     seeds: List[List[int]] = field(default_factory=list)
+    #: One entry per local search: seed δ, δ at its certified local maximum, walks used so far, final length.
+    local_maxima: List[dict] = field(default_factory=list)
 
 
 class _Walks:
@@ -182,13 +186,72 @@ def batched_spsa_ascent(
         if delta > res.best_delta:
             res.best_z, res.best_delta = np.asarray(z, dtype=np.int64), float(delta)
 
-    for seed_z, seed_delta in seeds:
+    n_kicks = max(0, int(cfg.SPSA_KICKS))
+    kick_moves = max(0, int(cfg.SPSA_KICK_MOVES))
+    state = dict(kicks_left=n_kicks, best_at_start=float("-inf"))
+
+    def kick() -> Optional[Tuple[np.ndarray, float]]:
+        """One kick batch around the best ray: B random finer realisations, start from the best identified one."""
+        p = reduce_to_primitive(np.asarray(res.best_z, dtype=np.int64))
+        plen = raw_length(geom, p, norm_name)
+        if plen <= 0.0:
+            return None
+        B = batch_layout(cfg.SPSA_BATCH_SIZE, cfg.SPSA_PAIRS, d, True)
+        B = 2 * B[0] + B[1]
+        cands, keys = [], set()
+        for _ in range(4 * B):
+            if len(cands) >= B:
+                break
+            t = rng.uniform(plen, max_norm) / plen
+            zk = np.rint(p.astype(np.float64) * t).astype(np.int64)
+            for _m in range(kick_moves):
+                zk[rng.integers(d)] += int(rng.choice([-1, 1]))
+            if not np.any(zk) or not geom.is_inside(zk) or raw_length(geom, zk, norm_name) > max_norm:
+                continue
+            k = primitive_ray_key(zk, geom)
+            if k in keys or k == primitive_ray_key(p, geom):
+                continue
+            keys.add(k)
+            cands.append(zk)
+        out = evaluate(cands)
+        best = None
+        for zk, (dlt, ident) in zip(cands, out):
+            if ident and np.isfinite(dlt):
+                note(zk, dlt)
+                if best is None or dlt > best[1]:
+                    best = (zk, float(dlt))
+        return best
+
+    def starts():
+        """Local-search starts: up to SPSA_KICKS kick batches around the best ray after every local search (the
+        count is reset when a local search raised the best δ), then the next seed."""
+        seed_iter = iter(seeds)
+        first = True
+        while True:
+            if not first and res.best_z is not None and state["kicks_left"] > 0:
+                state["kicks_left"] -= 1
+                res.kicks += 1
+                k = kick()
+                if k is not None:
+                    yield k, "kick"
+                continue
+            first = False
+            try:
+                z0, d0 = next(seed_iter)
+            except StopIteration:
+                return
+            state["kicks_left"] = n_kicks
+            yield (z0, d0), "seed"
+
+    for (seed_z, seed_delta), kind in starts():
         if budget > 0 and len(walks) >= budget:
             res.end = "walk_budget"
             break
-        if res.seeds:
-            res.restarts += 1
-        res.seeds.append([int(x) for x in geom.lift_primitive(np.asarray(seed_z, dtype=np.int64))])
+        if kind == "seed":
+            if res.seeds:
+                res.restarts += 1
+            res.seeds.append([int(x) for x in geom.lift_primitive(np.asarray(seed_z, dtype=np.int64))])
+        state["best_at_start"] = res.best_delta
         walks.add([seed_z])
         visited.add(primitive_ray_key(np.asarray(seed_z, dtype=np.int64), geom))
         z = np.asarray(seed_z, dtype=np.int64)
@@ -308,6 +371,10 @@ def batched_spsa_ascent(
             z, cur = nbs[best_i], best_v
             visited.add(primitive_ray_key(z, geom))
         note(z, cur)
+        res.local_maxima.append(dict(start=kind, seed_delta=float(seed_delta), delta=float(cur), walks=len(walks),
+                                     length=raw_length(geom, z, norm_name)))
+        if res.best_delta > state["best_at_start"] + thr:
+            state["kicks_left"] = n_kicks           # the best moved: kick around the new best again
         Logger(f"Batched SPSA local maximum — {label}: δ={cur:.6g} after {len(walks)} walks.",
                Logger.Levels.debug).log()
 
