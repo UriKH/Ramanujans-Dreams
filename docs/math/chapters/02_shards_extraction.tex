@@ -596,14 +596,17 @@ leaves them, and the seed's shard is undetermined. Wall $i$ contains the ray if 
 This happens only when \emph{both} the start and the trajectory lie in the wall. Example: Sheevy's construction lies
 inside $\Sigma a-\Sigma b=4$ of \code{MeijerG(5,2,5,5,1)}.
 
-The rule (user, 2026-12-17) is that the seed ray is never dropped. RD asks for a second ray $\mathbf r$
-(\code{selected_shard_rays}) that points from the start into the intended shard, and sets
+A second ray $\mathbf r$ (\code{selected_shard_rays}) that points from the start into the intended shard picks it;
+RD sets
 \[
   e_i = \sign(\mathbf a_i\cdot\mathbf r)\quad\text{for every wall } i \text{ containing the ray},
 \]
-keeping the signs found by stepping for all other walls. RD stops with an error, before any search, in three cases:
-(i)~no shard ray is given (the message names the seed and the walls); (ii)~$\mathbf a_i\cdot\mathbf r=0$ for some
-containing wall $i$, so $\mathbf r$ lies inside it as well; (iii)~the chosen cell has no lattice point, i.e.\ the
+keeping the signs found by stepping for all other walls. Without a shard ray RD cannot know which side is meant, so
+the seed is not treated (user, 2026-12-22, R83): it is skipped with the warning event \code{seed_on_shard_wall},
+which names the seed and the walls and asks for another seed trajectory (or a shard ray), and the run goes on with the
+other seeds and shards. A seed without trajectory whose start lies on a wall is skipped the same way. A shard ray that
+cannot be used stops RD with an error, before any search, in two cases: (i)~$\mathbf a_i\cdot\mathbf r=0$ for some
+containing wall $i$, so $\mathbf r$ lies inside it as well; (ii)~the chosen cell has no lattice point, i.e.\ the
 MILP \eqref{eq:c2:milp} is infeasible (or finds no point within its 15\,s limit, \cref{sec:c2:milp}).
 The seed is then walked from its given start, along $\vd$, in the chosen shard, for any number of walls. The previous
 modes (\code{'skip'}, and \code{'touching_shards'}, which searched every touching shard up to 4 walls and moved
@@ -613,6 +616,7 @@ $\mathbf r$. If the chosen side cannot be walked into from the given start (rank
 (\code{SelectedSeedError}, R65).
 \impl{dreamer/extraction/extractor.py::ShardExtractor._hyperplanes_containing}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._shard_ray_encoding}
+\impl{dreamer/extraction/extractor.py::ShardExtractor._warn_seed_on_wall}
 \impl{dreamer/extraction/extractor.py::ShardExtractor._check_shard_side}
 
 % =====================================================================================================================

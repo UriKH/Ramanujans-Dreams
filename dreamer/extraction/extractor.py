@@ -354,9 +354,10 @@ class ShardExtractor(ExtractionScheme):
 
                 if traj is None:
                     # No trajectory: encode at the start point itself; a point lying on a
-                    # shard border is ambiguous, so skip it (legacy behaviour).
+                    # shard border is ambiguous, so skip it with a warning (R83).
                     enc, on_boundary = Shard.encoding_at(hps, point_dict)
                     if on_boundary:
+                        self._warn_seed_on_wall(p, None, on_boundary)
                         continue
                 else:
                     # Step along the trajectory (direction is shift-invariant) past the last hyperplane it
@@ -373,8 +374,11 @@ class ShardExtractor(ExtractionScheme):
                     contained = self._hyperplanes_containing(hps, point_dict, traj, on_boundary)
                     if on_boundary and len(contained) == len(on_boundary):
                         # Start AND trajectory inside these hyperplane(s): stepping never leaves them, so the
-                        # shard is undetermined.  The seed is never dropped: the user's shard ray picks the side
-                        # of each of them (R62); without one RD stops here, before any search, and asks for it.
+                        # shard is undetermined.  The user's shard ray picks the side of each of them (R62);
+                        # without one the seed is skipped with a warning and the run goes on (R83).
+                        if shard_ray is None:
+                            self._warn_seed_on_wall(p, traj, contained)
+                            continue
                         enc = self._shard_ray_encoding(hps, enc, contained, p, traj, shard_ray, symbols)
                         self._check_shard_side(point_dict, Position(
                             {sym: sp.sympify(step) for sym, step in zip(symbols, shard_ray)}),
@@ -509,23 +513,17 @@ class ShardExtractor(ExtractionScheme):
         :param contained: Hyperplane expressions containing the whole trajectory.
         :param start: The user's start point (relative to the shift), for messages.
         :param traj: The trajectory, for messages.
-        :param shard_ray: The user's shard ray for this seed, or ``None``.
+        :param shard_ray: The user's shard ray for this seed (a seed without one is skipped before this call,
+            :meth:`_warn_seed_on_wall`).
         :param symbols: The CMF symbols (order of ``shard_ray``).
-        :raises ValueError: No shard ray given (RD asks for one); the shard ray also lies inside a contained
-            hyperplane; or the shard it picks holds no lattice point.
+        :raises ValueError: The shard ray also lies inside a contained hyperplane, or the shard it picks holds no
+            lattice point.
         :return: The shard's encoding.
         """
         from .v2.base import BaseExtractor as _V2Base
         from .v2.milp import find_integer_point
 
         planes = ', '.join(str(e) for e in contained)
-        if shard_ray is None:
-            raise ValueError(
-                f'start point {start} + trajectory {traj} lies inside hyperplane(s) [{planes}]: stepping along the '
-                f'trajectory never leaves them, so its shard cannot be determined. Give a second ray that points '
-                f'from the start into the intended shard: selected_shard_rays=[...] (one entry per selected start '
-                f'point, None where not needed). The seed itself is kept and walked in that shard.'
-            )
         ray = {sym: sp.sympify(v) for sym, v in zip(symbols, shard_ray)}
         enc = list(stepped_enc)
         inside = []
@@ -557,6 +555,27 @@ class ShardExtractor(ExtractionScheme):
             level=Logger.Levels.info,
         ).log()
         return tuple(enc)
+
+    @staticmethod
+    def _warn_seed_on_wall(start, traj, planes) -> None:
+        """Warn that a seed is skipped because it lies on a shard wall and nothing picks a side (R83).
+
+        Called for a seed whose start and trajectory lie inside the hyperplanes ``planes`` with no shard ray, and for
+        a seed without trajectory whose start lies on them.  The run goes on with the other seeds and shards.
+
+        :param start: The user's start point (relative to the shift).
+        :param traj: The seed trajectory, or ``None`` when none was given.
+        :param planes: The hyperplane expressions the seed lies on.
+        """
+        walls = ', '.join(str(e) for e in planes)
+        where = (f'start point {start} + trajectory {traj} lies inside the shard wall(s) [{walls}]: stepping along the '
+                 f'trajectory never leaves them' if traj is not None else
+                 f'start point {start} (no trajectory given) lies on the shard wall(s) [{walls}]')
+        msg = (f'Seed not treated: {where}, so RD cannot tell which shard on either side of the wall is meant. '
+               f'Give another seed trajectory (one that leaves the wall), or a ray into the intended shard in '
+               f'selected_shard_rays=[...] (one entry per selected start point, None where not needed).')
+        Logger.event('seed_on_shard_wall', msg, Logger.Levels.warning, start=str(start), direction=str(traj),
+                     walls=walls)
 
     #: Longest a start check may take (the matrix build of a long direction can run for minutes, R58).
     WALK_PROBE_SECONDS = 120
