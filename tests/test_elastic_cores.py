@@ -23,8 +23,11 @@ Coverage:
     process sampling); a shard SIGKILLed while holding borrowed cores returns them (its restart borrows again) and
     the run finishes; elastic off borrows nothing.
   - Micro-climb (real 2F1 log(2) shard): its wide batches run on the borrowed workers.
-  - Rows (real 2F1 log(2) SA run, 3 shards, 2 at a time, micro-climb on): byte-identical with elastic on, off, and
-    sequentially.
+  - Rows (real 2F1 log(2) SA run, 3 shards, 2 at a time, micro-climb on): byte-identical with elastic on (and cores
+    really lent), off, and sequentially.
+  - Parent watchdog: a worker whose parent died before the watchdog started still exits (bug found here).
+
+The cross-process stress test runs 3 rounds by default; ``RD_ELASTIC_STRESS_ROUNDS=N`` runs N.
 """
 
 from __future__ import annotations
@@ -200,7 +203,7 @@ def _max_overlap(intervals):
 
 
 @pytest.mark.timeout(180)
-@pytest.mark.parametrize("round_", range(3))
+@pytest.mark.parametrize("round_", range(int(os.environ.get("RD_ELASTIC_STRESS_ROUNDS", "3"))))
 def test_server_stress_with_sigkilled_clients(tmp_path, round_):
     """8 processes hammer the budget server with random timing; 3 are SIGKILLed mid-run (maybe inside a call).
     Σ held never exceeds the capacity (server check and the clients' hold intervals), the killed clients' tokens
@@ -635,8 +638,7 @@ def _log2_setup(monkeypatch):
     return l2, ShardExtractor([l2], pFq(l2, 2, 1, -1).to_cmf()).extract()
 
 
-@pytest.mark.slow
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(600)
 def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch):
     """A real micro-climb (2F1 log(2) shard, after a short SA) on an elastic eval pool of 2 workers with 4 spare
     cores: its wide batches borrow, the pool grows beyond 2, and its walks run on more than 2 processes."""
@@ -688,26 +690,29 @@ def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch):
         ec.uninstall()
 
 
-@pytest.mark.slow
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(900)
 def test_rows_identical_elastic_on_off_and_sequential(tmp_path, monkeypatch):
     """SimulatedAnnealingMod on 3 shards of the 2F1 log(2) CMF, 2 at a time (so the last shard runs alone and
     borrows), micro-climb on: byte-identical per-shard JSONL with elastic cores on, off, and one shard after
     another."""
+    from dreamer.search.searchers import shard_concurrency as sc
     from dreamer.search.searchers.annealing_mod import SimulatedAnnealingMod
 
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 4)
     monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 0.0)
-    texts = {}
+    texts, snaps = {}, {}
     for mode, k, elastic in (("sequential", 1, False), ("off", 2, False), ("on", 2, True)):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
         monkeypatch.setattr(config.search, "ANNEAL_CONCURRENT_SHARDS", k)
         monkeypatch.setattr(config.search, "ANNEAL_ELASTIC_CORES", elastic)
         l2, shards = _log2_setup(monkeypatch)
+        sc.LAST_ELASTIC_SNAPSHOT = None
         SimulatedAnnealingMod({l2: shards[:3]}, use_LIReC=True).execute()
         texts[mode] = {p.name: p.read_text() for p in sorted(out.glob("*.jsonl"))}
+        snaps[mode] = sc.LAST_ELASTIC_SNAPSHOT
     assert len(texts["sequential"]) == 3
     assert sum(t.count("\n") for t in texts["sequential"].values()) > 10
     assert texts["off"] == texts["sequential"]
     assert texts["on"] == texts["sequential"]
+    assert snaps["off"] is None and snaps["on"]["grants"] > 0, snaps     # "on" really lent cores
