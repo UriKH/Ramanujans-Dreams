@@ -499,10 +499,14 @@ class SearchConfig(Configurable):
     )
     SPSA_KICKS: int = field(
         default=2,
-        metadata={"description": "Batched SPSA: kick batches after a local search, before the next seed. A kick batch walks SPSA_BATCH_SIZE random realisations of the best ray at a random finer length (best primitive ray x t, t uniform up to SEARCH_MAX_TRAJ_LEN, rounded, plus SPSA_KICK_MOVES random ±1 moves) and starts a local search from the best identified one, even when it is worse (the kite's best rays sit next to worse ones; SA reaches them by accepting worse moves). The count is reset whenever a local search raised the best δ. 0 = no kicks."},
+        metadata={"description": "Batched SPSA: kick batches after a local search, before the next seed. A kick batch walks SPSA_BATCH_SIZE other rational approximations of the best direction: its primitive ray p scaled to a random length uniform in [SPSA_KICK_LO x |p|, SEARCH_MAX_TRAJ_LEN] and rounded (plus SPSA_KICK_MOVES random ±1 moves), and starts a local search from the best identified one, even when it is worse. On the kite the best rays lie on a narrow ridge that ±1 moves cannot follow (R87); other approximations of the best direction land on other ridge points. The count is reset whenever a local search raised the best δ. 0 = no kicks."},
+    )
+    SPSA_KICK_LO: float = field(
+        default=0.25,
+        metadata={"description": "Batched SPSA: shortest kick length as a fraction of the best primitive ray's length (as ANNEAL_KICK_LO of the R87 SA schedule)."},
     )
     SPSA_KICK_MOVES: int = field(
-        default=1,
+        default=0,
         metadata={"description": "Batched SPSA: random ±1 moves added to each kick realisation."},
     )
     SPSA_RESTART_RESERVOIR: int = field(

@@ -188,10 +188,12 @@ def batched_spsa_ascent(
 
     n_kicks = max(0, int(cfg.SPSA_KICKS))
     kick_moves = max(0, int(cfg.SPSA_KICK_MOVES))
+    kick_lo = float(cfg.SPSA_KICK_LO)
     state = dict(kicks_left=n_kicks, best_at_start=float("-inf"))
 
     def kick() -> Optional[Tuple[np.ndarray, float]]:
-        """One kick batch around the best ray: B random finer realisations, start from the best identified one."""
+        """One kick batch around the best ray: B random realisations at random lengths (coarser and finer rational
+        approximations of the best direction), start from the best identified one."""
         p = reduce_to_primitive(np.asarray(res.best_z, dtype=np.int64))
         plen = raw_length(geom, p, norm_name)
         if plen <= 0.0:
@@ -202,7 +204,7 @@ def batched_spsa_ascent(
         for _ in range(4 * B):
             if len(cands) >= B:
                 break
-            t = rng.uniform(plen, max_norm) / plen
+            t = rng.uniform(kick_lo * plen, max_norm) / plen
             zk = np.rint(p.astype(np.float64) * t).astype(np.int64)
             for _m in range(kick_moves):
                 zk[rng.integers(d)] += int(rng.choice([-1, 1]))
