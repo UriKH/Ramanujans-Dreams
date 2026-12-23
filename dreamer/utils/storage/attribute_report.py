@@ -26,6 +26,7 @@ from dreamer.utils.storage.attribute_fingerprints import (
     TIER1,
     attribute_fingerprint,
     reuse_policy,
+    tier1_fingerprint,
     tier1_record_fresh,
 )
 from dreamer.utils.storage.attribute_registry import attribute_name
@@ -58,7 +59,7 @@ def attribute_report(
         for by_const in load_seen_trajectories(path, omit_values_over=SLIM_VALUE_CHARS).values():
             for rec in by_const.values():
                 depth, walk_type = rec.get("walk_depth"), rec.get("walk_type")
-                t1 = tier1_record_fresh(rec, attribute_fingerprint(TIER1, depth, walk_type))
+                t1 = tier1_record_fresh(rec, tier1_fingerprint(depth, walk_type))
                 report[TIER1]["fresh" if t1 else "stale"] += 1
                 fps = rec.get("fingerprints") or {}
                 for a in attributes:

@@ -301,6 +301,9 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `extraction.TRAJECTORY_CONSTRAINTS` | `None` | Fix the ratio of some direction coordinates, e.g. `{'x0': 12, 'y1': 28}`. |
 | `analysis.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | Trajectories analysis samples in the **whole** direction space of that dimension; each shard gets its share (below). |
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
+| `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
@@ -308,7 +311,9 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
 | `search.MICRO_CLIMB_MAX_TIES` | `50` | Micro-climb: at most this many rays tied with a shard's best score are climbed (`0`/`None` = all; a cut is reported as a `micro_climb_ties_capped` event). A negative value is an error. |
 | `search.MICRO_CLIMB_SCHEDULE` | `'async'` | How the tied climbs share the eval pool: `'async'` (each climb steps as soon as its own walks return) or `'rounds'` (every round waits for its slowest walk). Same results, only the wall time differs. Any other value is an error. |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
+| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
@@ -406,9 +411,11 @@ while its fingerprint matches, and computes only what is missing or out of date.
 
 | Value | Behaviour |
 |-------|-----------|
-| `'strict'` (default) | Reuse a value only while its fingerprint matches. |
+| `'strict'` (default) | Reuse a value only while its fingerprint matches. A row identified at a deeper `identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (everything else the same) is reused too. |
 | `'keep'` | Reuse every stored value, even when the settings changed. |
 | `'recompute'` | Ignore what earlier runs stored. |
+
+A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, an identified row counted at the fit depth or both at the δ depth (`REQUIRED_DIGITS_AT`), and, for an unidentified row, only reason `low precision identification`, with digits counted at least as deep and no stricter digit bar per counted step at any rung (any other unidentified reason — walk failed, frozen walk, held-out check failed, not converging, no form — is compared strictly: it does not improve steadily with depth). Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly.
 
 **A stopped run resumes.** Run the same script again with the same result folder. What was stored is reused, and the
 run continues from there.
