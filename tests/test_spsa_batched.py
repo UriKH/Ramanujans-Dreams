@@ -227,3 +227,24 @@ class TestBatched:
         seeds = m.diagnostics["seeds"]
         assert seeds[0] == [1, 2, 3]
         assert m.diagnostics["restarts"] >= 1
+
+
+class TestKicks:
+    def test_kicks_restart_near_the_best_before_the_next_seed(self, shard3, cmf3, monkeypatch):
+        """After a local search, SPSA_KICKS kick batches (one batch each) start local searches from random finer
+        realisations of the best ray before the next seed is used; SPSA_KICKS=0 uses seeds only."""
+        geom = FlatlandGeometry(shard3)
+        syms = list(cmf3.matrices.keys())
+        for kicks in (2, 0):
+            land = Landscape(geom, peak=[1, 2, 2], width=0.3)
+            _install(monkeypatch, land)
+            _reservoir(monkeypatch, syms, [[7, 0, 1], [0, 7, 1], [1, 0, 7]])
+            _cfg(monkeypatch, SPSA_WALK_BUDGET=0, SPSA_KICKS=kicks, SPSA_BATCH_SIZE=6)
+            m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+            starts = [lm["start"] for lm in m.diagnostics["local_maxima"]]
+            if kicks:
+                assert m.diagnostics["kicks"] >= 2
+                assert starts[:3] == ["seed", "kick", "kick"]
+            else:
+                assert m.diagnostics["kicks"] == 0
+                assert set(starts) == {"seed"}
