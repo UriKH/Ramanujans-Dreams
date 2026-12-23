@@ -58,10 +58,13 @@ The micro-climb refines the shard's best trajectory and those tied with it to
 50; 0 = all): the top ones by exact score, then shorter direction, then
 trajectory id. When the cap cuts a tie set, a `micro_climb_ties_capped` event
 (run log and run-monitor events) gives the number of ties, kept and cut, the
-kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
-walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
-maximum are merged and run the resolution-doubling probes (Phase B) once; the
-result is the same as climbing each tie on its own.
+kept score range and the best score among the cut ties. The tied climbs run together on the shard's eval pool and
+share one walk cache, so no ray is walked twice. `config.search.MICRO_CLIMB_SCHEDULE` chooses how they share the
+pool: `'async'` (default) lets each climb take its next step as soon as its own walks are back, and a ray that
+another climb is already walking is joined, not walked again; `'rounds'` batches the candidates of all climbs per
+round and waits for the slowest walk of the round. Both give the same moves and results. Climbs that reach the same
+±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
+climbing each tie on its own, whichever climb got there first.
 
 Every searcher (also the hedgehog scan) then runs the **shard consolidation
 pass** (`searchers/shard_consolidation.py`; on by default, off with
