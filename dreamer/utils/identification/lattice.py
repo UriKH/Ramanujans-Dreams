@@ -24,14 +24,16 @@ from typing import List, Optional, Sequence, Tuple
 
 from flint import fmpz
 
+from dreamer.configs.identification import LLL_BACKEND_CHOICES
+
 from dreamer.utils.identification.scoring import Form, IntegerColumn, _pow10_fmpz, pow10
 
 _LOG2_10 = math.log2(10)
 
 JointForm = Tuple[Tuple[int, ...], List[Tuple[int, ...]]]       # (q, [p_1, …, p_m])
 
-#: The LLL backends of :func:`lll_reduce`.
-LLL_BACKENDS = ("flint", "fpylll")
+#: The LLL backends of :func:`lll_reduce` (the allowed values of ``identification.LLL_BACKEND``).
+LLL_BACKENDS = LLL_BACKEND_CHOICES
 #: Backend used when a caller passes ``backend=None`` (keep equal to ``identification.LLL_BACKEND``'s default).
 DEFAULT_LLL_BACKEND = "flint"
 #: Lovász parameter δ of every reduction (fpylll's default, and FLINT's).
