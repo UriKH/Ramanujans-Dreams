@@ -26,8 +26,8 @@ the target constant. Analysis is the cheap triage pass:
    `config.identification`), the limit, and the p/q
    convergent vectors. These are computed for *every* constant bound to the shard
    in a single shared walk, at the analysis stage's identification depth
-   (`config.analysis.IDENTIFICATION_DEPTH_LADDER` and
-   `IDENTIFICATION_REQUIRED_DIGITS`; R85). Both default to `None` = the search's
+   (`config.analysis.IDENTIFICATION_DEPTH_LADDER`,
+   `IDENTIFICATION_REQUIRED_DIGITS` and `IDENTIFICATION_REQUIRED_DIGITS_AT`; R85). All default to `None` = the search's
    values (fit 800 → δ at 1000), so the search reuses the analysis rows. When set,
    the stage puts them on the `identification` section while it runs and restores
    the search values afterwards (also on an error).
