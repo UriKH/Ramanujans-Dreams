@@ -62,6 +62,7 @@ Only simulated annealing uses this so far (GitHub issue #74 tracks the others).
 from __future__ import annotations
 
 import concurrent.futures as cf
+import os
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -201,11 +202,42 @@ def _break_reason(exc: BaseException, executor) -> str:
     return "; ".join(parts)
 
 
+def _sigterm_to_system_exit() -> None:
+    """
+    In a shard process, turn SIGTERM into ``SystemExit(143)`` in its main thread, so ``finally`` blocks run (the
+    micro-climb's chunk flush, pool close, key close) within the grace period of a PBS walltime kill (SIGTERM,
+    then SIGKILL ~30 s later); without a handler the process died at once and its buffered rows were lost
+    (review 2026-12-24, N6).  The shard's search then ends with that ``SystemExit`` as its exception.
+
+    Only in a child process (the initializer is also called in-process by tests); a process forked from the shard
+    (``fork`` start method) that inherits the handler dies of SIGTERM as by default.
+    """
+    import multiprocessing
+    import signal
+    if multiprocessing.parent_process() is None:
+        return
+    pid = os.getpid()
+
+    def on_term(signum, _frame):
+        """SIGTERM handler: ``SystemExit`` in the shard process, the default action in an inheriting child."""
+        if os.getpid() != pid:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+        raise SystemExit(128 + signum)
+
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except ValueError:                          # not the main thread: keep the default
+        pass
+
+
 def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
                         monitor_parent: Optional[int] = None, elastic: Optional[tuple] = None) -> None:
     """
     Initializer of a shard process: the parent's config (with this process's
-    core / memory share), the parent watchdog, the elastic-cores client, and the run
+    core / memory share), the parent watchdog, SIGTERM as ``SystemExit`` (:func:`_sigterm_to_system_exit`), the
+    elastic-cores client, and the run
     monitor as a worker (its events and eval pool shown under the main process's
     node ``monitor_parent``).
     :param config_overrides: ``config.export_configurations()`` of the parent, with this process's shares.
@@ -217,6 +249,7 @@ def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
     config.configure(**config_overrides)
     from dreamer.utils import mp_context
     mp_context.start_parent_watchdog()          # exit if the run's main process dies
+    _sigterm_to_system_exit()
     if elastic is not None:
         from dreamer.utils import elastic_cores
         elastic_cores.install(elastic_cores.ElasticClient(*elastic))
