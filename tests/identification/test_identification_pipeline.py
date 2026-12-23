@@ -236,7 +236,7 @@ class TestRankSafeguardIncompleteDependences:
         X, x = 10 ** 90, 10 ** 60
         u1, d, p = (1, 2, 1, -6), (2, -1, 0, 0), (4, 4, 6, 3)          # d·u1 = p·u1 = 0
         with mp.workdps(150):                                          # p·w = π·d·w with w = (x, 0, 0, y)
-            y = int(mp.nint(2 * x * mp.pi / 3 - 4 * x / 3))
+            y = int(mp.nint((2 * x * mp.pi - 4 * x) / 3))
         ic = IntegerColumn([X * u + v for u, v in zip(u1, (x, 0, 0, y))], 1)
         form = (p, d)
         s = pl.score(ic, form, sp.pi, 200)
