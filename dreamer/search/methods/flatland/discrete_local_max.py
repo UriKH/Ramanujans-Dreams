@@ -20,7 +20,9 @@ process pool.  Running it as the final step of an ascent guarantees the method
 returns a genuine ±1 local max — the honest "the resolution is exhausted" stop.
 
 :func:`parallel_micro_climb` runs many climbs together and merges climbs that
-reach the same ±1 local maximum, so their Phase B runs once (same result).
+reach the same ±1 local maximum, so their Phase B runs once (same result).  Its
+``'async'`` schedule (``search.MICRO_CLIMB_SCHEDULE``) advances each climb as soon
+as its own walks are back instead of in rounds (same result).
 """
 
 import math
