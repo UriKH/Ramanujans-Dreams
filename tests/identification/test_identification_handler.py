@@ -75,10 +75,13 @@ class TestLLLEngine:
         assert h.identification_reason() == "identified"
         assert h.delta_depth() == 1000
 
-    def test_analysis_depth_reaches_the_handler(self):
-        """R85: inside the analysis-stage depth (fit 600) the handler fits at 600 and reads δ at 750 (−0.2230); after
-        it, the search depth again (δ at 1000)."""
+    def test_analysis_depth_reaches_the_handler(self, monkeypatch):
+        """R85: inside a separate analysis-stage depth (fit 600, an optional setting) the handler fits at 600 and reads
+        δ at 750 (−0.2230); after it, the search depth again (δ at 1000)."""
+        from dreamer.configs import config
         from dreamer.configs.analysis import analysis_identification_depth
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", (600, 1200, 2400))
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", 600)
         with analysis_identification_depth():
             h = _handler()
             assert h.identified() and _canon((h.p_vector(), h.q_vector())) == _canon(STRONG_A)

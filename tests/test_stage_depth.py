@@ -1,20 +1,21 @@
-"""R85 (walk depth per stage): the search identifies at fit depth 800 (δ at 1000), the analysis stage at its own,
-lower depth (fit 600, δ at 750).
+"""R85 (walk depth per stage): the search identifies at fit depth 800 (δ at 1000); the analysis stage uses the same
+depth by default, and has its own optional setting.
 
 User 2026-12-23: "We can use D=800 so the actual depth walked is 1000 and not 1250 (x1.25 multiplier). For analysis we
 can reduce it further (add a configuration for that) to about 600. The real search in which we want to find the maximum
-delta must use accurate delta as much as possible to be correct."
+delta must use accurate delta as much as possible to be correct." Then, the same day: "I think analysis should be
+changed too to 800 to mimic the search stage. [...] This way the search can still use analysis rows."
 
 Pinned here:
 
   - the defaults: ``identification.DEPTH_LADDER`` (800, 1600, 3200) with ``REQUIRED_DIGITS`` 800 (δ at 1.25 × 800 =
-    1000), ``analysis.IDENTIFICATION_DEPTH_LADDER`` (600, 1200, 2400) with ``IDENTIFICATION_REQUIRED_DIGITS`` 600 —
-    both keep the old ratio of one required digit per fit step;
+    1000); ``analysis.IDENTIFICATION_DEPTH_LADDER`` and ``IDENTIFICATION_REQUIRED_DIGITS`` are ``None`` (= the search's
+    values), so by default the analysis walks at the search depth and the search reuses its rows;
   - :func:`analysis_identification_depth` sets the identification knobs to the analysis values inside and restores
     them on exit — also after an exception and when nested — so nothing leaks into the search stage; ``None`` keeps
     the identification value; invalid values are refused before anything changes;
-  - the Tier-1 fingerprint follows the depth in force, so rows written at the analysis depth are recomputed (not
-    reused) by the search, and rows are shared again when both stages use the same depth;
+  - the Tier-1 fingerprint follows the depth in force, so rows written at a separate analysis depth are recomputed
+    (not reused) by the search, and rows are shared when both stages use the same depth (the default);
   - the analysis stage runs at its depth in the main process, in pool workers, and for any analyzer module the System
     runs; the search stage then runs at its own depth.
 
@@ -39,6 +40,22 @@ LOG2 = log(2)
 SEARCH_LADDER, SEARCH_DIGITS = (200,), 30
 ANALYSIS_LADDER, ANALYSIS_DIGITS = (160,), 24
 
+#: A separate analysis depth (the setting is optional; the default is None = the search's depth).
+SEPARATE_LADDER, SEPARATE_DIGITS = (600, 1200, 2400), 600
+
+
+def _analysis_default(knob):
+    """The dataclass default of an analysis knob (what a run gets when the user sets nothing)."""
+    from dreamer.configs.analysis import AnalysisConfig
+    return AnalysisConfig.__dataclass_fields__[knob].default
+
+
+@pytest.fixture
+def separate_depth(monkeypatch):
+    """The analysis stage set to its own depth (600, 1200, 2400) / 600."""
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", SEPARATE_LADDER)
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", SEPARATE_DIGITS)
+
 
 def _twelve(_dim):
     """Trajectories per shard (module-level so it pickles into spawned pool workers)."""
@@ -58,20 +75,27 @@ class TestDefaults:
         assert ic.DELTA_DEPTH_FACTOR == 1.25
         assert round(ic.DELTA_DEPTH_FACTOR * ic.DEPTH_LADDER[0]) == 1000
 
-    def test_analysis_fit_depth_600_delta_at_750(self):
-        """Analysis section: its own ladder (600, 1200, 2400) and 600 required digits (δ at 750), described."""
+    def test_analysis_defaults_inherit_the_search_depth(self):
+        """Analysis section: both knobs default to None (= the search's ladder and digits; user 2026-12-23 "analysis
+        should be changed too to 800 to mimic the search stage"), the separate setting stays, described."""
         ac = config.analysis
-        assert tuple(ac.IDENTIFICATION_DEPTH_LADDER) == (600, 1200, 2400)
-        assert ac.IDENTIFICATION_REQUIRED_DIGITS == 600
-        assert round(config.identification.DELTA_DEPTH_FACTOR * ac.IDENTIFICATION_DEPTH_LADDER[0]) == 750
+        assert _analysis_default("IDENTIFICATION_DEPTH_LADDER") is None
+        assert _analysis_default("IDENTIFICATION_REQUIRED_DIGITS") is None
+        assert ac.IDENTIFICATION_DEPTH_LADDER is None and ac.IDENTIFICATION_REQUIRED_DIGITS is None
         desc = ac.get_configuration_descriptions()
         assert desc["IDENTIFICATION_DEPTH_LADDER"] and desc["IDENTIFICATION_REQUIRED_DIGITS"]
 
-    def test_both_stages_keep_one_required_digit_per_step(self):
-        """Same scaling: required digits / first fit depth is the same in both stages (and as before, 1000/1000)."""
-        ic, ac = config.identification, config.analysis
+    def test_default_analysis_walks_at_the_search_depth(self):
+        """With the defaults the analysis context changes nothing: fit 800, δ at 1000, 800 digits."""
+        ic = config.identification
+        with analysis_identification_depth():
+            assert tuple(ic.DEPTH_LADDER) == (800, 1600, 3200) and ic.REQUIRED_DIGITS == 800
+            assert round(ic.DELTA_DEPTH_FACTOR * ic.DEPTH_LADDER[0]) == 1000
+
+    def test_search_keeps_one_required_digit_per_step(self):
+        """Same scaling as before R85 (1000/1000): required digits / first fit depth = 1."""
+        ic = config.identification
         assert ic.REQUIRED_DIGITS / ic.DEPTH_LADDER[0] == 1.0
-        assert ac.IDENTIFICATION_REQUIRED_DIGITS / ac.IDENTIFICATION_DEPTH_LADDER[0] == 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +103,7 @@ class TestDefaults:
 # ---------------------------------------------------------------------------
 
 class TestAnalysisDepthContext:
-    def test_applies_inside_and_restores_after(self):
+    def test_applies_inside_and_restores_after(self, separate_depth):
         """Inside: the analysis values; after: the search values, unchanged."""
         ic = config.identification
         before = (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS)
@@ -87,7 +111,7 @@ class TestAnalysisDepthContext:
             assert tuple(ic.DEPTH_LADDER) == (600, 1200, 2400) and ic.REQUIRED_DIGITS == 600
         assert (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS) == before
 
-    def test_restores_after_an_exception(self):
+    def test_restores_after_an_exception(self, separate_depth):
         """A failing analysis must not leave the search on the analysis depth."""
         ic = config.identification
         before = (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS)
@@ -96,7 +120,7 @@ class TestAnalysisDepthContext:
                 raise RuntimeError("analysis failed")
         assert (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS) == before
 
-    def test_nested_restores_the_outer_values(self, monkeypatch):
+    def test_nested_restores_the_outer_values(self, separate_depth):
         """Nesting (System wraps every analyzer, AnalyzerModV1 wraps itself) is harmless."""
         ic = config.identification
         before = (tuple(ic.DEPTH_LADDER), ic.REQUIRED_DIGITS)
@@ -148,15 +172,16 @@ class TestAnalysisDepthContext:
 # ---------------------------------------------------------------------------
 
 class TestFingerprints:
-    def test_analysis_rows_have_another_tier1_fingerprint(self):
-        """A row written inside the analysis context mismatches the search's fingerprint (recomputed, not reused)."""
+    def test_analysis_rows_have_another_tier1_fingerprint(self, separate_depth):
+        """With a separate analysis depth, a row written inside the analysis context mismatches the search's
+        fingerprint (recomputed, not reused)."""
         search_fp = tier1_fingerprint(1000)
         with analysis_identification_depth():
             analysis_fp = tier1_fingerprint(1000)
         assert analysis_fp != search_fp
         assert tier1_fingerprint(1000) == search_fp        # no leak
 
-    def test_fingerprint_is_that_of_the_effective_knobs(self, monkeypatch):
+    def test_fingerprint_is_that_of_the_effective_knobs(self, monkeypatch, separate_depth):
         """Inside the context the fingerprint equals the one of identification knobs set to the analysis values."""
         with analysis_identification_depth():
             inside = tier1_fingerprint(1000)
@@ -168,7 +193,7 @@ class TestFingerprints:
         ("IDENTIFICATION_DEPTH_LADDER", (500, 1000, 2000)),
         ("IDENTIFICATION_REQUIRED_DIGITS", 500),
     ])
-    def test_each_analysis_knob_changes_the_analysis_fingerprint(self, monkeypatch, knob, value):
+    def test_each_analysis_knob_changes_the_analysis_fingerprint(self, monkeypatch, separate_depth, knob, value):
         """Changing either analysis knob changes the fingerprint of analysis rows (a rerun recomputes them)."""
         with analysis_identification_depth():
             before = tier1_fingerprint(1000)
@@ -176,10 +201,8 @@ class TestFingerprints:
         with analysis_identification_depth():
             assert tier1_fingerprint(1000) != before
 
-    def test_same_depth_shares_the_fingerprint(self, monkeypatch):
-        """Analysis knobs None → the analysis writes rows with the search's fingerprint (shared cache, as before)."""
-        monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", None)
-        monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", None)
+    def test_default_depth_shares_the_fingerprint(self):
+        """Defaults (analysis knobs None) → the analysis writes rows with the search's fingerprint (shared cache)."""
         with analysis_identification_depth():
             inside = tier1_fingerprint(1000)
         assert inside == tier1_fingerprint(1000)
@@ -234,6 +257,14 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture
+def env_defaults(env, monkeypatch):
+    """As *env*, but the analysis knobs at their defaults (only the search depth is set, shallow)."""
+    for knob in ("IDENTIFICATION_DEPTH_LADDER", "IDENTIFICATION_REQUIRED_DIGITS"):
+        monkeypatch.setattr(config.analysis, knob, _analysis_default(knob))
+    return env
+
+
 def _rows(tmp_path, shard):
     _, shard_id, _ = derive_cmf_and_shard_ids(shard)
     path = tmp_path / f"{shard_id}.jsonl"
@@ -275,8 +306,19 @@ class TestStagesUseTheirOwnDepth:
         recomputed = analysis_ids & {r["trajectory_id"] for r in search_rows}
         assert recomputed, "search sampled none of the analysis trajectories (test needs an overlap)"
 
+    def test_default_analysis_rows_are_reused_by_search(self, shard, env_defaults):
+        """Defaults: the analysis walks at the search depth (δ at 1.25 × 200 = 250), its rows carry the search's
+        Tier-1 fingerprint, and the search reuses every analysis row it samples (no new row for those trajectories)."""
+        _analyse(shard)
+        rows = _rows(env_defaults, shard)
+        analysis_ids = {r["trajectory_id"] for r in rows if r.get("identified")}
+        assert analysis_ids and _delta_depths(rows) == {250}
+        _search(shard)
+        new_ids = {r["trajectory_id"] for r in _rows(env_defaults, shard)[len(rows):] if "delta" in r}
+        assert not (analysis_ids & new_ids), "search recomputed rows the analysis wrote at the default depth"
+
     def test_same_depth_rows_are_reused_by_search(self, shard, env, monkeypatch):
-        """Control: analysis knobs None → analysis rows carry the search fingerprint and the search reuses them."""
+        """Explicit None (each knob) → analysis rows carry the search fingerprint and the search reuses them."""
         monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", None)
         monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", None)
         _analyse(shard)
@@ -296,7 +338,7 @@ class TestStagesUseTheirOwnDepth:
         assert tuple(config.identification.DEPTH_LADDER) == SEARCH_LADDER
 
 
-def test_system_runs_every_analyzer_at_the_analysis_depth(monkeypatch):
+def test_system_runs_every_analyzer_at_the_analysis_depth(monkeypatch, separate_depth):
     """The System's analysis stage applies the analysis depth to any analyzer module (not only AnalyzerModV1), and
     restores the search depth afterwards."""
     from typing import cast

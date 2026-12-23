@@ -259,12 +259,17 @@ class TestFingerprints:
         assert stale_attributes(row, chain, 1000) == chain
 
     def test_analysis_stage_depth_invalidates_tier1_rows(self, monkeypatch):
-        """R85: the analysis stage identifies at its own depth (``analysis.IDENTIFICATION_*``, applied to the
-        identification knobs by ``analysis_identification_depth``), so its rows carry another Tier-1 fingerprint and
-        are recomputed — never reused — by the search; the analysis knobs are not Tier-1 knobs themselves (the search's
-        rows must not depend on them)."""
+        """R85: with a separate analysis depth (``analysis.IDENTIFICATION_*`` set, applied to the identification
+        knobs by ``analysis_identification_depth``) the analysis rows carry another Tier-1 fingerprint and are
+        recomputed — never reused — by the search; with the defaults (None = the search's depth) they are fresh for the
+        search. The analysis knobs are not Tier-1 knobs themselves (the search's rows must not depend on them)."""
         from dreamer.configs.analysis import analysis_identification_depth
         monkeypatch.setattr(config.system, "REUSE_POLICY", "strict")
+        with analysis_identification_depth():
+            row = {"delta": 0.1, "config_fingerprint": tier1_fingerprint(1000)}
+        assert tier1_is_fresh(row, 1000)
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", (600, 1200, 2400))
+        monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", 600)
         with analysis_identification_depth():
             row = {"delta": 0.1, "config_fingerprint": tier1_fingerprint(1000)}
         assert not tier1_is_fresh(row, 1000)
