@@ -297,12 +297,17 @@ receive it by pickling.
 | `extraction.TRAJECTORY_CONSTRAINTS` | `None` | Fix the ratio of some direction coordinates, e.g. `{'x0': 12, 'y1': 28}`. |
 | `analysis.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | Trajectories analysis samples in the **whole** direction space of that dimension; each shard gets its share (below). |
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
+| `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
+| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
@@ -400,9 +405,11 @@ while its fingerprint matches, and computes only what is missing or out of date.
 
 | Value | Behaviour |
 |-------|-----------|
-| `'strict'` (default) | Reuse a value only while its fingerprint matches. |
+| `'strict'` (default) | Reuse a value only while its fingerprint matches. A row identified at a deeper `identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (everything else the same) is reused too. |
 | `'keep'` | Reuse every stored value, even when the settings changed. |
 | `'recompute'` | Ignore what earlier runs stored. |
+
+A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, an identified row counted at the fit depth or both at the δ depth (`REQUIRED_DIGITS_AT`), and, for an unidentified row, digits counted at least as deep with no stricter digit bar per counted step at any rung. Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly.
 
 **A stopped run resumes.** Run the same script again with the same result folder. What was stored is reused, and the
 run continues from there.
