@@ -967,3 +967,190 @@ def test_rows_identical_elastic_on_off_and_sequential(tmp_path, monkeypatch):
     assert texts["off"] == texts["sequential"]
     assert texts["on"] == texts["sequential"]
     assert snaps["off"] is None and snaps["on"]["grants"] > 0, snaps     # "on" really lent cores
+
+
+# ---------------------------------------------------------------------------
+# Final concurrency review 2026-12-24 (context/investigations/search_speed/review/final_concurrency/)
+# ---------------------------------------------------------------------------
+
+def _reported_pids(client):
+    """Spy on *client*'s worker-pid reports; return the set every reported pid is added to."""
+    seen = set()
+    real = client.note_workers
+
+    def spy(owner, pids):
+        pids = list(pids)
+        seen.update(pids)
+        return real(owner, pids)
+    client.note_workers = spy
+    return seen
+
+
+def _pid_then_die(folder):
+    """Record this worker's pid, then SIGKILL it (a poison task)."""
+    open(os.path.join(folder, str(os.getpid())), "w").close()
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+class TestWorkerPidsReported:
+    """Review 2026-12-24, N3: the pids orphan reclaim waits for missed a worker that CPython started to replace a
+    recycled one (``max_tasks_per_child``) and the solo worker of ``_run_isolated``."""
+
+    @pytest.mark.timeout(120)
+    def test_replacement_worker_after_recycling(self, elastic_budget):
+        from dreamer.utils.mp_context import start_method
+        from dreamer.utils.resilient_pool import ResilientPool
+        if start_method() == "fork":
+            pytest.skip("max_tasks_per_child needs spawn/forkserver")
+        _b, c = elastic_budget
+        seen = _reported_pids(c)
+        with ResilientPool(1, max_tasks_per_child=1, name="t") as pool:
+            pids = [h.get() for h in [pool.apply_async(_sleep_pid, (1.0,)) for _ in range(2)]]
+        assert len(set(pids)) == 2 and set(pids) <= seen, (pids, seen)
+
+    @pytest.mark.timeout(120)
+    def test_isolated_task_worker(self, elastic_budget, tmp_path):
+        from dreamer.utils.resilient_pool import ResilientPool
+        _b, c = elastic_budget
+        seen = _reported_pids(c)
+        with ResilientPool(2, on_death=lambda fn, a: "dead", name="t") as pool:
+            assert pool.apply_async(_pid_then_die, (str(tmp_path),)).get() == "dead"
+        ran = {int(p) for p in os.listdir(tmp_path)}
+        assert len(ran) == 3 and ran <= seen, (ran, seen)     # two pool runs and the solo run
+
+
+class _HangingBudget:
+    """A budget server that is alive but never answers (swap thrash, SIGSTOP)."""
+
+    def __init__(self):
+        self.release_all = threading.Event()
+
+    def _hang(self, *args):
+        self.release_all.wait(60)
+        return 0
+
+    acquire = release = set_workers = _hang
+
+
+class TestRpcTimeout:
+    """Review 2026-12-24, N5: budget calls ran under the pool lock with no timeout; a server that does not answer
+    blocked the owner for ever.  A call that times out now means "no spare cores" and disables the client."""
+
+    def test_client_calls_time_out(self):
+        b = _HangingBudget()
+        c = ec.ElasticClient(b, "me", mb_per_core=50.0, max_extra=4, rpc_timeout=0.3)
+        try:
+            t0 = time.monotonic()
+            assert c.borrow(2) == 0 and not c.enabled
+            c.note_workers(1, [os.getpid()])
+            assert c.give_back(1) == 0
+            assert time.monotonic() - t0 < 3.0
+        finally:
+            b.release_all.set()
+
+    @pytest.mark.timeout(120)
+    def test_pool_does_not_block_on_a_silent_server(self, monkeypatch):
+        from dreamer.utils.resilient_pool import ResilientPool
+        monkeypatch.setattr(sys_config, "POOL_BORROW_INTERVAL_S", 0.0)
+        b = _HangingBudget()
+        ec.install(ec.ElasticClient(b, "me", mb_per_core=50.0, max_extra=4, rpc_timeout=0.3))
+        try:
+            t0 = time.monotonic()
+            with ResilientPool(2, elastic=True, name="eval pool") as pool:
+                assert sorted(pool.imap_unordered(_sleep_pid, [0.05] * 20))
+                assert pool.borrowed == 0
+            assert time.monotonic() - t0 < 60
+        finally:
+            ec.uninstall()
+            b.release_all.set()
+
+
+def _sigterm_shard_task(folder):
+    """A shard search: an eval pool runs a task, then the shard waits; its finally blocks leave files behind."""
+    from dreamer.utils.resilient_pool import ResilientPool
+    try:
+        with ResilientPool(1, name="eval pool") as pool:
+            worker = pool.apply_async(_sleep_pid, (0.0,)).get()
+            with open(os.path.join(folder, "started"), "w") as f:
+                f.write(f"{os.getpid()} {worker}")
+            time.sleep(60)
+    finally:
+        open(os.path.join(folder, "finally"), "w").close()
+
+
+class TestSigtermInShardProcess:
+    """Review 2026-12-24, N6: a PBS walltime kill (SIGTERM, then SIGKILL ~30 s later) ran no ``finally`` in a shard
+    process (no SIGTERM handler), so the micro-climb's buffered rows were lost.  The shard process maps SIGTERM to
+    ``SystemExit``."""
+
+    @pytest.mark.timeout(120)
+    def test_finally_blocks_run(self, tmp_path):
+        import concurrent.futures as cf
+        from dreamer.search.searchers import shard_concurrency as sc
+        from dreamer.utils.mp_context import pool_context
+        folder = str(tmp_path)
+        ex = cf.ProcessPoolExecutor(1, mp_context=pool_context(), initializer=sc._shard_process_init,
+                                    initargs=(config.export_configurations(), None))
+        try:
+            fut = ex.submit(_sigterm_shard_task, folder)
+            started = os.path.join(folder, "started")
+            deadline = time.monotonic() + 60
+            while not os.path.exists(started) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.2)
+            shard, worker = (int(x) for x in open(started).read().split())
+            os.kill(shard, signal.SIGTERM)
+            exc = fut.exception(timeout=30)
+            assert isinstance(exc, SystemExit), exc
+            assert os.path.exists(os.path.join(folder, "finally"))
+            deadline = time.monotonic() + 10
+            while _live(worker) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not _live(worker)                  # the eval pool was shut down on the way out
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+
+    def test_not_installed_in_the_main_process(self):
+        """The handler is installed only in a child process (the pytest process calls the initializer too)."""
+        from dreamer.search.searchers import shard_concurrency as sc
+        before = signal.getsignal(signal.SIGTERM)
+        sc._shard_process_init(config.export_configurations(), None)
+        assert signal.getsignal(signal.SIGTERM) is before
+
+
+class TestBackgroundThreadAndRetire:
+    """Review 2026-12-24, N9: no pool thread under ``fork`` (borrowing is impossible there); a retired worker's pid
+    that was reused by another process does not keep its core."""
+
+    def test_no_thread_under_fork(self, elastic_budget, monkeypatch):
+        import multiprocessing
+        from dreamer.utils.resilient_pool import ResilientPool
+        if "fork" not in multiprocessing.get_all_start_methods():
+            pytest.skip("no fork here")
+        monkeypatch.setattr(sys_config, "POOL_START_METHOD", "fork")
+        pool = ResilientPool(2, elastic=True, name="forkpool")
+        try:
+            assert not [t for t in threading.enumerate() if t.name.startswith("forkpool")]
+        finally:
+            pool.terminate()
+
+    def test_reused_pid_does_not_keep_the_core(self, elastic_budget):
+        from concurrent.futures import Future
+        from dreamer.utils.resilient_pool import ResilientPool
+        b, c = elastic_budget
+        pool = ResilientPool(2, elastic=True, name="eval pool")
+        try:
+            with pool._lock:
+                assert c.borrow(1) == 1
+                pool.borrowed = 1
+                f = Future()
+                f.set_result(os.getpid())            # "the retired worker" — its pid now names a live process
+                pool._retiring = [f]
+                pool._retire_ctimes = {os.getpid(): ec._create_time(os.getpid())}
+                pool._advance_retire()
+                assert pool.borrowed == 1            # the very process is alive: keep the core
+                pool._retire_ctimes = {os.getpid(): 1.0}
+                pool._advance_retire()
+                assert pool.borrowed == 0 and c.held == 0   # a reused pid: the retired worker is gone
+        finally:
+            pool.terminate()

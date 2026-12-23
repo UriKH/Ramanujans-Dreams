@@ -399,3 +399,305 @@ class TestShutdownOrder:
         pool.close()
         pool.join()
         pool.terminate()
+
+
+# ---------------------------------------------------------------------------
+# Final concurrency review 2026-12-24 (context/investigations/search_speed/review/final_concurrency/)
+# ---------------------------------------------------------------------------
+
+def _in_thread(fn, timeout):
+    """Run *fn* in a daemon thread; return ``(finished, result or exception)`` after at most *timeout* seconds
+    (a hang fails the test instead of hanging the session)."""
+    import threading
+    out = {}
+
+    def run():
+        try:
+            out["r"] = fn()
+        except BaseException as exc:          # reported to the test
+            out["r"] = exc
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    return not t.is_alive(), out.get("r")
+
+
+def _sleep_then(args):
+    import time
+    seconds, value = args
+    time.sleep(seconds)
+    return value
+
+
+def _slow_then_die(x):
+    """Task 0 kills its worker after 0.5 s; the others sleep 3 s (they fill the executor's slots)."""
+    import time
+    time.sleep(0.5)
+    if x == 0:
+        os.kill(os.getpid(), signal.SIGKILL)
+    time.sleep(3)
+    return x
+
+
+def _poll_ready(handles, timeout=20.0):
+    """Wait for every handle through ``ready()`` only (what ``AsyncRayEvaluator.wait`` does); then ``get()``."""
+    import time
+    deadline = time.monotonic() + timeout
+    while not all(h.ready() for h in handles):
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.005)
+    return [h.get() for h in handles]
+
+
+class TestReadyRecoversBrokenExecutor:
+    """Review 2026-12-24, N1: with the small executor queue a task can wait in the pool's own queue (no future);
+    ``ready()`` never recovered a broken executor (only ``get()`` did), so a caller that waits through ``ready()``
+    alone (``AsyncRayEvaluator.wait``'s fallback) spun for ever."""
+
+    def test_idle_worker_death_then_ready(self):
+        """An idle worker dies; the next tasks wait in the pool queue; ``ready()`` alone gets them done."""
+        import time
+        pool = ResilientPool(2, name="t")
+        try:
+            assert pool.apply_async(_square, (2,)).get() == 4
+            os.kill(next(iter(pool._executor._processes)), signal.SIGKILL)
+            deadline = time.monotonic() + 10
+            while not pool._executor_broken() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert pool._executor_broken()
+            handles = [pool.apply_async(_sleep_then, ((0.05, i),)) for i in range(2)]
+            assert all(h._task.future is None for h in handles)       # nothing went to the broken executor
+            finished, out = _in_thread(lambda: _poll_ready(handles), 30)
+            assert finished and out == [0, 1], out
+            assert pool.deaths == 1
+        finally:
+            pool.terminate()
+
+    def test_other_tasks_fill_the_executor_and_one_dies(self):
+        """Other tasks hold every executor slot and one of their workers dies: queued tasks still finish."""
+        pool = ResilientPool(2, name="t")
+        try:
+            assert pool.apply_async(_square, (2,)).get() == 4
+            others = [pool.apply_async(_slow_then_die, (i,)) for i in range(3)]   # W + 1 = 3 slots
+            handles = [pool.apply_async(_sleep_then, ((0.05, i),)) for i in range(2)]
+            assert all(h._task.future is None for h in handles)
+            finished, out = _in_thread(lambda: _poll_ready(handles), 40)
+            assert finished and out == [0, 1], out
+            assert pool.deaths >= 1
+            finished, out = _in_thread(lambda: [h.get() for h in others], 40)
+            assert finished and out == [0, 1, 2], out
+        finally:
+            pool.terminate()
+
+
+class _KillOnPickle:
+    """Pickling this object (when the worker sends the result back) SIGKILLs the worker: a death after the start
+    marker was removed."""
+
+    def __reduce__(self):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def _result_kills(x):
+    if x == 3:
+        return _KillOnPickle()
+    import time
+    time.sleep(0.05)
+    return x
+
+
+def _die_unless(parent_pid):
+    """Unpickled in a worker (not in the parent): SIGKILL it — a death before the start marker exists."""
+    if os.getpid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return parent_pid
+
+
+class _KillOnUnpickle:
+    def __init__(self):
+        self.parent = os.getpid()
+
+    def __reduce__(self):
+        return (_die_unless, (self.parent,))
+
+
+def _arg_kills(x):
+    import time
+    time.sleep(0.05)
+    return x if isinstance(x, int) else "unpickled"
+
+
+def _crash_init():
+    os._exit(3)                                  # a crash the guarded initializer cannot catch (OOM, segfault)
+
+
+def _on_death(fn, args):
+    return "ON_DEATH"
+
+
+class TestDeathOutsideTheMarkerWindow:
+    """Review 2026-12-24, N2 (regression vs main): ``_recover`` blamed only tasks with a left-over start marker, so
+    a task that kills its worker outside the marker window was never blamed, requeued after every death, and looped
+    for ever (72 deaths in 30 s in the reproducer).  When the markers name no unfinished task, the tasks that were
+    on the broken executor (at most workers + 1) are blamed, as on main."""
+
+    def test_death_while_the_result_is_pickled(self):
+        pool = ResilientPool(2, on_death=_on_death, name="t")
+        try:
+            handles = [pool.apply_async(_result_kills, (i,)) for i in range(6)]
+            finished, out = _in_thread(lambda: [h.get() for h in handles], 60)
+            assert finished, f"livelock: {pool.deaths} deaths"
+            assert out == [0, 1, 2, "ON_DEATH", 4, 5], out
+            assert pool.deaths <= 4, pool.deaths
+        finally:
+            pool.terminate()
+
+    def test_death_while_the_arguments_are_unpickled(self):
+        pool = ResilientPool(2, on_death=_on_death, name="t")
+        try:
+            args = [0, 1, _KillOnUnpickle(), 3, 4]
+            handles = [pool.apply_async(_arg_kills, (a,)) for a in args]
+            finished, out = _in_thread(lambda: [h.get() for h in handles], 60)
+            assert finished, f"livelock: {pool.deaths} deaths"
+            assert out == [0, 1, "ON_DEATH", 3, 4], out
+        finally:
+            pool.terminate()
+
+    def test_initializer_crash_ends(self):
+        """Every worker dies in its initializer: the run ends (every task gets on_death) instead of looping."""
+        pool = ResilientPool(2, _crash_init, on_death=_on_death, name="t")
+        try:
+            handles = [pool.apply_async(_square, (i,)) for i in range(4)]
+            finished, out = _in_thread(lambda: [h.get() for h in handles], 120)
+            assert finished, f"livelock: {pool.deaths} deaths"
+            assert out == ["ON_DEATH"] * 4, out
+        finally:
+            pool.terminate()
+
+    def test_marker_write_failure_is_recorded_and_not_fatal(self):
+        """A marker that cannot be written (ENOSPC / EMFILE on $TMPDIR) does not fail the task; the pool counts it,
+        and a poison task is still isolated (the fallback blame)."""
+        pool = ResilientPool(2, on_death=_on_death, name="t")
+        try:
+            os.chmod(pool._mark_dir, 0o500)       # markers cannot be created
+            assert [pool.apply_async(_square, (i,)).get() for i in range(3)] == [0, 1, 4]
+            assert pool.marker_failures >= 3
+            handles = [pool.apply_async(_poison, (i,)) for i in range(5)]
+            finished, out = _in_thread(lambda: [h.get() for h in handles], 60)
+            assert finished, f"livelock: {pool.deaths} deaths"
+            assert out == [100, 101, 102, "ON_DEATH", 104], out
+        finally:
+            if pool._mark_dir:
+                os.chmod(pool._mark_dir, 0o700)
+            pool.terminate()
+
+    def test_marked_deaths_still_blame_only_started_tasks(self, tmp_path):
+        """F2 stays fixed: deaths inside the marker window blame only the running task (nothing isolated)."""
+        out, deaths, isolated = _run_with_deaths(tmp_path, {5: 1, 40: 1})
+        assert out == list(range(120)) and deaths == 2 and isolated == []
+
+
+def _die_once_slowly(marker):
+    """Run 0.5 s, then kill the worker the first time (a file *marker* remembers it); return 10 after."""
+    import time
+    time.sleep(0.5)
+    if not os.path.exists(marker):
+        open(marker, "w").close()
+        os.kill(os.getpid(), signal.SIGKILL)
+    return 10
+
+
+class TestShrinkDrainMarkers:
+    """Review 2026-12-24, N7: a worker that dies during a shrink drain left its start marker behind; its task was
+    requeued without ``_take_markers``, so a later death blamed it without cause."""
+
+    def test_marker_cleared_after_a_death_in_the_drain(self, tmp_path):
+        import time
+        marker = str(tmp_path / "died")
+        pool = ResilientPool(2, name="t")
+        try:
+            h = pool.apply_async(_die_once_slowly, (marker,))
+            deadline = time.monotonic() + 20
+            while not os.listdir(pool._mark_dir) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with pool._lock:
+                pool._shrink_drain(1, 0.0)       # the task kills its worker while the old executor drains
+            assert os.path.exists(marker)
+            assert os.listdir(pool._mark_dir) == []
+            assert h.get() == 10 and h._task.suspicions == 0
+        finally:
+            pool.terminate()
+
+
+class TestBackgroundRefill:
+    """Review 2026-12-24, N4: the executor gets at most workers + 1 tasks and more only when the owner calls the
+    pool, so a consumer doing serial work between results left workers idle.  The pool now refills the executor
+    from its own queue in the background; results and their order are unchanged."""
+
+    def test_tasks_keep_running_while_the_owner_is_busy(self, tmp_path):
+        import time
+        from dreamer.utils.mp_context import start_method
+        if start_method() == "fork":
+            pytest.skip("no background thread under fork")
+        pool = ResilientPool(2, name="t")
+        try:
+            [h.get() for h in [pool.apply_async(_square, (i,)) for i in range(2)]]   # workers started
+            folder = str(tmp_path)
+            handles = [pool.apply_async(_record_start, (folder, i, 0.2)) for i in range(10)]
+            time.sleep(1.6)                       # the owner does serial work; 2 workers x 0.2 s -> ~16 slots
+            started = len(os.listdir(folder))
+            assert [h.get() for h in handles] == list(range(10))
+            assert started >= 7, started          # without refill: at most workers + 1 = 3
+        finally:
+            pool.terminate()
+
+
+def _record_start(folder, i, seconds):
+    import time
+    open(os.path.join(folder, str(i)), "w").close()
+    time.sleep(seconds)
+    return i
+
+
+class TestRetireVersionGuard:
+    """Review 2026-12-24, N8: ``_worker_loop`` copies CPython's worker loop; only versions it was compared with may
+    use it (idle give-back is off elsewhere)."""
+
+    def test_versions(self):
+        import sys
+        from dreamer.utils import resilient_pool as rp
+        assert rp._retire_supported((3, 12, 15)) is True
+        assert rp._retire_supported((3, 11, 9)) is True
+        assert rp._retire_supported((3, 10, 0)) is False
+        assert rp._retire_supported((3, 13, 0)) is False
+        assert rp._retire_supported((3, 14, 8)) is False
+        assert rp._RETIRE_SUPPORTED == rp._retire_supported(tuple(sys.version_info[:3]))
+
+
+class TestMarkerDirCleanup:
+    """Review 2026-12-24, N9: the marker directory of a pool that is never closed is removed (GC or exit)."""
+
+    def test_removed_when_the_pool_is_collected(self):
+        import gc
+        pool = ResilientPool(1, name="t")
+        assert pool.apply_async(_square, (3,)).get() == 9
+        path = pool._mark_dir
+        ex = pool._executor
+        del pool
+        gc.collect()
+        ex.shutdown(wait=True)
+        assert not os.path.exists(path)
+
+    def test_removed_at_interpreter_exit(self, tmp_path):
+        import subprocess
+        import sys
+        code = ("from dreamer.utils.resilient_pool import ResilientPool\n"
+                "p = ResilientPool(1, name='t')\n"
+                "assert p.apply_async(abs, (-3,)).get() == 3\n"
+                "print(p._mark_dir, flush=True)\n")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
+        assert res.returncode == 0, res.stderr
+        path = res.stdout.strip().splitlines()[-1]
+        assert path and not os.path.exists(path)
