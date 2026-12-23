@@ -62,9 +62,14 @@ kept score range and the best score among the cut ties. The tied climbs run toge
 share one walk cache, so no ray is walked twice. `config.search.MICRO_CLIMB_SCHEDULE` chooses how they share the
 pool: `'async'` (default) lets each climb take its next step as soon as its own walks are back, and a ray that
 another climb is already walking is joined, not walked again; `'rounds'` batches the candidates of all climbs per
-round and waits for the slowest walk of the round. Both give the same moves, results and rows; under `'async'` the
-micro-climb's rows are appended as their walks finish, so their order in the JSONL depends on timing (`'rounds'`
-writes byte-identical files run to run). Climbs that reach the same
+round and waits for the slowest walk of the round. Both give the same moves, results and rows, and **the same
+bytes in the shard JSONL**: the micro-climb's rows are held in a small buffer and written during the climb in
+chunks, chunk *r* being the rows the round schedule walks in round *r*, sorted by trajectory id. Under `'async'` a
+chunk is written as soon as no climb and no running walk can still add to it (`parallel_micro_climb` docstring:
+definition and proof), so the file is byte-identical from run to run and between the schedules. The buffer holds
+only the rows of chunks still open (on the kite job replay at most a few hundred rows of a shard; see
+`report['max_buffered_rows']`); a hard kill loses those rows only (walked again by the next run), an exception
+writes them before it propagates. Climbs that reach the same
 ±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
 climbing each tie on its own, whichever climb got there first.
 
