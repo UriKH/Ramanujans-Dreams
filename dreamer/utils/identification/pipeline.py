@@ -133,6 +133,9 @@ class IdentifySettings:
     #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off — the default (user 2026-11-28: a
     #: heuristic tested on two shards only; ledger R37 studies the general common factor).
     modular_lcm_factors: Tuple[int, ...] = ()
+    #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
+    #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
+    lll_backend: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -470,7 +473,8 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
     :return: The dependences, in the order found.
     """
     out: List[Tuple[int, ...]] = []
-    for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level)):
+    for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level),
+                                              backend=settings.lll_backend):
         for d in rels:
             if d not in out and is_column_dependence(ic, ic_shallow, d, settings, weight=w):
                 out.append(d)
@@ -601,8 +605,9 @@ class _Search:
         P = weight + 1
         lints = [worker_cache().lint(mem.expr, P) for mem in self.members]
         if self.m == 1:
-            return [(q, (p,)) for p, q in lt.relations(self.ic, lints, P, weight)]
-        return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight)]
+            return [(q, (p,)) for p, q in lt.relations(self.ic, lints, P, weight, backend=self.settings.lll_backend)]
+        return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight,
+                                                               backend=self.settings.lll_backend)]
 
     def _pslq_joint(self, weight: int) -> List[JointForm]:
         """
@@ -645,7 +650,7 @@ class _Search:
         self.lattices += 1
         P = weight + 1
         lints = [worker_cache().lint(self.members[0].expr, P)]
-        forms = lt.relations_modular(self.ic, lints, P, weight, modulus)
+        forms = lt.relations_modular(self.ic, lints, P, weight, modulus, backend=self.settings.lll_backend)
         return [c for c in (self.accept((q, (p,)), 2 * weight + 100) for p, q in forms) if c is not None]
 
     def rank_key(self, c: _Candidate) -> float:
@@ -1048,17 +1053,18 @@ def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[Li
     return out
 
 
-def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[int]:
+def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]], backend: Optional[str] = None) -> List[int]:
     """
     The canonical member of the coset x + Λ, Λ = the integer span of ``basis``: the smallest Euclidean norm (exact CVP on
     an LLL-reduced basis), ties broken by the lexicographically smallest vector (every lattice point at the same exact
     distance is enumerated).  A function of the coset only — any member gives the same output (R44 (d)).
     :param x: Integer vector.
     :param basis: Integer vectors spanning Λ (may be dependent or empty).
+    :param backend: LLL backend of the basis reduction (:func:`~dreamer.utils.identification.lattice.lll_reduce`).
     :return: The canonical member.
     """
     x = [int(v) for v in x]
-    rows = lt.reduce_rows(basis) if basis else []
+    rows = lt.reduce_rows(basis, backend) if basis else []
     if not rows:
         return x
     from fpylll import GSO, Enumeration, IntegerMatrix
@@ -1110,7 +1116,8 @@ def _exact_canonical(search: "_Search", win: _Candidate, columns: Sequence[Integ
     joint = win.joint
     for _ in range(4):
         q, (p,) = joint
-        nxt = _canonical((tuple(canonical_mod(q, exact)), (tuple(canonical_mod(p, exact)),)))
+        b = search.settings.lll_backend
+        nxt = _canonical((tuple(canonical_mod(q, exact, b)), (tuple(canonical_mod(p, exact, b)),)))
         if nxt == joint:
             break
         joint = nxt
@@ -1210,7 +1217,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
     rows += [list(d) + [0] * m for d in search.deps] + [[0] * m + list(d) for d in search.deps]
     hint = int(2 * max(c.digits for c in search.seen.values())) + 100
-    for v in lt.reduce_rows(rows):
+    for v in lt.reduce_rows(rows, search.settings.lll_backend):
         for u in (v, [-x for x in v]):
             if search.accept((tuple(u[m:]), (tuple(u[:m]),)), hint) is not None:
                 break
@@ -1253,7 +1260,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     # small integer combinations (coefficients −1, 0, 1) of the level's reduced basis: LLL returns a basis of the
     # level, not necessarily its member with the smallest coefficients (4F3(½) shard 4830: three forms of one level,
     # 10^7.49 / 10^7.6 / 10^7.71, the smallest missing at some depths)
-    basis = lt.reduce_rows([_flat(c) for c in level])
+    basis = lt.reduce_rows([_flat(c) for c in level], search.settings.lll_backend)
     if 1 < len(basis) <= 4:
         import itertools
         hint = int(2 * max(c.digits for c in level)) + 100
@@ -1267,7 +1274,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     # 5. one fixed representative
     absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
     if absorbed:
-        basis = lt.reduce_rows(absorbed)
+        basis = lt.reduce_rows(absorbed, search.settings.lll_backend)
         reps = [win]
         for p in _nearest_points(win.joint[1][0], basis):
             for q in _nearest_points(win.joint[0], basis):
@@ -1457,7 +1464,7 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
     rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
     rows += [list(d) + [0] * k for d in search.deps] + [[0] * k + list(d) for d in search.deps]
     hint = int(2 * max(c.digits for c in search.seen.values())) + 100
-    for v in lt.reduce_rows(rows):
+    for v in lt.reduce_rows(rows, search.settings.lll_backend):
         for u in (v, [-x for x in v]):
             if search.accept((tuple(u[k:]), (tuple(u[:k]),)), hint) is not None:
                 break
@@ -1484,7 +1491,7 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
     # 5. one fixed representative
     absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
     if absorbed:
-        basis = lt.reduce_rows(absorbed)
+        basis = lt.reduce_rows(absorbed, search.settings.lll_backend)
         reps = [win]
         for p in _nearest_points(win.joint[1][0], basis):
             for q in _nearest_points(win.joint[0], basis):

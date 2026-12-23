@@ -57,4 +57,12 @@ significance, convergence, held-out check, line rule) and the same choice, whate
 ## Key configurations
 
 The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
-engine, required digits, depth ladder, δ depth factor, α, the lattice bound, ranking, line margin, digit margin.
+engine, required digits, depth ladder, δ depth factor, α, the lattice bound, ranking, line margin, digit margin, LLL
+backend.
+
+## Arithmetic and LLL backend (R89)
+
+- **LLL.** Every lattice reduction goes through `lattice.lll_reduce`: python-flint `fmpz_mat.lll()` (default) or
+  fpylll, chosen by `identification.LLL_BACKEND`, both with δ = 0.99, η = 0.51 (fpylll's defaults). Both return an
+  LLL-reduced basis of the same lattice; the bases can differ, so the backend is a switch and the parity runs are in
+  `context/investigations/search_speed/r89_parity` (main checkout).
