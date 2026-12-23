@@ -40,6 +40,13 @@ summary of the knobs you are most likely to touch, not an exhaustive dump.
 > **Reproducibility:** `config.search.GLOBAL_SEED` (default `42`) seeds *all*
 > samplers and search methods. Set it to `None` for nondeterministic runs.
 
+> **Bad values fail fast:** a category can check its knobs (`Configurable.validate`).
+> `config.configure(...)` raises `ValueError` on a bad value (naming the knob, the
+> value and the allowed values) and leaves the category unchanged; `System.run`
+> checks every category again before its first stage, so a value set directly
+> (`config.search.X = ...`) fails there, not hours into a run. Valid but suspicious
+> combinations are logged as warnings at the same point.
+
 ### The categories
 
 | Category | File | Drives |
