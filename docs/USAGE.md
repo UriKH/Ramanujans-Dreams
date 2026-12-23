@@ -297,12 +297,15 @@ receive it by pickling.
 | `extraction.TRAJECTORY_CONSTRAINTS` | `None` | Fix the ratio of some direction coordinates, e.g. `{'x0': 12, 'y1': 28}`. |
 | `analysis.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | Trajectories analysis samples in the **whole** direction space of that dimension; each shard gets its share (below). |
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
+| `analysis.IDENTIFICATION_DEPTH_LADDER` | `(600, 1200, 2400)` | Fit depths of the analysis stage only (δ at 750); it only ranks shards. `None` = the search's ladder. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `600` | Digits a formula must hold during the analysis stage. `None` = the search's value. |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
-| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
+| `identification.REQUIRED_DIGITS` | `800` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |

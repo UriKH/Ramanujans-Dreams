@@ -138,13 +138,13 @@ products are exact rational matrices; the constant is evaluated with FLINT arb.
 ```mermaid
 flowchart TB
     T(["trajectory = direction + start"]) --> M["Trajectory matrix M(n)<br/>cmf.trajectory_matrix — symbolic, entries polynomial in n"]
-    M --> W1["Walk to the fit depth N (DEPTH_LADDER 1000 → 2000 → 4000, only as deep as needed)<br/>and to the held-out depth 1.25·N; W(d) = M(0)···M(d−1) stored on the way"]
+    M --> W1["Walk to the fit depth N (DEPTH_LADDER 800 → 1600 → 3200, only as deep as needed; analysis stage 600 → 1200 → 2400)<br/>and to the held-out depth 1.25·N; W(d) = M(0)···M(d−1) stored on the way"]
     W1 --> FR{"Walk frozen, or a<br/>vanishing column entry?"}
     FR -- "vanishing" --> VE["other column, else start + one step<br/>(own row, original start noted)"]
     FR -- "frozen / walk failed" --> X
     FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>column dependences: LLL weights ×k/(k−1) up to the column's size, kept if significant at N and 0.9N<br/>LLL weights from the column: its own digits, REQUIRED_DIGITS, one per eigen level, one above each dependence level<br/>start: best shard-cached form; window steps at its digits + its size margin"}
     VE --> ID
-    ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at N ·<br/>converges on the form's ratio"}
+    ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (800; analysis 600) at N ·<br/>converges on the form's ratio"}
     SIG -- "no form / not significant" --> NX["next weight, then the next depth rung"]
     NX -- "ladder exhausted" --> X["δ = −∞ · identified = false<br/>reason stored (no form, low precision, not converging, …)"]
     NX --> ID
@@ -182,7 +182,7 @@ investigation notes named in `dreamer/utils/identification/pipeline.py`.
 | `LIMIT_DIFF_ERROR_BOUND` 1e−10 | RD's convergence guardrail | measured: never binds (smallest agreement 43.5 digits) |
 | Skip the ladder and rungs for a cached form certified at the top exact eigen level (pFq) | Poincaré–Perron: no form converges faster than the top level | proved that nothing faster is skipped; the level assignment at finite depth and the member of the top level reported are measured (same results and same forms per shard on 1373 trajectories) |
 | Stored digits, line deficit, excess, δ rescored at a precision set by the form | the scoring precision moves the digits at ≈ 10⁻¹²; a form-determined precision makes them path-independent | exact except when the digits lie within that noise of a multiple of 100 |
-| REQUIRED_DIGITS 1000, depth ladder, δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
+| REQUIRED_DIGITS 800 (analysis 600), depth ladder 800/1600/3200 (analysis 600/1200/2400), δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
 
 How to add a CMF kind, fast eigen data or another candidate generator: `dreamer/utils/identification/README.md`.
 
