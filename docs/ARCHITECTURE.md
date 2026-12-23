@@ -195,12 +195,15 @@ Every stored value carries a **fingerprint** of the configuration it depends on
 fingerprint matches; `system.REUSE_POLICY` can also keep everything (`keep`) or
 ignore earlier runs (`recompute`).
 
+A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, and, for an unidentified row, no stricter digit bar per fit step at any rung. Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly. Tier-2/3 values of such a row embed the old Tier-1 fingerprint and are recomputed once from its stored
+Tier-1 values (seeded).
+
 ```mermaid
 flowchart TB
     Q(["trajectory × constant to evaluate"]) --> H{"Stored row for it?"}
     H -- "no" --> NEW["<b>new</b><br/>walk + Tier-1 (+ Tier-2)"]
     H -- "yes" --> F{"Tier-1 fingerprint matches?"}
-    F -- "no (config changed)" --> STALE["<b>new</b> — replaces a stale row"]
+    F -- "no (config changed,<br/>not identified deeper)" --> STALE["<b>new</b> — replaces a stale row"]
     F -- "yes" --> T2{"All requested Tier-2/3<br/>attributes fresh?"}
     T2 -- "yes" --> RE["<b>reused</b><br/>no walk, no identification"]
     T2 -- "no" --> PATCH["<b>Tier-2 only</b><br/>missing attributes computed from the<br/>stored Tier-1 values (seeded), appended as a patch"]

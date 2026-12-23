@@ -42,7 +42,9 @@ class IdentificationConfig(Configurable):
                   "less accurate approximation (reason 'low precision identification'). Default 800 = one digit "
                   "per step at the first fit depth (R85, 2026-12-23; was 1000 with the ladder 1000, 2000, 4000). "
                   "Used by the search and post-process stages, and by the analysis stage unless "
-                  "analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this value)."},
+                  "analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this value). Rows identified with "
+                  "at least this many digits on a ladder at least as deep stay fresh (R85, user 2026-12-23; "
+                  "attribute_fingerprints.depth_dominates)."},
     )
     DEPTH_LADDER: Tuple[int, ...] = field(
         default=(800, 1600, 3200),

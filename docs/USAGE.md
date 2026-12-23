@@ -403,9 +403,11 @@ while its fingerprint matches, and computes only what is missing or out of date.
 
 | Value | Behaviour |
 |-------|-----------|
-| `'strict'` (default) | Reuse a value only while its fingerprint matches. |
+| `'strict'` (default) | Reuse a value only while its fingerprint matches. A row identified at a deeper `identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (everything else the same) is reused too. |
 | `'keep'` | Reuse every stored value, even when the settings changed. |
 | `'recompute'` | Ignore what earlier runs stored. |
+
+A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, and, for an unidentified row, no stricter digit bar per fit step at any rung. Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly.
 
 **A stopped run resumes.** Run the same script again with the same result folder. What was stored is reused, and the
 run continues from there.

@@ -14,8 +14,9 @@ Pinned here:
   - :func:`analysis_identification_depth` sets the identification knobs to the analysis values inside and restores
     them on exit — also after an exception and when nested — so nothing leaks into the search stage; ``None`` keeps
     the identification value; invalid values are refused before anything changes;
-  - the Tier-1 fingerprint follows the depth in force, so rows written at a separate analysis depth are recomputed
-    (not reused) by the search, and rows are shared when both stages use the same depth (the default);
+  - the Tier-1 fingerprint follows the depth in force, so rows written at a separate, shallower analysis depth are
+    recomputed (not reused) by the search, rows written deeper are reused (R85 scope 3, user 2026-12-23: "bigger delta =
+    more accuracy"), and rows are shared when both stages use the same depth (the default);
   - the analysis stage runs at its depth in the main process, in pool workers, and for any analyzer module the System
     runs; the search stage then runs at its own depth.
 
