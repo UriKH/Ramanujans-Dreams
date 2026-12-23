@@ -518,7 +518,10 @@ class TestShrinkWithBorrowedCores:
             rs = [pool.apply_async(_sleep_pid, (1.0,)) for _ in range(24)]
             _wait_borrowed(pool, rs, 2)
             old_pids = list(pool._executor._processes)
-            th = threading.Thread(target=pool._shrink_drain, args=(1, 0.0))
+            def drain():                             # as in production: under the pool lock (from _pump)
+                with pool._lock:
+                    pool._shrink_drain(1, 0.0)
+            th = threading.Thread(target=drain)
             th.start()
             b_held, over = 0, []
             while th.is_alive():
@@ -552,7 +555,8 @@ class TestShrinkWithBorrowedCores:
             old_pids = set(pool._executor._processes)
             done_before = sum(1 for r in rs if r._task.done or (r._task.future is not None and r._task.future.done()))
             workers = pool._processes
-            pool._shrink_drain(1, 0.0)
+            with pool._lock:                         # as in production (from _pump)
+                pool._shrink_drain(1, 0.0)
             pids = [r.get() for r in rs]
             ran_in_drain = sum(1 for p in pids if p in old_pids) - done_before
             assert ran_in_drain <= workers + 2, (ran_in_drain, workers)   # + 1 queued, + 1 for the count's race

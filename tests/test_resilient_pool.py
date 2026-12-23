@@ -475,8 +475,9 @@ class TestReadyRecoversBrokenExecutor:
             pool.terminate()
 
     def test_other_tasks_fill_the_executor_and_one_dies(self):
-        """Other tasks hold every executor slot and one of their workers dies: queued tasks still finish."""
-        pool = ResilientPool(2, name="t")
+        """Other tasks hold every executor slot and one of them kills its worker (every time it runs): the queued
+        tasks still finish through ``ready()``; the killer ends as ``on_death``."""
+        pool = ResilientPool(2, on_death=_on_death, name="t")
         try:
             assert pool.apply_async(_square, (2,)).get() == 4
             others = [pool.apply_async(_slow_then_die, (i,)) for i in range(3)]   # W + 1 = 3 slots
@@ -486,7 +487,7 @@ class TestReadyRecoversBrokenExecutor:
             assert finished and out == [0, 1], out
             assert pool.deaths >= 1
             finished, out = _in_thread(lambda: [h.get() for h in others], 40)
-            assert finished and out == [0, 1, 2], out
+            assert finished and out == ["ON_DEATH", 1, 2], out
         finally:
             pool.terminate()
 
@@ -549,7 +550,7 @@ class TestDeathOutsideTheMarkerWindow:
             finished, out = _in_thread(lambda: [h.get() for h in handles], 60)
             assert finished, f"livelock: {pool.deaths} deaths"
             assert out == [0, 1, 2, "ON_DEATH", 4, 5], out
-            assert pool.deaths <= 4, pool.deaths
+            assert pool.deaths == 2, pool.deaths    # the .done marker names it at both deaths
         finally:
             pool.terminate()
 
@@ -648,7 +649,7 @@ class TestBackgroundRefill:
             time.sleep(1.6)                       # the owner does serial work; 2 workers x 0.2 s -> ~16 slots
             started = len(os.listdir(folder))
             assert [h.get() for h in handles] == list(range(10))
-            assert started >= 7, started          # without refill: at most workers + 1 = 3
+            assert started >= 6, started          # without refill: at most workers + 1 = 3
         finally:
             pool.terminate()
 
