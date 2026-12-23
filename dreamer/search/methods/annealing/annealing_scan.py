@@ -108,13 +108,14 @@ SCHEDULES = ("target", "log", "linear")
 
 
 def _target_temp(worsening: List[float], *, walks: int, budget: int, p0: float, p_end: float, window: int,
-                 T0: float) -> float:
+                 T0: float, power: float = 1.0) -> float:
     """
     Temperature of the ``'target'`` schedule (R87): a typical worsening move is accepted with a target probability
     that falls along the walk budget.
 
     ``T = m / ln(1/p)``, where ``m`` is the median ``|Δδ|`` of the last *window* worsening best-neighbour moves and
-    ``p = p0 · (p_end/p0)^min(1, walks/budget)``, so ``exp(-m/T) = p``.  The scale ``m`` is measured, not a constant:
+    ``p = p0 · (p_end/p0)^(min(1, walks/budget)^power)``, so ``exp(-m/T) = p``; ``power > 1`` keeps the run hot for
+    longer and cools it at the end (two phases: explore, then anneal).  The scale ``m`` is measured, not a constant:
     δ differences change with the CMF, the depth and the angular resolution (the legacy ``T0 = 1`` was ~150× the
     kite's typical ``|Δδ|`` and accepted 97.5 % of worsening moves).
 
@@ -125,12 +126,13 @@ def _target_temp(worsening: List[float], *, walks: int, budget: int, p0: float, 
     :param p_end: Target acceptance at the end of the budget (``ANNEAL_P_END``).
     :param window: How many of the latest worsening moves set the scale (``ANNEAL_TEMP_WINDOW``).
     :param T0: Temperature before the first worsening move (``ANNEAL_T0``).
+    :param power: Shape of the cooling along the budget (``ANNEAL_P_POWER``; 1 = geometric).
     :return: The temperature.
     """
     if not worsening:
         return T0
     m = float(np.median(worsening[-window:]))
-    p = p0 * (p_end / p0) ** min(1.0, walks / max(1, budget))
+    p = p0 * (p_end / p0) ** (min(1.0, walks / max(1, budget)) ** power)
     return max(m, 1e-300) / math.log(1.0 / p)
 
 
@@ -304,6 +306,7 @@ class SimulatedAnnealingSearch(SearchMethod):
         max_iters = search_config.ANNEAL_MAX_ITERS
         walk_budget = search_config.ANNEAL_WALK_BUDGET
         p0, p_end = search_config.ANNEAL_P0, search_config.ANNEAL_P_END
+        p_power = search_config.ANNEAL_P_POWER
         temp_window = search_config.ANNEAL_TEMP_WINDOW
         scale_mode = search_config.ANNEAL_SCALE_MODE
         max_doublings = search_config.ANNEAL_MAX_DOUBLINGS
@@ -530,7 +533,7 @@ class SimulatedAnnealingSearch(SearchMethod):
             if target:
                 # After every evaluated step: the measured Δδ scale, cooled along the walk budget.
                 T = _target_temp(worsening, walks=len(self._queried), budget=walk_budget,
-                                 p0=p0, p_end=p_end, window=temp_window, T0=T0)
+                                 p0=p0, p_end=p_end, window=temp_window, T0=T0, power=p_power)
 
         if end_reason is None:
             if target:

@@ -245,6 +245,10 @@ class SearchConfig(Configurable):
         default=0.01,
         metadata={"description": "'target' schedule: acceptance probability of a typical worsening move at the end of the walk budget."},
     )
+    ANNEAL_P_POWER: float = field(
+        default=1.0,
+        metadata={"description": "'target' schedule: shape of the cooling, p = ANNEAL_P0 (ANNEAL_P_END/ANNEAL_P0)^((walks/budget)^ANNEAL_P_POWER); 1 = geometric, > 1 stays hot longer and cools at the end."},
+    )
     ANNEAL_TEMP_WINDOW: int = field(
         default=100,
         metadata={"description": "'target' schedule: how many of the latest worsening best-neighbour moves set the |Δδ| scale (it follows the current region and resolution)."},
