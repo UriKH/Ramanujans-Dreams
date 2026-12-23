@@ -17,6 +17,23 @@ its checks and what each rule rests on are described in `pipeline.py` (module do
 | `lirec.py` | the LIReC candidate generator |
 | `constants.py` | per-worker cache of the target constants at high precision |
 
+## Reasons
+
+`Identification.reason` (stored as `identify_reason`) is one of the `Reason` values in `pipeline.py`:
+
+| reason | meaning |
+|---|---|
+| `identified` | a form passed every check; δ is read at the held-out depth |
+| `rational target` | refused: a rational target admits fake forms |
+| `walk failed` | the walk could not be computed (e.g. a pole at the start whose exact limit cannot be decided, `PrefixUndecided`) |
+| `frozen walk` | the walk returns the same point at every depth: the columns do not move, or (R90) the start is a pole whose exact limit through it has rank ≤ 1, or the exact walk product has rank ≤ 1 so no column can be read. The handler logs one `frozen_walk` warning event with the pole step(s) or depth, the rank, and for a pole start the suggestion start + direction |
+| `not converging` | no candidate form converges on the walk's columns |
+| `sub-exponential convergence (top eigenvalue tie)` | the top Poincaré roots tie: δ → −1 |
+| `no form` | no significant form was found |
+| `low precision identification` | no form holds `REQUIRED_DIGITS` within the depth ladder (no p, q or δ) |
+| `held-out check failed` | the chosen form failed the check at the held-out (δ) depth |
+| `vanishing column entry: identified from the start shifted one step` | identified only after the shifted-start fallback |
+
 ## Extending identification
 
 The pipeline does not know the CMF kind. It needs only:
