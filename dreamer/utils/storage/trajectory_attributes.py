@@ -625,6 +625,7 @@ class TrajectoryAttributesHandler:
         # the exact walk product has rank ≤ 1 (no column to normalise).  ``_identification`` then reports
         # ``frozen walk`` instead of ``walk failed``.  ``{"rank", "pole_steps", "depth"}``; see :meth:`_note_frozen`.
         self._frozen_walk = None
+        self._no_column_logged = False      # the "Could not normalize" warning is printed once (R90)
 
     @classmethod
     def from_cmf(
@@ -768,9 +769,10 @@ class TrajectoryAttributesHandler:
         self._prefix_tried = True
         from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
         from dreamer.utils.walk_start import WALK_PREFIX_SECONDS, walk_prefix
+        steps: list = []         # the bad steps, filled by walk_prefix (not computed again for the log, review 7)
         try:
             with time_limit(WALK_PREFIX_SECONDS):
-                got = walk_prefix(self._traj, self.walk_type())
+                got = walk_prefix(self._traj, self.walk_type(), steps_out=steps)
         except TimeLimitExceeded:
             Logger(f'exact walk prefix not built within {WALK_PREFIX_SECONDS} s; the walk fails as before '
                    f'{self._trajectory_repr()}', Logger.Levels.warning).log()
@@ -781,7 +783,7 @@ class TrajectoryAttributesHandler:
             return False
         rank = got[1].rank()
         if rank < 2:
-            self._note_frozen(rank, pole_steps=self._pole_steps(got[0]))
+            self._note_frozen(rank, pole_steps=steps or list(range(got[0])))
             return False
         self._prefix = got
         self._checkpoints.clear()
@@ -790,18 +792,6 @@ class TrajectoryAttributesHandler:
         for key in [k for k in self._utility_cache if k.startswith(("walked_", "effective_walk_"))]:
             del self._utility_cache[key]
         return True
-
-    def _pole_steps(self, k: int) -> list:
-        """
-        The walk's bad first steps (poles / singular steps, :func:`~dreamer.utils.walk_start.bad_steps`), for logs.
-        :param k: Length of the exact prefix (1 + the last bad step); the fallback when the steps cannot be listed.
-        :return: The bad steps ``n``.
-        """
-        from dreamer.utils.walk_start import bad_steps
-        try:
-            return [int(s) for s in bad_steps(self._traj, self.walk_type())[0]]
-        except Exception:  # noqa: BLE001 — only a log detail
-            return list(range(k))
 
     def _note_frozen(self, rank: int, pole_steps: Optional[list] = None, depth: Optional[int] = None) -> None:
         """
@@ -828,6 +818,25 @@ class TrajectoryAttributesHandler:
                 fields["suggested_start"] = str(suggested)
                 hint = f'try start + direction {suggested}'
         Logger.event('frozen_walk', f'{what}; {hint}. {self._trajectory_repr()}', Logger.Levels.warning, **fields)
+
+    def _note_no_column(self, depth: Optional[int]) -> None:
+        """
+        No column of the walk product at ``depth`` can be normalised: a frozen walk when the exact product has rank
+        ≤ 1 (:meth:`_frozen_product_rank`, recorded by :meth:`_note_frozen`), otherwise the "Could not normalize"
+        warning.  Either is logged once per trajectory, not once per depth the identification asks for.  Shared by
+        every reader of the walk column (sympy :meth:`_effective_walk_values`, FLINT :meth:`_flint_walk_column`, the
+        type-1 δ path), so all of them report a frozen walk the same way.
+        :param depth: The walked depth, or None when the matrix was handed in (no exact product to read).
+        """
+        rank = self._frozen_product_rank(depth) if depth is not None else None
+        if rank is not None:
+            self._note_frozen(rank, depth=depth)
+            return
+        if getattr(self, "_frozen_walk", None) is not None or getattr(self, "_no_column_logged", False):
+            return
+        self._no_column_logged = True
+        Logger(f'Could not normalize any walk matrix column. Skipping trajectory... {self._trajectory_repr()}',
+               Logger.Levels.warning).log()
 
     def _frozen_product_rank(self, depth: int) -> Optional[int]:
         """
@@ -1537,17 +1546,8 @@ class TrajectoryAttributesHandler:
         depth = depth or self._depth
 
         def no_column():
-            """Logs that no column is normalisable (a frozen walk when its exact rank is ≤ 1); returns
-            ``(None, None)``."""
-            rank = self._frozen_product_rank(depth) if walk_matrix is None else None
-            if rank is not None:
-                self._note_frozen(rank, depth=depth)
-                return None, None
-            Logger(
-                'Could not normalize any walk matrix column. '
-                f'Skipping trajectory... {self._trajectory_repr()}',
-                Logger.Levels.warning,
-            ).log()
+            """Logs that no column is normalisable (:meth:`_note_no_column`); returns ``(None, None)``."""
+            self._note_no_column(depth if walk_matrix is None else None)
             return None, None
 
         def degenerate(col_index):
@@ -1632,8 +1632,7 @@ class TrajectoryAttributesHandler:
             except Exception as e:  # noqa: BLE001 — every walk failure is a logged skip, as in _walked_matrix
                 return walk_failed(e)
             if raw is None:
-                Logger('Could not normalize any walk matrix column. '
-                       f'Skipping trajectory... {self._trajectory_repr()}', Logger.Levels.warning).log()
+                self._note_no_column(depth)
                 return None, None
             top = raw[0]
             if top == 0:
@@ -1863,8 +1862,7 @@ class TrajectoryAttributesHandler:
             Logger(f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
             return None
         if raw is None:
-            Logger(f'Could not normalize any walk matrix column. Skipping trajectory... {self._trajectory_repr()}',
-                   Logger.Levels.warning).log()
+            self._note_no_column(depth)
             return None
         if raw[0] == 0:
             Logger(f'Projection column {col_index} is degenerate at depth {depth}; skipping this depth. '
