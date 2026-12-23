@@ -295,6 +295,9 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `system.EXPORT_CMFS` | `None` | Folder to export the CMFs and their shards to (for reloading). |
 | `system.EXPORT_ANALYSIS_PRIORITIES` | `None` | Folder to export the shard ranking to (to skip analysis next time). |
 | `system.TOTAL_CORES` | `None` | Cores to use; `None` = what the machine or batch job gives. |
+| `search.ANNEAL_ELASTIC_CORES` | `True` | Elastic cores: when shards run concurrently and none is queued, a finished shard's cores are lent to the shards still running (never more workers than the shard plan's total). Rows are unchanged. Needs a start method that can add workers (the default `'auto'`); with `system.POOL_START_METHOD='fork'` it does nothing and `System.run` warns. |
+| `system.POOL_BORROW_INTERVAL_S` | `2.0` | Elastic cores: a pool asks for more workers at most once per this many seconds (a number ≥ 0; 0 = no limit). |
+| `system.POOL_BORROW_IDLE_S` | `10.0` | Elastic cores: a pool gives borrowed cores back once its unfinished tasks stayed at or below its own workers this long (a number ≥ 0; 0 = only when the pool closes). |
 | `system.REUSE_POLICY` | `'strict'` | How stored results are reused ([section 8](#8-running-again-reuse-and-resume)). |
 | `extraction.STRATEGY` | `'heuristic'` | Shard extraction method ([section 5](#5-choosing-the-stage-modules)). |
 | `extraction.IGNORE_DUPLICATE_SEARCHABLES` | `False` | Keep one shard per symmetry class of the CMF family. Recommended for pFq and Meijer G. |
@@ -451,6 +454,9 @@ memory, and warns before the walltime runs out. You don't need to set `TOTAL_COR
 - Watch a running job from your own machine with `runmon watch <run dir> --ssh <login node>`.
 - Worker memory is managed by RD: it starts fewer workers when memory is short, and restarts a worker that dies
   without losing the rows already written.
+- With several shards at a time (`search.ANNEAL_CONCURRENT_SHARDS`), the cores of finished shards go to the shards
+  still running (`search.ANNEAL_ELASTIC_CORES`, on by default), so the tail of a run keeps the job's cores busy without
+  using more than it was given.
 
 ---
 
