@@ -23,7 +23,7 @@ from functools import cached_property, lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 import sympy as sp
-from flint import fmpz
+from flint import fmpq, fmpz
 
 from dreamer.utils.constants.high_precision import high_precision
 
@@ -59,10 +59,15 @@ class IntegerColumn:
     def from_rationals(cls, column: Sequence) -> "IntegerColumn":
         """
         Exact integer form of a column of rationals.
-        :param column: Walk column (sympy Rationals or ints).
+        :param column: Walk column: sympy Rationals, or FLINT ``fmpq`` / ``fmpz`` / Python ints (the FLINT walk column).
         :raises ValueError: When every entry is 0 (no form is defined).
         :return: The integer column.
         """
+        if all(isinstance(c, (fmpq, fmpz, int)) for c in column):      # FLINT column (R89): no sympy round trip
+            rats = [c if isinstance(c, fmpq) else fmpq(c) for c in column]
+            if not any(rats):
+                raise ValueError("walk column is identically zero")
+            return cls._from_pq([(r.p, r.q) for r in rats])
         rats = [sp.Rational(c) for c in column]
         if not any(rats):
             raise ValueError("walk column is identically zero")
