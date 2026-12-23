@@ -920,9 +920,12 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     :param cols: depth → integer column of the checked depths.
     :param depths: The checked depths, ascending.
     :param settings: Pipeline settings.
-    :return: False when even that estimate stays below the required digits.
+    :return: False when even that estimate stays below the required digits, and always at the deepest rung (no deeper
+        walk is left: the digits measured there are final, so the reason is ``low precision``).
     """
     shallow, n = depths[0], max(depths)
+    if n >= max(settings.depth_ladder):
+        return False
     reach = math.inf
     for mem, form, d_n in zip(search.members, winner.forms, winner.member_digits):
         s_low = score(cols[shallow], form, mem.expr, 2 * max(int(d_n), 1) + 100)
@@ -1382,7 +1385,8 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     :param eigen: Exact levels (pFq, Meijer-G): only caps the dependence ladder when ``dependences`` is None.
     :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
     :raises ValueError: For a joint (mapping) target.
-    :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed).
+    :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed:
+        ``LOW_PRECISION`` when only the digits were short, ``HELD_OUT_FAILED`` when a candidate failed another check).
     """
     members = _members(constant)
     if len(members) != 1:
@@ -1403,7 +1407,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
         return Identification(Reason.LOW_PRECISION, dependences=deps)
     mem = members[0]
     best = None                                          # (key, candidate, held-out digits)
-    held_failed = False                                  # a candidate failed a held-out check (not only the digits)
+    held_failed = False          # a candidate failed a check other than the digits (held-out, line rule, convergence)
     for c in ready:
         h = _held_scores(ic_held, c, members, settings, with_delta=False)
         if h is None:
@@ -1413,11 +1417,14 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
             continue
         tol = line_tolerance(settings, c.forms[0])
         if tol is not None and h.deficit > tol:
+            held_failed = True
             continue
         if not form_converges(ics, c.forms[0], settings.limit_diff_bound):
+            held_failed = True
             continue
         s = reported_score(ic_held, c.forms[0], mem.expr, h.digits, with_delta=True)
         if s is None or s.delta is None:
+            held_failed = True
             continue
         key = (-s.delta, _height(c), _flat(c))
         if best is None or key < best[0]:
