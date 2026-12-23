@@ -530,7 +530,8 @@ class TestShrinkWithBorrowedCores:
                 time.sleep(0.02)
             th.join()
             assert not over, f"(A live, B borrowed) above K×W = 6: {over[:5]}"
-            b_held += b.acquire("B", 2)
+            for _ in range(2):                       # fair share with 2 running shards: 1 core per call
+                b_held += b.acquire("B", 2)
             assert b_held == 2                       # the cores did come back, after the drain
             assert sorted(r.get() > 0 for r in rs) == [True] * 24
         finally:
@@ -666,7 +667,7 @@ def _watchdog_init(marker_dir):
 
 def task_elastic(sid, marker_dir, n_tasks, seconds, die_after_borrow=False):
     """A shard search: an elastic eval pool of TOTAL_CORES workers runs *n_tasks* sleeps of *seconds*.
-    With *die_after_borrow* the first attempt SIGKILLs its own process once it holds borrowed cores."""
+    With *die_after_borrow* the first attempt SIGKILLs its own process once it holds both spare cores."""
     import functools
     from dreamer.utils.resilient_pool import ResilientPool
     first = not os.path.exists(os.path.join(marker_dir, f"{sid}.attempt"))
@@ -679,7 +680,7 @@ def task_elastic(sid, marker_dir, n_tasks, seconds, die_after_borrow=False):
         for _pid in pool.imap_unordered(functools.partial(_busy, marker_dir=marker_dir, sid=sid),
                                         [seconds] * n_tasks):
             peak = max(peak, pool.borrowed)
-            if die_after_borrow and first and pool.borrowed > 0:
+            if die_after_borrow and first and pool.borrowed >= 2:
                 with open(os.path.join(marker_dir, f"{sid}.killed"), "w") as f:
                     f.write(" ".join(str(p) for p in pool.monitor_info()["pids"]))
                 os.kill(os.getpid(), signal.SIGKILL)
@@ -801,12 +802,14 @@ def _stuck_pids(marker_dir):
 
 
 def task_orphan(sid, marker_dir):
-    """First attempt: start a GIL-holding eval task, then SIGKILL this shard process.  Second attempt: record
-    whether that orphaned worker still lives."""
+    """Shard "victim", first attempt: start a GIL-holding eval task, then SIGKILL this shard process.  Its second
+    attempt records whether that orphaned worker still lives.  Other shards just return."""
     from dreamer.utils.resilient_pool import ResilientPool
     first = not os.path.exists(os.path.join(marker_dir, f"{sid}.attempt"))
     with open(os.path.join(marker_dir, f"{sid}.attempt"), "a") as f:
         f.write("x")
+    if sid != "victim":
+        return sid
     if first:
         pool = ResilientPool(int(config.system.TOTAL_CORES), initializer=_watchdog_init, initargs=(marker_dir,),
                              elastic=True, name="eval pool")

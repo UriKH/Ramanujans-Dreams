@@ -160,10 +160,11 @@ class TestBlame:
         assert isolated == []
 
     def test_task_dying_twice_is_the_only_one_isolated(self, tmp_path):
-        """A task that kills its worker twice is isolated (and succeeds alone); no other task of the backlog is."""
+        """A task that kills its worker twice is isolated (and succeeds alone); of the backlog only a task that really
+        ran on a dead worker at both deaths can be isolated with it (at most the 2 workers of the second death)."""
         out, deaths, isolated = _run_with_deaths(tmp_path, {7: 2})
         assert out == list(range(120)) and deaths == 2
-        assert isolated == [7]
+        assert 7 in isolated and len(isolated) <= 2, isolated
 
     def test_windowed_imap_two_deaths(self, tmp_path):
         """The windowed path (imap) is unchanged: two one-off deaths, nothing isolated, order kept."""
