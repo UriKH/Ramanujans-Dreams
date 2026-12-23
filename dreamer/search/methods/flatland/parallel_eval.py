@@ -30,6 +30,7 @@ ray.  ``pool=None`` evaluates serially in-process.
 
 import json
 import multiprocessing as mp
+import time
 from multiprocessing import Pool
 from multiprocessing.managers import SyncManager
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -393,7 +394,6 @@ def evaluate_batch(
     shard = eval_ctx["shard"]
     start = eval_ctx["start"]
     constant = eval_ctx["constant"]
-    sink: Callable = eval_ctx["sink"]
     seen: dict = eval_ctx["seen_trajectories"]
     handler_cache: dict = eval_ctx["handler_cache"]
     cmf_id: str = eval_ctx["cmf_id"]
@@ -482,29 +482,7 @@ def evaluate_batch(
                         partial[i] = preview
                 _speculate(prefetcher, speculate, partial)
         for (tid, (direction, fp, idxs)), res in zip(group_items, walked):
-            if isinstance(res, WalkError):
-                Logger(
-                    f"Parallel walk failed — shard {shard_id}, "
-                    f"trajectory {tid[:8]}…: {res.message}",
-                    Logger.Levels.warning,
-                ).log()
-                for i in idxs:
-                    results[i] = (float("-inf"), False)
-                if stats is not None:
-                    stats.add("failed", len(idxs))
-                continue
-            matrix, vsym, dto = res
-            if stats is not None:
-                stats.walked(tid, cached_walk=False, ok=True)
-                stats.add("revisited", len(idxs) - 1)   # same ray in this batch
-            sink((matrix, vsym, dto))
-            record = json.loads(dto.to_json_line())
-            seen.setdefault(tid, {})[constant.name] = record
-            scored = score_record(record, objective_name)
-            if scored is None:
-                scored = (float("-inf"), bool(dto.identified))
-            elif stats is not None:
-                stats.note_score(scored[0])
+            scored = _commit_walk(eval_ctx, tid, res, len(idxs), objective_name)
             for i in idxs:
                 results[i] = scored
 
@@ -515,6 +493,172 @@ def evaluate_batch(
         _speculate(prefetcher, speculate, list(results))
 
     return [r if r is not None else (float("-inf"), False) for r in results]
+
+
+
+def _commit_walk(eval_ctx: dict, tid: str, res, n_requests: int, objective_name: str) -> Tuple[float, bool]:
+    """
+    Commit one finished pool walk exactly as the serial evaluator would: sink the row, cache it in ``seen``, count it.
+
+    Shared by :func:`evaluate_batch` and :class:`AsyncRayEvaluator`, so both commit a walk the same way.
+
+    :param eval_ctx: The evaluation context (``sink``, ``seen_trajectories``, ``constant``, ``shard_id``, ``stats``).
+    :param tid: Trajectory id of the walk.
+    :param res: The :func:`_pool_walk` payload ``(matrix, value_sympy, dto)`` or a :class:`WalkError`.
+    :param n_requests: How many requested directions share this walk (counted as ``revisited`` beyond the first,
+        or all as ``failed``).
+    :param objective_name: The active objective.
+    :return: ``(score, identified)``; ``(-inf, False)`` for a failed walk.
+    """
+    stats = eval_ctx.get("stats")
+    if isinstance(res, WalkError):
+        Logger(
+            f"Parallel walk failed — shard {eval_ctx['shard_id']}, "
+            f"trajectory {tid[:8]}…: {res.message}",
+            Logger.Levels.warning,
+        ).log()
+        if stats is not None:
+            stats.add("failed", n_requests)
+        return float("-inf"), False
+    matrix, vsym, dto = res
+    if stats is not None:
+        stats.walked(tid, cached_walk=False, ok=True)
+        stats.add("revisited", n_requests - 1)   # same ray requested again while it was walked
+    eval_ctx["sink"]((matrix, vsym, dto))
+    record = json.loads(dto.to_json_line())
+    eval_ctx["seen_trajectories"].setdefault(tid, {})[eval_ctx["constant"].name] = record
+    scored = score_record(record, objective_name)
+    if scored is None:
+        scored = (float("-inf"), bool(dto.identified))
+    elif stats is not None:
+        stats.note_score(scored[0])
+    return scored
+
+
+class AsyncRayEvaluator:
+    """
+    Evaluate single directions asynchronously on a shard's walk cache, walking each ray at most once.
+
+    The asynchronous micro-climb (``search.MICRO_CLIMB_SCHEDULE = 'async'``, R91) asks for one climb's candidates
+    and goes on with other climbs while the walks run.  :meth:`submit` resolves a direction at once when it can —
+    a fresh ``seen`` row (Case A), or a walk cached in ``handler_cache`` / no pool (in-process
+    :func:`evaluate_in_flatland`) — and otherwise starts its walk on the pool, **unless the same ray is already
+    walking**: then the request joins that walk (in-flight dedup), so two climbs asking for one ray concurrently
+    still walk it once.  :meth:`wait` blocks until at least one walk finishes and commits every finished walk
+    exactly as :func:`evaluate_batch` does (sink row, ``seen`` cache, stats), once per walk.
+
+    Works with any pool that has ``apply_async`` returning ``ready()`` / ``get()`` handles.  With
+    :class:`~dreamer.utils.resilient_pool.ResilientPool` handles it sleeps on their futures (no polling); a worker
+    death wakes the wait, and the handle's ``get()`` runs the pool's recovery (resubmission, smaller pool, or the
+    ``on_death`` result — a failed walk).  Elastic pools (R23) borrow spare cores when more walks are queued than
+    they have workers; this evaluator keeps every pending walk queued, which is what triggers that.
+
+    Rows are committed in completion order (by submission order among walks that finish together), not in the
+    order a round batch would commit them; the set of rows is the same.
+
+    :param eval_ctx: The evaluation context (same dict :func:`evaluate_batch` takes).
+    :param pool: The per-shard eval pool, or ``None`` (every request is evaluated in-process at once).
+    :param walk_fn: Pool task function; default :func:`_pool_walk` (looked up at submission).
+    """
+
+    def __init__(self, eval_ctx: dict, pool, walk_fn: Optional[Callable] = None):
+        self.ctx = eval_ctx
+        self.pool = pool
+        self._walk_fn = walk_fn
+        self._objective = active_objective()
+        # tid -> [handle, submission number, number of requests]
+        self._flying: Dict[str, list] = {}
+        self._seq = 0
+        self.stats = {"submitted": 0, "joined": 0, "immediate": 0}
+
+    def pending(self) -> int:
+        """
+        Walks started and not yet committed.
+        :return: Their number.
+        """
+        return len(self._flying)
+
+    def submit(self, z) -> Tuple[str, Optional[Tuple[float, bool]]]:
+        """
+        Request the score of flatland direction *z*.
+
+        :param z: Flatland integer direction (any scaling).
+        :return: ``(trajectory id, result)``: *result* is ``(score, identified)`` when known now, else ``None`` —
+            then it arrives later from :meth:`wait` under the same trajectory id.
+        """
+        ctx = self.ctx
+        direction, tid, fp = flatland_trajectory_key(
+            z, geom=ctx["geom"], shard=ctx["shard"], start=ctx["start"],
+            shard_id=ctx["shard_id"], shard_encoding_str=ctx["shard_encoding_str"],
+        )
+        flying = self._flying.get(tid)
+        if flying is not None:                      # the same ray is walking: join it
+            flying[2] += 1
+            self.stats["joined"] += 1
+            return tid, None
+        stats = ctx.get("stats")
+        rec = ctx["seen_trajectories"].get(tid, {}).get(ctx["constant"].name)
+        if tier1_record_fresh(rec, fp):
+            cached = score_record(rec, self._objective)
+            if cached is not None:                  # already scored for this constant
+                if stats is not None:
+                    stats.scored(tid)
+                    stats.note_score(cached[0])
+                self.stats["immediate"] += 1
+                return tid, cached
+        if self.pool is None or tid in ctx["handler_cache"]:
+            self.stats["immediate"] += 1            # serial, or walk cached: cheap recompute, no new walk
+            return tid, evaluate_in_flatland(z, **ctx)
+        fn = self._walk_fn or _pool_walk
+        args = (0, direction, ctx["constant"], ctx["cmf_id"], ctx["shard_id"], ctx["shard_encoding_str"])
+        self._flying[tid] = [self.pool.apply_async(fn, (args,)), self._seq, 1]
+        self._seq += 1
+        self.stats["submitted"] += 1
+        return tid, None
+
+    def wait(self) -> List[Tuple[str, Tuple[float, bool]]]:
+        """
+        Block until at least one pending walk finishes; commit and return every finished one.
+
+        :return: ``(trajectory id, (score, identified))`` per committed walk, in submission order; empty when
+            nothing is pending.
+        """
+        if not self._flying:
+            return []
+        ready = self._ready()
+        if not ready:
+            handles = [v[0] for v in self._flying.values()]
+            if not _wait_any(handles):
+                self._poll(handles)
+            ready = self._ready() or [min(self._flying, key=lambda t: self._flying[t][1])]
+        out = []
+        for tid in sorted(ready, key=lambda t: self._flying[t][1]):
+            handle, _seq, n = self._flying[tid]
+            res = handle.get()[1]                   # after a worker death: the pool's recovery runs here
+            del self._flying[tid]
+            out.append((tid, _commit_walk(self.ctx, tid, res, n, self._objective)))
+        return out
+
+    def _ready(self) -> List[str]:
+        """
+        Trajectory ids whose walks have finished (never blocks).
+        :return: The ids.
+        """
+        return [tid for tid, v in self._flying.items() if v[0].ready()]
+
+    @staticmethod
+    def _poll(handles: list, interval: float = 0.005) -> None:
+        """
+        Wait for any of *handles* when they expose no future (``multiprocessing.Pool`` results, test doubles).
+        :param handles: ``ready()`` handles.
+        :param interval: Seconds between checks.
+        """
+        while not any(h.ready() for h in handles):
+            wait = getattr(handles[0], "wait", None)
+            if callable(wait):
+                wait(interval)
+            else:
+                time.sleep(interval)
 
 
 def _speculate(prefetcher: "WalkPrefetcher", speculate, partial: list) -> None:

@@ -344,6 +344,30 @@ class SearchConfig(Configurable):
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
     )
+    MICRO_CLIMB_MAX_TIES: int = field(
+        default=50,
+        metadata={"description": "Micro-hill-climb finalization: at most this many trajectories tied (to 2 dp) with "
+                  "a shard's best score are climbed per constant — the top ones by exact score, then shorter "
+                  "direction (SEARCH_TRAJ_NORM), then trajectory id; duplicates of a ray take no slot. A cut tie set "
+                  "emits a 'micro_climb_ties_capped' event (ties, kept, cut, kept score range, best cut score). "
+                  "0/None: climb every tie. Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
+                  "to 1038 ties (micro-climbs of 5-9 h) while its three big gains came from tie sets of 1, 4 and 5; "
+                  "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
+                  "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
+    )
+    MICRO_CLIMB_SCHEDULE: str = field(
+        default="async",
+        metadata={"description": "How the tied climbs of a shard share the eval pool during the micro-climb (R91). "
+                  "'rounds': every round batches the candidates of all active climbs and waits for the slowest "
+                  "walk of the round. 'async': each climb takes its next step as soon as its own candidates are "
+                  "scored, so no climb waits for another climb's walks. Both give the same moves and results "
+                  "(merged climbs included) and walk each ray once; only the wall time and the order of the micro-climb's "
+                  "rows in the shard JSONL differ ('async' writes each row when its walk finishes, so that order "
+                  "depends on timing; 'rounds' gives byte-identical files run to run). Default 'async': "
+                  "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
+                  "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
+                  "end of each round), and was never slower in total."},
+    )
 
     # ============================== Genetic search — parallelism ==============================
     GA_NUM_EVAL_WORKERS: int = field(
