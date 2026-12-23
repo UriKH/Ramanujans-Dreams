@@ -1491,29 +1491,17 @@ class TrajectoryAttributesHandler:
             ).log()
             return None, None
 
-        def compute_type1_numeric():
-            """The normalised column for walk type 1 on a numeric walk, from the FLINT checkpoint."""
-            # Walk type 1, numeric walk: the column straight from the FLINT checkpoint (R30) —
-            # one solve once the column is known, never sympy's inverse.  Same values as below.
-            try:
-                raw, col_index = self._type1_raw_column(depth)
-            except Exception as e:
-                Logger(
-                    f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}',
-                    Logger.Levels.warning,
-                ).log()
+        def compute_numeric():
+            """The normalised column of a numeric walk, from the FLINT column (:meth:`_flint_walk_column`)."""
+            col, col_index = self._flint_walk_column(depth)
+            if col is None:
                 return None, None
-            if raw is None:
-                return no_column()
-            top = raw[0]
-            if top == 0:
-                return degenerate(col_index)
-            return [sp.Rational(int(v.p), int(v.q)) for v in (c / top for c in raw)], col_index
+            return [sp.Rational(int(v.p), int(v.q)) for v in col], col_index
 
         def compute():
-            """The normalised column from the oriented walk matrix (or the type-1 numeric shortcut)."""
-            if walk_matrix is None and self.walk_type() == 1 and self._numeric_walk_possible():
-                return compute_type1_numeric()
+            """The normalised column from the oriented walk matrix (or, for a numeric walk, from the FLINT column)."""
+            if walk_matrix is None and self._numeric_walk_possible():
+                return compute_numeric()
             walked = walk_matrix if walk_matrix is not None else self._walked_matrix(depth)
             if walked is None:
                 return None, None
@@ -1534,6 +1522,57 @@ class TrajectoryAttributesHandler:
         if walk_matrix is not None:
             return compute()
         return self.__get_utility(f"effective_walk_{depth}", compute)
+
+    def _flint_walk_column(self, depth: int) -> Tuple[Optional[list], Optional[int]]:
+        """
+        The normalised projection column of a numeric walk as exact FLINT rationals (R89): the values of
+        :meth:`_effective_walk_values`, without converting the walk product to sympy (``to_rt``) and back.
+
+        Walk type 1: column ``j`` of ``W^{-T}`` (:meth:`_type1_raw_column`, one solve once the column is known).  Walk
+        type 2: column ``j`` of the FLINT checkpoint ``W`` (with the exact prefix in front).  The column index is chosen
+        once, by :meth:`_projection_column_rule` on the first depth asked for, exactly as on the sympy matrix.  Cached
+        per depth (key ``effective_walk_flint_<depth>``, released with the other walk caches).
+        :param depth: Walk depth (the walk must be numeric, :meth:`_numeric_walk_possible`).
+        :return: ``(column as a list of fmpq divided by its top entry, column index)``; ``(None, None)`` when the walk
+            fails, no column is normalisable, or the chosen column is degenerate at this depth (logged as by
+            :meth:`_effective_walk_values`).
+        """
+        def walk_failed(e):
+            """Logs a failed walk (same message as the sympy path); returns ``(None, None)``."""
+            Logger(f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
+            return None, None
+
+        def type2_raw():
+            """Raw column of the oriented (type-2) FLINT walk product and its index; ``(None, None)`` if none fits."""
+            self._extend_checkpoints([depth])
+            W = self._prefixed(self._checkpoints[depth])
+            d = W.nrows()
+            col_index = self._projection_column
+            if col_index is None:
+                col_index = self._projection_column_rule([[W[i, j] for i in range(d)] for j in range(W.ncols())])
+                if col_index is None:
+                    return None, None
+                self._projection_column = col_index
+            return [W[i, col_index] for i in range(d)], col_index
+
+        def compute():
+            """Walks (or reads the checkpoint), picks the column, normalises it by its top entry."""
+            try:
+                raw, col_index = self._type1_raw_column(depth) if self.walk_type() == 1 else type2_raw()
+            except Exception as e:  # noqa: BLE001 — every walk failure is a logged skip, as in _walked_matrix
+                return walk_failed(e)
+            if raw is None:
+                Logger('Could not normalize any walk matrix column. '
+                       f'Skipping trajectory... {self._trajectory_repr()}', Logger.Levels.warning).log()
+                return None, None
+            top = raw[0]
+            if top == 0:
+                Logger(f'Projection column {col_index} is degenerate at depth {depth}; '
+                       f'skipping this depth. {self._trajectory_repr()}', Logger.Levels.debug).log()
+                return None, None
+            return [c / top for c in raw], col_index
+
+        return self.__get_utility(f"effective_walk_flint_{depth}", compute)
 
     def _final_projection(self) -> Optional[Matrix]:
         """
@@ -2212,6 +2251,7 @@ class TrajectoryAttributesHandler:
                          else float(identification_config.LINE_MARGIN)),
             digit_margin=float(identification_config.DIGIT_MARGIN),
             modular_lcm_factors=tuple(int(k) for k in identification_config.MODULAR_LCM_FACTORS),
+            lll_backend=str(identification_config.LLL_BACKEND),
         )
 
     def _identification(self):
@@ -2234,17 +2274,27 @@ class TrajectoryAttributesHandler:
             settings = self._identify_settings()
 
             def source(depths):
-                """Pipeline column source: the normalised projection column at each depth (None where it fails)."""
+                """Pipeline column source: the normalised projection column at each depth (None where it fails).
+                A numeric walk hands the pipeline FLINT rationals straight from the walk product (R89: no sympy
+                round trip); a symbolic one sympy Rationals."""
+                numeric = self._numeric_walk_possible()
                 try:
-                    self._raw_walks(depths)          # one pass; later depths continue from a checkpoint
+                    # one pass; later depths continue from a checkpoint
+                    if numeric:
+                        self._extend_checkpoints(sorted({int(d) for d in depths}))
+                    else:
+                        self._raw_walks(depths)
                 except Exception as e:
                     Logger(f'Walk failed at depths {list(depths)}: {e} {self._trajectory_repr()}',
                            Logger.Levels.warning).log()
                     return {d: None for d in depths}
                 out = {}
                 for d in depths:
-                    col, _ = self._effective_walk_values(d)
-                    out[d] = None if col is None else [sp.Rational(c) for c in col]
+                    if numeric:
+                        out[d], _ = self._flint_walk_column(d)
+                    else:
+                        col, _ = self._effective_walk_values(d)
+                        out[d] = None if col is None else [sp.Rational(c) for c in col]
                 return out
 
             cached = []

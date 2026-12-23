@@ -66,7 +66,11 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 #: Knobs the code reads but which provably do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    # none at present
+    "identification.LLL_BACKEND": (
+        "Implementation choice (R89): FLINT and fpylll reduce with the same LLL parameters (delta 0.99, eta 0.51) and "
+        "both return an LLL-reduced basis of the same lattice; the parity runs (context/investigations/search_speed/"
+        "r89_parity) found the same identifications and delta on the compared rows, so rows of either backend stay "
+        "valid. Declaring it would invalidate every stored Tier-1 row for a speed knob."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
