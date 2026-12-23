@@ -29,7 +29,15 @@ How
   micro-climb's wide batch, SA steps wider than the pool, the consolidation pass),
   keeps only the workers that fit in memory (each borrowed core brings its slot's
   memory per core) and gives everything back when it is closed, shrinks, or loses
-  a worker.  Pools do not give cores back otherwise (no shrink while busy).
+  a worker — always after the workers that used the cores have exited.  A pool
+  whose unfinished tasks stay at or below its own worker count for
+  ``system.POOL_BORROW_IDLE_S`` (serial phases) also returns them while open: its
+  extra workers exit after their current task.
+* **Orphans are waited for.**  Each shard process reports its pools' worker pids
+  to the budget; when an attempt ends (its process may have been SIGKILLed),
+  ``run_shards`` waits for those workers to be gone (bounded; stragglers, e.g. a
+  worker stuck in a GIL-holding C call that cannot run its parent watchdog, are
+  SIGKILLed) before it closes the key and reuses the cores.
 
 Why a Manager server and not a shared ``Value`` + ``Lock``: a shard process can
 be SIGKILLed at any instant (the OOM killer).  If it held a cross-process lock
@@ -55,9 +63,10 @@ count already has today (see :mod:`~dreamer.search.searchers.shard_concurrency`)
 from __future__ import annotations
 
 import math
+import os
 import threading
 from multiprocessing.managers import BaseManager
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 class SpareCoreBudget:
@@ -83,6 +92,7 @@ class SpareCoreBudget:
         self._mb_per_core = float(mb_per_core or 0.0)
         self._running = self._slots
         self._held: Dict[str, int] = {}
+        self._workers: Dict[str, list] = {}
         self._closed: set = set()
         self._held_total = 0
         self._peak = 0
@@ -134,6 +144,7 @@ class SpareCoreBudget:
         """
         with self._lock:
             self._closed.add(key)
+            self._workers.pop(key, None)
             n = self._held.pop(key, 0)
             self._held_total -= n
             self._reclaimed += n
@@ -179,6 +190,24 @@ class SpareCoreBudget:
                 self._held_total -= back
             return back
 
+    def set_workers(self, key: str, workers) -> None:
+        """
+        Record the eval worker processes a shard attempt runs now (its process reports them on change).
+        :param key: The attempt's key (ignored when closed or unknown).
+        :param workers: ``[(pid, create_time or None), …]``.
+        """
+        with self._lock:
+            if key in self._held:
+                self._workers[key] = [(int(p), t) for p, t in workers]
+
+    def workers(self, key: str) -> list:
+        """
+        :param key: The attempt's key.
+        :return: Its last reported ``[(pid, create_time or None), …]`` (empty when none or closed).
+        """
+        with self._lock:
+            return list(self._workers.get(key, ()))
+
     def snapshot(self) -> dict:
         """
         Current state (for the run monitor, the log and tests).
@@ -217,7 +246,7 @@ def start_budget_server(slots: int, cores_per_slot: int, mb_per_core: float = 0.
 class ElasticClient:
     """
     A shard process's handle on the budget.  Never raises: any error disables it ("no spare cores").
-    Used from one thread (the pool's owner).
+    Thread-safe (the pool's owner, its idle-return thread and other pools of the process call it).
     """
 
     def __init__(self, budget, key: str, mb_per_core: float, max_extra: int):
@@ -233,6 +262,10 @@ class ElasticClient:
         self.max_extra = max(0, int(max_extra))
         self.held = 0
         self.enabled = True
+        self._lock = threading.RLock()
+        self._pools: Dict[int, frozenset] = {}
+        self._ctimes: Dict[int, Optional[float]] = {}
+        self._sent: Optional[frozenset] = None
 
     @property
     def extra_mb(self) -> float:
@@ -247,15 +280,16 @@ class ElasticClient:
         :param n: Cores wanted.
         :return: Cores granted (0 when disabled or on any error).
         """
-        if not self.enabled or n <= 0:
-            return 0
-        try:
-            got = int(self._budget.acquire(self.key, int(n)))
-        except Exception:
-            self.enabled = False
-            return 0
-        self.held += got
-        return got
+        with self._lock:
+            if not self.enabled or n <= 0:
+                return 0
+            try:
+                got = int(self._budget.acquire(self.key, int(n)))
+            except Exception:
+                self.enabled = False
+                return 0
+            self.held += got
+            return got
 
     def give_back(self, n: int) -> int:
         """
@@ -263,23 +297,115 @@ class ElasticClient:
         :param n: Cores to give back.
         :return: Cores given back (on an error the local count is dropped anyway: the scheduler reclaims them).
         """
-        n = max(0, min(int(n), self.held))
-        if n == 0:
-            return 0
-        self.held -= n
-        if not self.enabled:
-            return 0
-        try:
-            return int(self._budget.release(self.key, n))
-        except Exception:
-            self.enabled = False
-            return 0
+        with self._lock:
+            n = max(0, min(int(n), self.held))
+            if n == 0:
+                return 0
+            self.held -= n
+            if not self.enabled:
+                return 0
+            try:
+                return int(self._budget.release(self.key, n))
+            except Exception:
+                self.enabled = False
+                return 0
+
+    def note_workers(self, owner: int, pids) -> None:
+        """
+        Report the worker pids of one pool of this process (all pools' pids go to the budget, on change only).
+        :param owner: The pool's id.
+        :param pids: Its current worker pids (empty: the pool closed).
+        """
+        pids = frozenset(int(p) for p in pids)
+        with self._lock:
+            if pids:
+                self._pools[owner] = pids
+            else:
+                self._pools.pop(owner, None)
+            union = frozenset().union(*self._pools.values()) if self._pools else frozenset()
+            if not self.enabled or union == self._sent:
+                return
+            for pid in union - set(self._ctimes):
+                self._ctimes[pid] = _create_time(pid)
+            for pid in set(self._ctimes) - union:
+                del self._ctimes[pid]
+            try:
+                self._budget.set_workers(self.key, [(p, self._ctimes[p]) for p in sorted(union)])
+                self._sent = union
+            except Exception:
+                self.enabled = False
 
     def give_back_all(self) -> int:
         """
         :return: Cores given back (see :meth:`give_back`).
         """
         return self.give_back(self.held)
+
+
+def _create_time(pid: int) -> Optional[float]:
+    """
+    :param pid: A process id.
+    :return: Its start time (identifies it against pid reuse), or ``None`` without ``psutil`` / when it is gone.
+    """
+    try:
+        import psutil
+        return psutil.Process(pid).create_time()
+    except Exception:
+        return None
+
+
+def worker_alive(pid: int, create_time: Optional[float]) -> bool:
+    """
+    :param pid: A reported worker pid.
+    :param create_time: Its start time as reported (``None``: unknown).
+    :return: Whether that very process still runs (not a zombie; a reused pid does not count).
+    """
+    try:
+        import psutil
+    except ImportError:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    try:
+        proc = psutil.Process(pid)
+        if create_time is not None and abs(proc.create_time() - create_time) > 0.01:
+            return False
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def reap_workers(workers, wait_s: float, kill_wait_s: float = 5.0) -> List[int]:
+    """
+    Wait until the reported *workers* are gone; SIGKILL those still alive after *wait_s* seconds (only when their
+    identity is known — never a reused pid) and wait up to *kill_wait_s* more.
+    :param workers: ``[(pid, create_time or None), …]``.
+    :param wait_s: Seconds to let them exit on their own (their parent watchdog).
+    :param kill_wait_s: Seconds to wait after the SIGKILL.
+    :return: Pids that were killed.
+    """
+    import signal
+    import time
+    workers = list(workers)
+    deadline = time.monotonic() + max(0.0, wait_s)
+    while time.monotonic() < deadline and any(worker_alive(p, t) for p, t in workers):
+        time.sleep(0.05)
+    killed = []
+    for p, t in workers:
+        if t is not None and worker_alive(p, t):
+            try:
+                os.kill(p, signal.SIGKILL)
+                killed.append(p)
+            except OSError:
+                pass
+    deadline = time.monotonic() + max(0.0, kill_wait_s)
+    while killed and time.monotonic() < deadline and any(worker_alive(p, t) for p, t in workers):
+        time.sleep(0.05)
+    return killed
 
 
 _client: Optional[ElasticClient] = None
