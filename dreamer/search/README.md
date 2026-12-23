@@ -67,9 +67,11 @@ bytes in the shard JSONL**: the micro-climb's rows are held in a small buffer an
 chunks, chunk *r* being the rows the round schedule walks in round *r*, sorted by trajectory id. Under `'async'` a
 chunk is written as soon as no climb and no running walk can still add to it (`parallel_micro_climb` docstring:
 definition and proof), so the file is byte-identical from run to run and between the schedules. The buffer holds
-only the rows of chunks still open (on the kite job replay at most a few hundred rows of a shard; see
-`report['max_buffered_rows']`); a hard kill loses those rows only (walked again by the next run), an exception
-writes them before it propagates. Climbs that reach the same
+only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
+replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
+of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill
+(also a PBS walltime kill: RD sets no SIGTERM handler) loses the buffered rows, which the next run walks again; an
+exception writes them before it propagates. Climbs that reach the same
 ±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
 climbing each tie on its own, whichever climb got there first.
 
