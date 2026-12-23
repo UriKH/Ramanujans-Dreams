@@ -96,8 +96,12 @@ class System:
         fresh ``system.RUN_ID`` first.
         :param constants: A constant or constant name, or a list of them; when empty or None, the names in
             ``system.CONSTANTS`` are used.
-        :raises ValueError: When a constant name is not registered.
+        :raises ValueError: When a constant name is not registered, or a setting is out of range (checked first,
+            before any stage: ``config.validate``).
         """
+        from dreamer.configs import config as _config
+        for warning in _config.validate():
+            Logger(warning, Logger.Levels.warning).log()
         Logger.start_run()
         # Fresh run id: REUSE_POLICY='recompute' uses it to ignore earlier runs'
         # rows (it is part of every attribute fingerprint under that policy).
