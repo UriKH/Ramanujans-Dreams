@@ -243,20 +243,48 @@ def start_budget_server(slots: int, cores_per_slot: int, mb_per_core: float = 0.
     return manager, manager.SpareCoreBudget(slots, cores_per_slot, mb_per_core)
 
 
+#: Seconds a budget call may take before the client gives up and disables itself ("no spare cores").
+RPC_TIMEOUT_S = 10.0
+
+
+def _rpc_loop(budget, calls) -> None:
+    """
+    The client's call thread: run ``(method name, args, box, done)`` items on *budget* one by one.
+    :param budget: The budget (proxy or object).
+    :param calls: Queue of items; the result or the exception goes to ``box`` and ``done`` is set.
+    """
+    while True:
+        name, args, box, done = calls.get()
+        try:
+            box[0] = getattr(budget, name)(*args)
+        except BaseException as exc:     # handed to the caller
+            box[1] = exc
+        done.set()
+
+
 class ElasticClient:
     """
     A shard process's handle on the budget.  Never raises: any error disables it ("no spare cores").
-    Thread-safe (the pool's owner, its idle-return thread and other pools of the process call it).
+    Thread-safe (the pool's owner, its background thread and other pools of the process call it).
+
+    Every budget call runs on one daemon thread of the client and is waited for at most ``rpc_timeout`` seconds:
+    the pools call it under their lock, and a server that is alive but does not answer (swap thrash, SIGSTOP)
+    would otherwise block the owner for ever (review 2026-12-24, N5).  A call that times out disables the client;
+    whatever the server may still grant for it is reclaimed when the scheduler closes the key, so the budget's
+    bound holds.
     """
 
-    def __init__(self, budget, key: str, mb_per_core: float, max_extra: int):
+    def __init__(self, budget, key: str, mb_per_core: float, max_extra: int, rpc_timeout: float = RPC_TIMEOUT_S):
         """
         :param budget: The budget (server proxy, or a :class:`SpareCoreBudget` in the same process).
         :param key: This shard attempt's key (opened by the scheduler).
         :param mb_per_core: Memory per borrowed core (MB).
         :param max_extra: Most cores this shard could ever borrow (``(K − 1) × W``); sizes the pool's call queue.
+        :param rpc_timeout: Seconds a budget call may take (see the class docstring).
         """
         self._budget = budget
+        self._rpc_timeout = float(rpc_timeout)
+        self._calls = None
         self.key = key
         self.mb_per_core = float(mb_per_core or 0.0)
         self.max_extra = max(0, int(max_extra))
@@ -266,6 +294,28 @@ class ElasticClient:
         self._pools: Dict[int, frozenset] = {}
         self._ctimes: Dict[int, Optional[float]] = {}
         self._sent: Optional[frozenset] = None
+
+    def _call(self, name: str, *args):
+        """
+        Run ``budget.<name>(*args)`` on the client's call thread and wait at most ``rpc_timeout`` seconds.
+        :param name: The budget method.
+        :param args: Its arguments.
+        :raises TimeoutError: When it did not answer in time.
+        :return: Its result (its exception is raised here).
+        """
+        import queue
+        if self._calls is None:
+            self._calls = queue.SimpleQueue()
+            threading.Thread(target=_rpc_loop, args=(self._budget, self._calls), name="elastic-budget-rpc",
+                             daemon=True).start()
+        box = [None, None]
+        done = threading.Event()
+        self._calls.put((name, args, box, done))
+        if not done.wait(self._rpc_timeout):
+            raise TimeoutError(f"budget call {name} did not answer in {self._rpc_timeout} s")
+        if box[1] is not None:
+            raise box[1]
+        return box[0]
 
     @property
     def extra_mb(self) -> float:
@@ -284,7 +334,7 @@ class ElasticClient:
             if not self.enabled or n <= 0:
                 return 0
             try:
-                got = int(self._budget.acquire(self.key, int(n)))
+                got = int(self._call("acquire", self.key, int(n)))
             except Exception:
                 self.enabled = False
                 return 0
@@ -305,7 +355,7 @@ class ElasticClient:
             if not self.enabled:
                 return 0
             try:
-                return int(self._budget.release(self.key, n))
+                return int(self._call("release", self.key, n))
             except Exception:
                 self.enabled = False
                 return 0
@@ -330,7 +380,7 @@ class ElasticClient:
             for pid in set(self._ctimes) - union:
                 del self._ctimes[pid]
             try:
-                self._budget.set_workers(self.key, [(p, self._ctimes[p]) for p in sorted(union)])
+                self._call("set_workers", self.key, [(p, self._ctimes[p]) for p in sorted(union)])
                 self._sent = union
             except Exception:
                 self.enabled = False
