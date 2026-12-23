@@ -38,7 +38,9 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from dreamer.configs import config
 from dreamer.search.methods.flatland.evaluator import (
     active_objective,
+    emit_row,
     evaluate_in_flatland,
+    flatland_trajectory_id,
     flatland_trajectory_key,
 )
 from dreamer.utils.logger import Logger
@@ -521,7 +523,7 @@ def _commit_walk(eval_ctx: dict, tid: str, res, n_requests: int, objective_name:
     if stats is not None:
         stats.walked(tid, cached_walk=False, ok=True)
         stats.add("revisited", n_requests - 1)   # same ray requested again while it was walked
-    eval_ctx["sink"]((matrix, vsym, dto))
+    emit_row(eval_ctx["sink"], tid, (matrix, vsym, dto))
     record = json.loads(dto.to_json_line())
     eval_ctx["seen_trajectories"].setdefault(tid, {})[eval_ctx["constant"].name] = record
     scored = score_record(record, objective_name)
@@ -550,8 +552,10 @@ class AsyncRayEvaluator:
     ``on_death`` result — a failed walk).  Elastic pools (R23) borrow spare cores when more walks are queued than
     they have workers; this evaluator keeps every pending walk queued, which is what triggers that.
 
-    Rows are committed in completion order (by submission order among walks that finish together), not in the
-    order a round batch would commit them; the set of rows is the same.
+    Rows are committed in completion order (by submission order among walks that finish together); the
+    micro-climb hands them to a :class:`~dreamer.search.methods.flatland.row_chunks.ChunkedRowSink`, which writes
+    them in a timing-independent order (see :func:`~dreamer.search.methods.flatland.discrete_local_max.\
+parallel_micro_climb`).
 
     :param eval_ctx: The evaluation context (same dict :func:`evaluate_batch` takes).
     :param pool: The per-shard eval pool, or ``None`` (every request is evaluated in-process at once).
@@ -574,6 +578,16 @@ class AsyncRayEvaluator:
         :return: Their number.
         """
         return len(self._flying)
+
+    def key(self, z) -> str:
+        """
+        The key :meth:`submit` and :meth:`wait` use for direction *z* (its trajectory id), without requesting it.
+        :param z: Flatland integer direction (any scaling).
+        :return: The trajectory id.
+        """
+        ctx = self.ctx
+        return flatland_trajectory_id(z, geom=ctx["geom"], shard=ctx["shard"], start=ctx["start"],
+                                      shard_id=ctx["shard_id"], shard_encoding_str=ctx["shard_encoding_str"])
 
     def submit(self, z) -> Tuple[str, Optional[Tuple[float, bool]]]:
         """
