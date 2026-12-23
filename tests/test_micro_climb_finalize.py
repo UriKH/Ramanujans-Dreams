@@ -10,7 +10,8 @@ Coverage:
       * climbs each *distinct* tied-best trajectory once, dedups trajectories
         sharing a primitive ray (no double work), and skips non-best ones.
       * R84 (micro-climb speed): ties ranked by score, then length, then id; only
-        the top ``MICRO_CLIMB_MAX_TIES`` distinct rays are climbed (0 = all).
+        the top ``MICRO_CLIMB_MAX_TIES`` distinct rays are climbed (0 = all, default 50); a cut tie set is
+        reported as a ``micro_climb_ties_capped`` event (ties / kept / cut, kept δ range, best cut δ).
 """
 
 import json
@@ -187,12 +188,18 @@ class _CaptureLogger:
 
     Levels = fin.Logger.Levels
     lines: list = []
+    events: list = []
 
     def __init__(self, msg, level=None):
         self.msg = msg
 
     def log(self):
         _CaptureLogger.lines.append(self.msg)
+
+    @classmethod
+    def event(cls, kind, msg, level=None, **fields):
+        cls.lines.append(msg)
+        cls.events.append((kind, msg, fields))
 
 
 def _run_finalize(shard, geom, path, monkeypatch):
@@ -207,6 +214,7 @@ def _run_finalize(shard, geom, path, monkeypatch):
         return [(np.asarray(z), d) for z, d in anchors]
     monkeypatch.setattr(fin, "parallel_micro_climb", fake_parallel)
     _CaptureLogger.lines = []
+    _CaptureLogger.events = []
     monkeypatch.setattr(fin, "Logger", _CaptureLogger)
     finalize_best_trajectories(
         shard=shard, identified_consts=[e], geom=geom,
@@ -226,9 +234,10 @@ class TestTieCap:
     """The tie set is ranked deterministically and only its top ``MICRO_CLIMB_MAX_TIES`` distinct rays are climbed
     (user 2026-12-23, R84 (micro-climb speed): "cap the tie set to the top 20 trajectories"; no minimum-δ gate)."""
 
-    def test_default_cap_is_20(self):
-        """The shipped default is the user's 20."""
-        assert config.search.MICRO_CLIMB_MAX_TIES == 20
+    def test_default_cap_is_50(self):
+        """The shipped default is 50 per shard (user 2026-12-23: "I would rather stick with 50 per shard by
+        default")."""
+        assert config.search.MICRO_CLIMB_MAX_TIES == 50
 
     def test_ties_ranked_by_score_then_length_then_id(self, monkeypatch):
         """Order: higher exact score first; equal scores → shorter direction (SEARCH_TRAJ_NORM) first; then
@@ -262,6 +271,39 @@ class TestTieCap:
         climbed = _run_finalize(whole_space_shard, geom, path, monkeypatch)
         assert climbed == [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)]
         assert any("25 dropped" in line and "MICRO_CLIMB_MAX_TIES=5" in line for line in _CaptureLogger.lines)
+
+    def test_cut_ties_reported_as_event(self, whole_space_shard, monkeypatch, tmp_path):
+        """A cut tie set emits one ``micro_climb_ties_capped`` event (run log + run-monitor events) with the tie,
+        kept and cut counts, the kept δ range and the best δ among the cut ties, so the cap's effect is visible
+        per shard (user 2026-12-23: "I would like to keep an eye on this parameter")."""
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_MAX_TIES", 5, raising=False)
+        monkeypatch.setattr(config.search, "SEARCH_TRAJ_NORM", "l1", raising=False)
+        geom = FlatlandGeometry(whole_space_shard)
+        recs = [_rec(f"t{k:02d}", (k + 1, 1), 0.2029 - 0.0001 * k) for k in range(30)]
+        recs.append(_rec("dup", (2, 2), 0.2029))
+        path = tmp_path / "shard.jsonl"
+        _write(path, recs)
+        _run_finalize(whole_space_shard, geom, path, monkeypatch)
+        capped = [ev for ev in _CaptureLogger.events if ev[0] == "micro_climb_ties_capped"]
+        assert len(capped) == 1
+        _, msg, f = capped[0]
+        assert f["shard"] == "sid" and f["constant"] == "e" and f["objective"] == "delta"
+        assert (f["ties"], f["kept"], f["cut"], f["cap"]) == (30, 5, 25, 5)
+        assert f["kept_best"] == pytest.approx(0.2029)
+        assert f["kept_worst"] == pytest.approx(0.2025)
+        assert f["cut_best"] == pytest.approx(0.2024)
+        assert "best cut" in msg and "0.2024" in msg
+
+    def test_no_event_when_nothing_cut(self, whole_space_shard, monkeypatch, tmp_path):
+        """No ``micro_climb_ties_capped`` event when the tie set fits under the cap, or with no cap."""
+        geom = FlatlandGeometry(whole_space_shard)
+        recs = [_rec(f"t{k:02d}", (k + 1, 1), 0.2029 - 0.0001 * k) for k in range(30)]
+        path = tmp_path / "shard.jsonl"
+        _write(path, recs)
+        for cap in (30, 0):
+            monkeypatch.setattr(config.search, "MICRO_CLIMB_MAX_TIES", cap, raising=False)
+            _run_finalize(whole_space_shard, geom, path, monkeypatch)
+            assert not [ev for ev in _CaptureLogger.events if ev[0] == "micro_climb_ties_capped"]
 
     def test_zero_cap_climbs_all(self, whole_space_shard, monkeypatch, tmp_path):
         """MICRO_CLIMB_MAX_TIES = 0 (or None) means no cap: every distinct tied ray is climbed."""
