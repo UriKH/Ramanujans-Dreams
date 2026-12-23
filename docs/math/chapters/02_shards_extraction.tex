@@ -459,7 +459,7 @@ central arrangement non-simple, and a correct version would be a substantial pro
 
 \code{extraction.STRATEGY} selects the shard finder:
 \begin{description}
-  \item[\code{'auto'} (default)] Run the exact extractor with the deadline
+  \item[\code{'auto'}] Run the exact extractor with the deadline
         $T=\text{now}+\code{EXACT_TIMEOUT_SECONDS}$. If it finishes, its result is final. If it times out, keep the
         shards it completed, run the heuristic, and return the union, where exact's (MILP) point wins for a cell found
         by both. If the exact extractor raises any other error, or cannot be built, the heuristic's result alone is
@@ -469,7 +469,10 @@ central arrangement non-simple, and a correct version would be a substantial pro
         that reports how many shards were found and suggests raising the limit or using \code{'auto'}; there is no
         fallback. Before 2026-12-22 \code{'exact'} had no deadline, so on a big arrangement (${}_4F_3(1)$,
         \cref{sec:c2:exact}) it could hang the run.
-  \item[\code{'heuristic'}] Ray shooting only.
+  \item[\code{'heuristic'} (default)] Ray shooting only. It is the default (since 2026-12-22): on a big CMF the
+        exact enumeration does not finish (full ${}_6F_5$: about 30 MILP solves per second on one core, still running
+        after 15\,min), so \code{'auto'} spent its whole budget before falling back, while ray shooting found the same
+        ${}_6F_5$ shards (3\,744) in 16\,s. It is not exhaustive: on ${}_4F_3$ log\,5 it found 276 of the 280 shards.
   \item[\code{'legacy'}] The original brute-force scan of $\{-R,\dots,R\}^D$ with $R=\code{INIT_POINT_MAX_COORD}$.
         It is kept only for comparison.
 \end{description}
@@ -623,7 +626,7 @@ All in \code{dreamer/configs/extraction.py} (\code{config.extraction}):
 \toprule
 Knob & Default & Role\\
 \midrule
-\code{STRATEGY} & \code{'auto'} & \cref{sec:c2:strategy}\\
+\code{STRATEGY} & \code{'heuristic'} & \cref{sec:c2:strategy}\\
 \code{EXACT_TIMEOUT_SECONDS} & 3600 & deadline of exact (\cref{sec:c2:strategy})\\
 \code{EXACT_UNBOUNDED_CHECK} & \code{'lp'} & recession-cone LP, or \code{'lrs'}\\
 \code{EXACT_NUM_WORKERS} & 1 & parallel subtrees (LP backend, no symmetry)\\

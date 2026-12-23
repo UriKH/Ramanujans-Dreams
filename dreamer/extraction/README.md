@@ -50,14 +50,15 @@ the analysis and search stages consume.
 
 - **`exact`** — `lrs` reverse-search enumeration + MILP witnesses (authoritative,
   but can be infeasible in high dimension).
-- **`heuristic`** — ray-shooting from the origin (+ an optional face-aligned
+- **`heuristic`** (default) — ray-shooting from the origin (+ an optional face-aligned
   phase for thin/unbounded cells). Scales to high-dimensional CMFs. Uses all
   cores (`HEURISTIC_WORKERS`, pool starts after `HEURISTIC_PARALLEL_AFTER_SECONDS`)
   and gives the **same shards for any worker count**; seeded from `GLOBAL_SEED`.
   It is not exhaustive: thin cells far from the origin can be missed (more so in
   high dimension — a lower `HEURISTIC_MISSING_MASS` finds more, at a time cost).
-- **`auto`** (default) — try `exact` within a time budget, fall back to
-  `heuristic` on timeout.
+- **`auto`** — try `exact` within a time budget, fall back to
+  `heuristic` on timeout. On a big CMF (e.g. full 6F5) exact does not finish, so `auto` spends the whole
+  `EXACT_TIMEOUT_SECONDS` (1 h) before the heuristic runs.
 - **`legacy`** — brute-force lattice scan (fallback only).
 
 ### Trajectory direction constraints (optional)

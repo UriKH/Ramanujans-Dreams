@@ -1,7 +1,7 @@
 """
 Strategy router for v2 shard extraction.
 
-The user picks one of ``"auto" | "exact" | "heuristic"``:
+The user picks one of ``"auto" | "exact" | "heuristic"`` (default ``"heuristic"``, R82):
 
 * ``"exact"`` -- :class:`LrslibExtractor` only, under the same deadline; raises if it fails or times out.
 * ``"heuristic"`` -- :class:`RayShootingExtractor` only.
@@ -48,7 +48,7 @@ class ExtractionManager:
 
     def __init__(
         self,
-        strategy: Strategy = "auto",
+        strategy: Strategy = "heuristic",
         *,
         timeout_seconds: float = 3600.0,
         exact: Optional[LrslibExtractor] = None,

@@ -265,8 +265,8 @@ class ShardExtractor(ExtractionScheme):
         * ``"auto" | "exact" | "heuristic"`` -- delegate to the v2
           :class:`~dreamer.extraction.v2.ExtractionManager` (cell
           enumeration + MILP witnesses, with a ray-shooting fallback).
-          ``"auto"`` is the default and enables the wall-clock timeout
-          protection.
+          ``"heuristic"`` is the default (R82); ``"auto"`` tries exact first under
+          the wall-clock timeout.
         * ``"legacy"`` -- the original brute-force lattice scan in
           :mod:`dreamer.extraction.utils.initial_points` (kept for parity
           and benchmarking).
