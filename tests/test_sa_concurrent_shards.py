@@ -220,9 +220,8 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 4)
     texts = {}
-    # The round micro-climb schedule commits rows in a fixed order; the async one (R91) commits them as walks
-    # finish, so its files hold the same rows in a timing-dependent order (compared as sorted lines below).
-    for mode, k, schedule in (("sequential", 1, "rounds"), ("concurrent", 2, "rounds"), ("async", 2, "async")):
+    # Both micro-climb schedules write the micro-climb's rows in deterministic chunks (R91): byte-identical files.
+    for mode, k, schedule in (("sequential", 1, "async"), ("concurrent", 2, "async"), ("rounds", 2, "rounds")):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
         monkeypatch.setattr(config.search, "ANNEAL_CONCURRENT_SHARDS", k)
@@ -234,5 +233,4 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     assert texts["sequential"], "no shard files written — test is vacuous"
     assert sum(t.count("\n") for t in texts["sequential"].values()) > 10
     assert texts["concurrent"] == texts["sequential"]
-    assert {n: sorted(t.splitlines()) for n, t in texts["async"].items()} == \
-        {n: sorted(t.splitlines()) for n, t in texts["sequential"].items()}
+    assert texts["rounds"] == texts["sequential"]

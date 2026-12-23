@@ -22,7 +22,8 @@ returns a genuine ±1 local max — the honest "the resolution is exhausted" sto
 :func:`parallel_micro_climb` runs many climbs together and merges climbs that
 reach the same ±1 local maximum, so their Phase B runs once (same result).  Its
 ``'async'`` schedule (``search.MICRO_CLIMB_SCHEDULE``) advances each climb as soon
-as its own walks are back instead of in rounds (same result).
+as its own walks are back instead of in rounds (same result), and both schedules write
+the new rows in the same deterministic chunks (byte-identical shard files).
 """
 
 import math
@@ -35,6 +36,7 @@ from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.lattice import snap_to_trajectory
 from dreamer.search.methods.flatland.parallel_eval import AsyncRayEvaluator, evaluate_batch
+from dreamer.search.methods.flatland.row_chunks import ChunkedRowSink
 
 
 def orthogonal_neighbours(
@@ -412,7 +414,8 @@ def _merged_results(climbs: List[_Climb]) -> List[Tuple[np.ndarray, float]]:
     A merged climb ends where its leader ends.  The one exception is a leader that never moved after the merge
     (its final primitive center and score are the merge key): then the climb ends on its *own* center vector,
     which can be a multiple of the leader's (same ray), exactly as its unmerged climb would have stopped there.
-    Leader chains have no cycles (the score strictly increases along a climb), and are resolved with a memo.
+    Leader chains have no cycles (the score strictly increases along a climb), and are resolved iteratively with a
+    memo (no recursion limit).
 
     :param climbs: All climbs of :func:`parallel_micro_climb`, every one done.
     :return: ``(z, delta)`` per climb, in input order.
@@ -420,16 +423,19 @@ def _merged_results(climbs: List[_Climb]) -> List[Tuple[np.ndarray, float]]:
     memo: dict = {}
 
     def resolve(i: int) -> Tuple[np.ndarray, float]:
-        if i in memo:
-            return memo[i]
-        c = climbs[i]
-        if c.leader is None:
-            out = (c.center, c.delta)
-        else:
-            lz, ld = resolve(c.leader)
+        chain = []                             # walk up to a resolved climb or a leader, then resolve back down
+        while i not in memo and climbs[i].leader is not None:
+            chain.append(i)
+            i = climbs[i].leader
+        if i not in memo:
+            memo[i] = (climbs[i].center, climbs[i].delta)
+        out = memo[i]
+        for j in reversed(chain):
+            lz, ld = out
             lkey = (tuple(int(v) for v in reduce_to_primitive(np.asarray(lz, dtype=np.int64))), float(ld))
+            c = climbs[j]
             out = (c.center, c.delta) if lkey == c.merge_key else (lz, ld)
-        memo[i] = out
+            memo[j] = out
         return out
 
     return [resolve(i) for i in range(len(climbs))]
@@ -502,7 +508,8 @@ def make_async_evaluator(eval_ctx: dict, pool) -> AsyncRayEvaluator:
     The single-ray asynchronous evaluator the ``'async'`` schedule uses (a seam for tests and offline replays).
     :param eval_ctx: Evaluation context.
     :param pool: Per-shard eval pool or ``None``.
-    :return: An object with ``submit(z) -> (key, result | None)``, ``wait() -> [(key, result)]`` and ``pending()``.
+    :return: An object with ``submit(z) -> (key, result | None)``, ``wait() -> [(key, result)]``, ``pending()`` and
+        optionally ``key(z)`` (the key ``submit`` would return; default: the primitive ray key).
     """
     return AsyncRayEvaluator(eval_ctx, pool)
 
@@ -519,6 +526,49 @@ def _candidates(c: _Climb, geom: FlatlandGeometry, max_norm: float, traj_norm: s
     if c.phase == "A":
         return orthogonal_neighbours(c.center, geom, max_norm, traj_norm)
     return resolution_probe_rays(c.center, geom, max_norm, traj_norm, c.visited)
+
+
+def _candidates_with_unpruned(
+    c: _Climb, geom: FlatlandGeometry, max_norm: float, traj_norm: str,
+) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+    """
+    A climb's candidates (as :func:`_candidates`) and the same list before the ``visited`` pruning.
+
+    Phase A is never pruned.  In phase B the fan is built once without ``visited`` and filtered: this equals
+    ``resolution_probe_rays(..., visited)`` ray for ray (a ray in ``visited`` is skipped there before it enters the
+    duplicate set, so filtering afterwards drops the same rays and keeps the same first occurrences).
+
+    :param c: An active climb.
+    :param geom: Flatland geometry.
+    :param max_norm: Trajectory norm cap.
+    :param traj_norm: Norm of the length cap.
+    :return: ``(candidates, unpruned candidates)``.
+    """
+    if c.phase == "A":
+        cands = orthogonal_neighbours(c.center, geom, max_norm, traj_norm)
+        return cands, cands
+    full = resolution_probe_rays(c.center, geom, max_norm, traj_norm, None)
+    return [r for r in full if primitive_ray_key(r, geom) not in c.visited], full
+
+
+class _Segment:
+    """
+    One stretch of the climb graph for the async chunk bookkeeping (:func:`_run_async`).
+
+    An anchor's first Phase A is one segment; every Phase-B key (primitive center, δ) starts another, which runs
+    until the next Phase-B entry or the end.  A segment's moves and its unpruned candidate lists are functions of
+    where it starts only, so the segment graph does not depend on timing.
+
+    :param d: Virtual round of the segment's first request (shortest path from an anchor; may decrease as more
+        entries are seen).
+    """
+
+    __slots__ = ("d", "succ", "members")
+
+    def __init__(self, d: int):
+        self.d = d
+        self.succ: List[Tuple["_Segment", int]] = []      # (next segment, requests in this one before it)
+        self.members: List[Tuple[int, List]] = []         # (request offset, keys of its unpruned candidates)
 
 
 def parallel_micro_climb(
@@ -591,9 +641,56 @@ def parallel_micro_climb(
     Merging saves Phase-B fan construction and the (cached) evaluations of the merged climbs; it saves no walk.
     ``merge_converged=False`` keeps the unmerged schedule (for tests and comparison).
 
+    **Rows: written in deterministic chunks.**  The new rows (``eval_ctx['sink']``) go through a
+    :class:`~dreamer.search.methods.flatland.row_chunks.ChunkedRowSink` and reach the shard JSONL in chunks,
+    during the climb, sorted by ``(chunk, trajectory id)`` — so the file is byte-identical from run to run under
+    ``'async'``, and identical to the ``'rounds'`` file.  The chunk of a trajectory *x* is its *virtual round*
+    ``V(x)``: the first round in which the round schedule requests it.  Under ``'rounds'`` chunk *r* is simply the
+    rows of round *r* (a ray first requested in round *r* is walked in round *r*), flushed when the round ends.
+    Under ``'async'``, ``V`` is computed without lockstep:
+
+    4. *Segments.*  Cut every climb at its Phase-B entries: an anchor's first Phase A is one segment, and each
+       Phase-B key *K* starts one segment that runs until the next Phase-B entry (or the end).  By 1–2 a segment's
+       moves, its length and its **unpruned** candidate lists (Phase-A neighbours; the Phase-B fan built without
+       ``visited``) are functions of its start only.  Every segment is run by exactly one climb (the key's leader,
+       whoever it is), so the segment graph — edges "segment → next key, after *l* requests" — does not depend on
+       timing.  ``d(S)`` is the shortest path from an anchor (``d`` = 0 for an anchor's segment), and the round
+       schedule requests offset *t* of segment *S* in round ``d(S) + t``: in rounds every live climb makes one
+       request per round, and a key's first entrant (its rounds leader) arrives along a shortest path.
+    5. *Chunks.*  ``V(x) = min d(S) + t`` over the unpruned lists containing *x*.  That is the round of x's first
+       request under ``'rounds'``: a pruned list is a subset (so ``V`` is not later), and a ray pruned from a list
+       was requested earlier by the same climb (so it is not earlier either).  ``V`` is a function of the segment
+       graph only — timing-independent, and the same merged or unmerged.
+    6. *Completeness.*  Let ``F`` be the smallest virtual round a live climb is waiting at.  Every later request
+       has virtual round ``> F`` (a new key's segment starts at ``entry + 1``; a shorter path found later starts
+       from a climb at ``>= F``), so no ray gets ``V < F`` any more.  Every ray with ``V < F`` was requested already
+       (a pruned one by its own climb, earlier), and is committed unless a walk for it is still running.  So the
+       chunks ``< min(F, V of the running walks)`` are complete: their rows are written then, and never change.
+
+    The buffer holds the rows of the open chunks only: walks committed by climbs that run ahead of the slowest one.
+    Its worst case is every row of the climb (one slow walk at round 0 while every other climb finishes); the
+    measured maximum is in ``report['max_buffered_rows']``.  A hard kill loses the buffered rows only (the next
+    run walks them again; a restart from the same anchors appends exactly the missing chunks, so the file ends
+    byte-identical); an exception writes the buffer in a ``finally`` (complete lines, sorted).  The other users of
+    the walk cache (``seen_trajectories``, ``handler_cache``) are updated when a walk commits, not when its row is
+    written, and are read by key only, so they do not depend on the write order.
+
+    **Limits of "the same" (parallelism review F5).**  Everything above assumes every walk has the same outcome in
+    the runs compared.  Two things can break that, under both schedules and across runs, never inside one run (a
+    committed δ is fixed by the ``seen`` cache): (a) the shard's (p, q) form cache is shared live between the eval
+    workers, so which cached form a trajectory gets can depend on timing and worker count
+    (``shard_concurrency`` module docstring); (b) a *failed* walk (``WalkError``, a worker death's ``on_death``
+    result, ``TRAJECTORY_MATRIX_TIMEOUT_SECONDS``) is not cached and is walked again when requested again, and such
+    failures can depend on load.  If such a re-walk succeeds, its row keeps the chunk of the ray's first request,
+    which may be written already, so the row goes into the next flush: its position in the file then depends on
+    timing (under ``'rounds'`` it lands in the round of the re-request).  No timing-independent position exists for
+    it, because whether and when the re-walk happens and succeeds is itself timing-dependent; a walk that fails
+    every time writes no row and changes nothing.
+
     :param anchors: iterable of ``(z, delta)`` start points (identified, in-cone).
     :param geom: flatland geometry (cone filter + norm + real mapping).
-    :param eval_ctx: evaluation context for :func:`evaluate_neighbours` / :func:`make_async_evaluator`.
+    :param eval_ctx: evaluation context for :func:`evaluate_neighbours` / :func:`make_async_evaluator`; its ``sink``
+        (if any) receives the rows in chunks, ``sink.write_chunk(items)`` when it has one.
     :param max_norm: trajectory norm cap (lattice resolution radius).
     :param traj_norm: norm used for the length cap (``SEARCH_TRAJ_NORM``).
     :param improve_threshold: minimum δ gain for a move/ray to count as better.
@@ -603,7 +700,8 @@ def parallel_micro_climb(
     :param schedule: ``'rounds'`` or ``'async'``; ``None`` (default) reads ``search.MICRO_CLIMB_SCHEDULE``.
         Without a *pool* the round schedule runs (serial walks: nothing to overlap).  Never changes the result.
     :param report: optional dict, filled with ``schedule`` (the one that ran), ``steps`` (climb steps taken), ``evaluations``
-        (candidates requested), ``rounds`` (round schedule only) and ``merges`` (``{merged climb: leader}``).
+        (candidates requested), ``rounds`` (round schedule only), ``merges`` (``{merged climb: leader}``), ``rows``
+        (rows written), ``chunks`` / ``chunk_rows`` (flushes and rows per flush) and ``max_buffered_rows``.
     :raises ValueError: For an unknown schedule.
     :return: refined ``(z, delta)`` per anchor, aligned with *anchors*.
     """
@@ -643,38 +741,60 @@ def parallel_micro_climb(
                     best=max((c.delta for c in climbs), default=None),
                     **({"in_flight": in_flight} if in_flight is not None else {"round": counts["rounds"]}))
 
-    if schedule == "rounds":
-        while True:
-            batch: List[np.ndarray] = []
-            plan: List[Tuple[int, int, List[np.ndarray]]] = []
-            for i, c in enumerate(climbs):
-                if c.done:
-                    continue
-                cands = _candidates(c, geom, max_norm, traj_norm)
-                plan.append((i, len(batch), cands))
-                batch.extend(cands)
-            if not plan:                       # every climb has converged
-                break
-            results = evaluate_neighbours(batch, eval_ctx, pool) if batch else []
-            counts["evaluations"] += len(batch)
-            entered_b = [i for i, start, cands in plan
-                         if step(i, cands, results[start:start + len(cands)])]
-            for i in entered_b:                # input order: the lowest index leads a same-round tie
-                merge(i)
-            counts["rounds"] += 1
-            progress()
-    else:
-        _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm,
-                   make_async_evaluator(eval_ctx, pool))
+    # Rows go through a chunk buffer and are written in (virtual round, trajectory id) order (see "Rows" above).
+    chunk_of: dict = {}
+    sink = eval_ctx.get("sink")
+    chunker = ChunkedRowSink(sink, chunk_of.get) if sink is not None else None
+    ctx = dict(eval_ctx, sink=chunker) if chunker is not None else eval_ctx
+    try:
+        if schedule == "rounds":
+            while True:
+                batch: List[np.ndarray] = []
+                plan: List[Tuple[int, int, List[np.ndarray]]] = []
+                for i, c in enumerate(climbs):
+                    if c.done:
+                        continue
+                    cands = _candidates(c, geom, max_norm, traj_norm)
+                    plan.append((i, len(batch), cands))
+                    batch.extend(cands)
+                if not plan:                       # every climb has converged
+                    break
+                results = evaluate_neighbours(batch, ctx, pool) if batch else []
+                counts["evaluations"] += len(batch)
+                entered_b = [i for i, start, cands in plan
+                             if step(i, cands, results[start:start + len(cands)])]
+                for i in entered_b:                # input order: the lowest index leads a same-round tie
+                    merge(i)
+                counts["rounds"] += 1
+                if chunker is not None:
+                    chunker.flush_all()            # chunk r = the rows of round r
+                progress()
+        else:
+            evaluator = make_async_evaluator(ctx, pool)
+            key_of = getattr(evaluator, "key", None) or (lambda z: primitive_ray_key(z, geom))
+            _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm, evaluator,
+                       merge_converged=merge_converged, chunker=chunker, chunk_of=chunk_of, key_of=key_of)
+    finally:
+        if chunker is not None:
+            chunker.flush_all()                    # normal end: nothing left; exception: keep the finished walks
 
     if report is not None:
         report.update(schedule=schedule, merges=dict(merges), **counts)
+        report.update(rows=chunker.rows if chunker else 0, chunks=len(chunker.chunk_rows) if chunker else 0,
+                      chunk_rows=list(chunker.chunk_rows) if chunker else [],
+                      max_buffered_rows=chunker.max_buffered if chunker else 0)
     return _merged_results(climbs)
 
 
-def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm, evaluator) -> None:
+def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm, evaluator, *,
+               merge_converged: bool = True, chunker: Optional[ChunkedRowSink] = None,
+               chunk_of: Optional[dict] = None, key_of=None) -> None:
     """
     The ``'async'`` schedule of :func:`parallel_micro_climb`: every climb steps as soon as its own candidates are in.
+
+    With a *chunker*, it also keeps the chunk (virtual round) of every requested trajectory in *chunk_of* and
+    flushes the complete chunks after every batch of finished walks (bookkeeping and proof in
+    :func:`parallel_micro_climb`, "Rows").
 
     :param climbs: The climbs (advanced in place).
     :param step: ``step(i, cands, results) -> entered Phase B`` of :func:`parallel_micro_climb`.
@@ -685,15 +805,74 @@ def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm,
     :param max_norm: Trajectory norm cap.
     :param traj_norm: Norm of the length cap.
     :param evaluator: ``submit`` / ``wait`` / ``pending`` evaluator (:func:`make_async_evaluator`).
+    :param merge_converged: Whether *merge* merges (climbs share Phase-B segments only then).
+    :param chunker: Row buffer to flush, or ``None`` (no rows: no bookkeeping).
+    :param chunk_of: ``key -> chunk`` map the *chunker* reads (filled here).
+    :param key_of: ``z -> key``, the key the evaluator returns for *z* (the trajectory id).
     :raises RuntimeError: If climbs wait for results while the evaluator has nothing pending (a broken evaluator).
     """
     waiting: dict = {}          # evaluator key -> [(climb index, candidate slot)]
     open_steps: dict = {}       # climb index -> [cands, results, number of results still missing]
+    track = chunker is not None
+    seg: List[_Segment] = [_Segment(0) for _ in climbs]   # each climb's current segment ...
+    off: List[int] = [0] * len(climbs)                     # ... and the offset of its current request in it
+    segments: dict = {}                                    # Phase-B key -> its segment
+
+    def record(i: int, unpruned: List[np.ndarray]) -> None:
+        """Climb *i* requests at virtual round seg.d + off: every unpruned candidate's chunk is at most that."""
+        s, o = seg[i], off[i]
+        keys = [key_of(z) for z in unpruned]
+        s.members.append((o, keys))
+        v = s.d + o
+        for k in keys:
+            if chunk_of.get(k, math.inf) > v:
+                chunk_of[k] = v
+
+    def relax(s: _Segment, d: int) -> None:
+        """A shorter path reaches segment *s*: lower its start and the chunks it and its successors hold."""
+        stack = [(s, d)]
+        while stack:
+            s, d = stack.pop()
+            if d >= s.d:
+                continue
+            s.d = d
+            for o, keys in s.members:
+                for k in keys:
+                    if chunk_of[k] > d + o:
+                        chunk_of[k] = d + o
+            stack.extend((nxt, d + length) for nxt, length in s.succ)
+
+    def advance(i: int, cands, results) -> None:
+        """Step climb *i*, merge it if it entered Phase B at a known key, and move it along the segment graph."""
+        entered_b = step(i, cands, results)
+        if entered_b:
+            merge(i)
+        if not track:
+            return
+        if not entered_b:
+            off[i] += 1
+            return
+        c = climbs[i]
+        key = _phase_b_key(c) if merge_converged else (i, _phase_b_key(c))
+        length = off[i] + 1
+        entry = seg[i].d + length
+        nxt = segments.get(key)
+        if nxt is None:                    # first entry at this key: climb i runs its segment
+            nxt = segments[key] = _Segment(entry)
+            seg[i].succ.append((nxt, length))
+            seg[i], off[i] = nxt, 0
+        else:                              # merged into the climb that runs it; maybe a shorter path to it
+            seg[i].succ.append((nxt, length))
+            relax(nxt, entry)
 
     def launch(i: int) -> None:
         """Request climb *i*'s candidates; advance it at once for as long as they are all known already."""
         while not climbs[i].done:
-            cands = _candidates(climbs[i], geom, max_norm, traj_norm)
+            if track:
+                cands, unpruned = _candidates_with_unpruned(climbs[i], geom, max_norm, traj_norm)
+                record(i, unpruned)
+            else:
+                cands = _candidates(climbs[i], geom, max_norm, traj_norm)
             counts["evaluations"] += len(cands)
             results: list = [None] * len(cands)
             missing = 0
@@ -707,11 +886,23 @@ def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm,
             if missing:
                 open_steps[i] = [cands, results, missing]
                 return
-            if step(i, cands, results):
-                merge(i)
+            advance(i, cands, results)
+
+    def flush() -> None:
+        """Write every chunk no live climb and no running walk can still add to."""
+        if not track:
+            return
+        bound = min((seg[i].d + off[i] for i, c in enumerate(climbs) if not c.done), default=math.inf)
+        for key in waiting:
+            bound = min(bound, chunk_of.get(key, math.inf))
+        if bound == math.inf:
+            chunker.flush_all()
+        else:
+            chunker.flush_below(bound)
 
     for i in range(len(climbs)):
         launch(i)
+    flush()
     while open_steps:
         finished = evaluator.wait()
         if not finished and not evaluator.pending():
@@ -726,7 +917,7 @@ def _run_async(climbs, step, merge, progress, counts, geom, max_norm, traj_norm,
                     ready.append(i)
         for i in sorted(ready):                # completions that arrive together: lowest index first
             cands, results, _ = open_steps.pop(i)
-            if step(i, cands, results):
-                merge(i)
+            advance(i, cands, results)
             launch(i)
+        flush()
         progress(evaluator.pending())
