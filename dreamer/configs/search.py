@@ -469,6 +469,38 @@ class SearchConfig(Configurable):
         default=0,
         metadata={"description": "Worker cap for evaluating the 2D-orthogonal-neighbour batch in the discrete fallback. 0/None = use the full core budget (search_worker_budget); a positive value caps at min(value, budget). A resolved count <= 1 runs serial."},
     )
+    SPSA_MODE: str = field(
+        default="batched",
+        metadata={"description": "Hybrid SPSA variant. 'batched' (R88): every step walks one batch of SPSA_BATCH_SIZE rays on the shard's eval pool (SPSA_PAIRS perturbation pairs for an averaged gradient + line-search points along the momentum direction), moves to the best identified ray of the batch, works at the current ray's length and doubles it when stuck, certifies each local maximum with the ±1 hill-climb and restarts from the stored rows (best first) and the reservoir until SPSA_WALK_BUDGET walks. 'classic': the original loop (one ray at a time, Adam step, one seed, ends at the first stall)."},
+    )
+    SPSA_BATCH_SIZE: int = field(
+        default=0,
+        metadata={"description": "Batched SPSA: rays walked per step (one parallel batch). 0 = 2*d_flat (the width of an SA step; fixed, so a run does not depend on the machine's core count)."},
+    )
+    SPSA_PAIRS: int = field(
+        default=0,
+        metadata={"description": "Batched SPSA: perturbation pairs per step (2 rays each); the rest of the batch are line-search points. 0 = a quarter of the batch (at least 1). The first step of a seed has no search direction yet and spends the whole batch on pairs."},
+    )
+    SPSA_PROBE_PIXELS: float = field(
+        default=1.5,
+        metadata={"description": "Batched SPSA: perturbation size in lattice pixels (one pixel = the angle 1/|z| of a ±1 step at the current ray length |z|)."},
+    )
+    SPSA_MOMENTUM: float = field(
+        default=0.5,
+        metadata={"description": "Batched SPSA: weight of the previous search direction when the new normalised gradient is averaged in (0 = the latest gradient only)."},
+    )
+    SPSA_PATIENCE: int = field(
+        default=2,
+        metadata={"description": "Batched SPSA: steps without a gain at the smallest radius before the resolution is doubled (z -> 2z) or, at the length cap, the local maximum is certified and the search restarts."},
+    )
+    SPSA_WALK_BUDGET: int = field(
+        default=1200,
+        metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
+    )
+    SPSA_RESTART_RESERVOIR: int = field(
+        default=200,
+        metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},
+    )
 
     # ============================== Raycaster settings ==============================
     MAX_TRAJECTORY_LENGTH: int = field(

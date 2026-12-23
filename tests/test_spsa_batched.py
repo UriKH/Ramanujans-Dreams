@@ -212,11 +212,16 @@ class TestBatched:
         _install(monkeypatch, land)
         syms = list(cmf3.matrices.keys())
         _reservoir(monkeypatch, syms, [[7, 0, 1], [0, 7, 1]])
+        from dreamer.search.methods.flatland.evaluator import flatland_trajectory_key
         start = ["0", "0", "0"]
-        rows = {
-            "t1": {"e": {"direction": [3, 1, 1], "delta": -0.9, "identified": True, "start_point": start}},
-            "t2": {"e": {"direction": [1, 2, 3], "delta": -0.1, "identified": True, "start_point": start}},
-        }
+
+        def row(direction, delta):
+            z = geom.to_flatland(Position(dict(zip(syms, direction))))
+            _, tid, _ = flatland_trajectory_key(z, geom=geom, shard=shard3, start=shard3.get_interior_point(),
+                                                shard_id="sid", shard_encoding_str="")
+            return tid, {"e": {"direction": direction, "delta": delta, "identified": True, "start_point": start}}
+
+        rows = dict([row([3, 1, 1], -0.9), row([1, 2, 3], -0.1)])
         _cfg(monkeypatch, SPSA_WALK_BUDGET=200)
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False), seed_rows=rows)
         seeds = m.diagnostics["seeds"]

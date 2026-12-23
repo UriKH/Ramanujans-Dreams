@@ -72,7 +72,9 @@ from dreamer.extraction.shard import Shard
 from dreamer.search.methods.flatland.discrete_local_max import discrete_hill_climb
 from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
-from dreamer.search.methods.flatland.seed import resolve_injected_seed
+from dreamer.search.methods.flatland.discrete_local_max import primitive_ray_key
+from dreamer.search.methods.flatland.seed import resolve_injected_seed, stored_seed_candidates
+from dreamer.search.methods.gradient_ascent.spsa_batched import batched_spsa_ascent
 from dreamer.search.methods.gradient_ascent.lattice import snap_to_trajectory
 from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.constants.constant import Constant
@@ -165,6 +167,7 @@ class HybridSPSASearch(SearchMethod):
         pool=None,
         initial_trajectory: Optional[Position] = None,
         stats=None,
+        seed_trajectories: Optional[dict] = None,
     ) -> None:
         """
         Run the hybrid SPSA + Adam ascent for a single constant, then the discrete ±1 hill-climb. Sets
@@ -192,9 +195,16 @@ class HybridSPSASearch(SearchMethod):
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
+        :param seed_trajectories: Batched mode only: rows ``{trajectory_id: {constant: record}}`` whose identified
+            trajectories are the restart seeds (best objective first); ``None`` = the rows in *seen_trajectories*
+            when the run starts (the analysis rows).
         :raises NoInitialIdentification: If no valid initial trajectory is given and no reservoir seed identifies
             *constant*.
+        :raises ValueError: If ``SPSA_MODE`` is neither ``'batched'`` nor ``'classic'``.
         """
+        mode = search_config.SPSA_MODE
+        if mode not in ("batched", "classic"):
+            raise ValueError(f"SPSA_MODE must be 'batched' or 'classic', got {mode!r}")
         if handler_cache is None:
             handler_cache = make_handler_cache()
 
@@ -226,6 +236,13 @@ class HybridSPSASearch(SearchMethod):
 
         cfg = search_config
         max_norm = cfg.SEARCH_MAX_TRAJ_LEN
+        self.best_trajectory = None
+        self.diagnostics = {}
+
+        if mode == "batched":
+            self._run_batched(eval_ctx, geom, shard, shard_id, constant, initial_trajectory, pool,
+                              seed_trajectories)
+            return
 
         # --- Lattice "pixel size": the smallest angle that can flip a length-≤L
         # trajectory to a distinct integer direction (sin θ ≈ 1/L²).  Both the
@@ -374,6 +391,84 @@ class HybridSPSASearch(SearchMethod):
         best_delta = max(best_delta, cur_delta)
 
         self.best_delta = best_delta
+        self.best_trajectory = cur_z
+
+    # ------------------------------------------------------------------
+    # Batched mode (R88)
+    # ------------------------------------------------------------------
+
+    def _run_batched(self, eval_ctx, geom, shard, shard_id, constant, initial_trajectory, pool,
+                     seed_trajectories) -> None:
+        """
+        ``SPSA_MODE='batched'``: run :func:`batched_spsa_ascent` over the seed queue — the injected trajectory (when
+        valid), the stored identified rows (best objective first), then ``SPSA_RESTART_RESERVOIR`` sampler trajectories
+        (shortest first); rays already used as a seed or visited as a position are skipped, a seed that does not
+        identify is skipped (its walk counts).  Sets ``best_delta``, ``best_trajectory``, ``macro_steps`` and
+        ``diagnostics`` (steps, restarts, walks, end reason, seeds used).
+
+        :param eval_ctx: Evaluation context.
+        :param geom: Flatland geometry.
+        :param shard: The shard.
+        :param shard_id: Structural shard id.
+        :param constant: The constant.
+        :param initial_trajectory: Injected seed or ``None`` (the shard's ``selected_trajectory`` is used then).
+        :param pool: The shard's eval pool or ``None``.
+        :param seed_trajectories: Stored rows for the seed queue, or ``None`` (= *seen_trajectories* now).
+        :raises NoInitialIdentification: If no seed candidate identifies *constant*.
+        """
+        rows = eval_ctx["seen_trajectories"] if seed_trajectories is None else seed_trajectories
+        stored = stored_seed_candidates(geom, eval_ctx, constant, rows)
+        visited: set = set()
+        if initial_trajectory is None:
+            initial_trajectory = getattr(shard, "selected_trajectory", None)
+        injected = resolve_injected_seed(
+            geom, initial_trajectory, shard_id, constant,
+            identify_fn=lambda z: evaluate_in_flatland(z, **eval_ctx)[1],
+        )
+
+        def reservoir():
+            trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
+                search_config.SPSA_RESTART_RESERVOIR)
+            ranked = sorted(((float(np.linalg.norm([float(t[s]) for s in geom.symbols])), i, t)
+                             for i, t in enumerate(trajectories)), key=lambda x: (x[0], x[1]))
+            for _, _, t in ranked:
+                yield geom.to_flatland(t)
+
+        def candidates():
+            if injected is not None:
+                yield injected
+            yield from stored
+            yield from reservoir()
+
+        def seeds():
+            for z in candidates():
+                if not np.any(z) or not geom.is_inside(z):
+                    continue
+                key = primitive_ray_key(z, geom)
+                if key in visited:
+                    continue
+                delta, identified = evaluate_in_flatland(z, **eval_ctx)
+                visited.add(key)
+                if identified and np.isfinite(delta):
+                    yield z, float(delta)
+
+        result = batched_spsa_ascent(
+            geom=geom, eval_ctx=eval_ctx, seeds=seeds(), rng=self._rng, visited=visited, pool=pool,
+            label=f"shard {shard_id}, constant {constant.name}",
+        )
+        if result.best_z is None:
+            raise NoInitialIdentification(shard_id, constant)
+        self.best_delta = result.best_delta
+        self.best_trajectory = result.best_z
+        self.macro_steps = result.steps
+        self.used_discrete_fallback = False
+        self.diagnostics = dict(steps=result.steps, restarts=result.restarts, walks=result.walks,
+                                end=result.end, seeds=result.seeds)
+        Logger(
+            f"Batched SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
+            f"{result.walks} walks, {result.steps} steps, {result.restarts} restarts, end={result.end}.",
+            Logger.Levels.info,
+        ).log()
 
     # ------------------------------------------------------------------
     # Macro-navigation internals (SPSA)
