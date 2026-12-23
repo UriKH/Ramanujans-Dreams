@@ -62,7 +62,9 @@ kept score range and the best score among the cut ties. The tied climbs run toge
 share one walk cache, so no ray is walked twice. `config.search.MICRO_CLIMB_SCHEDULE` chooses how they share the
 pool: `'async'` (default) lets each climb take its next step as soon as its own walks are back, and a ray that
 another climb is already walking is joined, not walked again; `'rounds'` batches the candidates of all climbs per
-round and waits for the slowest walk of the round. Both give the same moves and results. Climbs that reach the same
+round and waits for the slowest walk of the round. Both give the same moves, results and rows; under `'async'` the
+micro-climb's rows are appended as their walks finish, so their order in the JSONL depends on timing (`'rounds'`
+writes byte-identical files run to run). Climbs that reach the same
 ±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
 climbing each tie on its own, whichever climb got there first.
 

@@ -357,7 +357,9 @@ class SearchConfig(Configurable):
                   "'rounds': every round batches the candidates of all active climbs and waits for the slowest "
                   "walk of the round. 'async': each climb takes its next step as soon as its own candidates are "
                   "scored, so no climb waits for another climb's walks. Both give the same moves and results "
-                  "(merged climbs included) and walk each ray once; only the wall time differs. Default 'async': "
+                  "(merged climbs included) and walk each ray once; only the wall time and the order of the micro-climb's "
+                  "rows in the shard JSONL differ ('async' writes each row when its walk finishes, so that order "
+                  "depends on timing; 'rounds' gives byte-identical files run to run). Default 'async': "
                   "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
                   "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
                   "end of each round), and was never slower in total."},
