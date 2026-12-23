@@ -25,12 +25,12 @@ the target constant. Analysis is the cheap triage pass:
    trajectory **identified** the constant (identification pipeline: LLL by default, see
    `config.identification`), the limit, and the p/q
    convergent vectors. These are computed for *every* constant bound to the shard
-   in a single shared walk, at the analysis stage's own identification depth
-   (`config.analysis.IDENTIFICATION_DEPTH_LADDER`, default fit depth 600 → δ at
-   750, and `IDENTIFICATION_REQUIRED_DIGITS`, default 600; R85) — shallower than
-   the search (fit 800 → δ at 1000), since analysis only ranks shards. The stage
-   sets these on the `identification` section while it runs and restores the
-   search values afterwards (also on an error).
+   in a single shared walk, at the analysis stage's identification depth
+   (`config.analysis.IDENTIFICATION_DEPTH_LADDER` and
+   `IDENTIFICATION_REQUIRED_DIGITS`; R85). Both default to `None` = the search's
+   values (fit 800 → δ at 1000), so the search reuses the analysis rows. When set,
+   the stage puts them on the `identification` section while it runs and restores
+   the search values afterwards (also on an error).
 3. **Filter**: a shard is discarded if the fraction of its sampled trajectories
    that identify the constant falls below `config.analysis.IDENTIFY_THRESHOLD`
    (`-1` disables filtering).
@@ -43,10 +43,10 @@ Every analysed trajectory is one JSON line in a per-shard `<shard_id>.jsonl`
 file. By default analysis writes into the **same** store the search stage uses
 (`config.system.EXPORT_SEARCH_RESULTS`), so its Tier-1 records are already on
 disk and **re-used** by the time search runs — when both stages identify at the
-same depth. At the default (lower) analysis depth the rows carry another Tier-1
-fingerprint, so the search **recomputes** the trajectories it samples again
-(accurate δ for the search); set both analysis depth knobs to `None` to share the
-rows as before. Set `config.analysis.STORE_TRAJECTORIES_SEPARATELY = True` to keep the analysis
+same depth, which is the default. With a separate analysis depth set
+(`config.analysis.IDENTIFICATION_*`) the rows carry another Tier-1 fingerprint,
+so the search **recomputes** the trajectories it samples again (accurate δ for
+the search). Set `config.analysis.STORE_TRAJECTORIES_SEPARATELY = True` to keep the analysis
 records in their own store (`EXPORT_ANALYSIS_RESULTS`); the search stage still
 seeds its cache from there, so cross-stage reuse is preserved either way.
 

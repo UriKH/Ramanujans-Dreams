@@ -297,8 +297,8 @@ receive it by pickling.
 | `extraction.TRAJECTORY_CONSTRAINTS` | `None` | Fix the ratio of some direction coordinates, e.g. `{'x0': 12, 'y1': 28}`. |
 | `analysis.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | Trajectories analysis samples in the **whole** direction space of that dimension; each shard gets its share (below). |
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
-| `analysis.IDENTIFICATION_DEPTH_LADDER` | `(600, 1200, 2400)` | Fit depths of the analysis stage only (δ at 750); it only ranks shards. `None` = the search's ladder. |
-| `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `600` | Digits a formula must hold during the analysis stage. `None` = the search's value. |
+| `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
