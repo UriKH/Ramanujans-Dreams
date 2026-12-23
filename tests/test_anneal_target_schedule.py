@@ -98,6 +98,13 @@ class TestTargetTemperature:
             T = _target_temp(down, walks=walks, budget=100, p0=0.5, p_end=0.01, window=100, T0=1.0)
             assert math.exp(-0.2 / T) == pytest.approx(p)
 
+    def test_power_keeps_it_hot_longer(self):
+        """With power k, p = p0 (p_end/p0)^((walks/budget)^k): the same ends, hotter in between (two-phase)."""
+        down = [0.2]
+        for walks, p in ((0, 0.9), (50, 0.9 * (0.01 / 0.9) ** (0.5 ** 4)), (100, 0.01)):
+            T = _target_temp(down, walks=walks, budget=100, p0=0.9, p_end=0.01, window=100, T0=1.0, power=4)
+            assert math.exp(-0.2 / T) == pytest.approx(p)
+
     def test_window_uses_the_last_moves_only(self):
         """Only the last *window* worsening moves count: the scale follows the current region and resolution."""
         T = _target_temp([5.0, 5.0, 5.0, 0.1, 0.1], walks=0, budget=100, p0=0.5, p_end=0.01, window=2, T0=1.0)
