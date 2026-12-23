@@ -509,6 +509,14 @@ class SearchConfig(Configurable):
         default=0,
         metadata={"description": "Batched SPSA: random ±1 moves added to each kick realisation."},
     )
+    SPSA_CONCURRENT_SHARDS: int = field(
+        default=0,
+        metadata={"description": "Hybrid SPSA: shards searched at the same time, each in its own process with its own eval pool (the SA shard concurrency, see ANNEAL_CONCURRENT_SHARDS). 0 = auto: min(#shards, cores // workers per shard, what memory allows); 1 = one shard after another. Every shard's rows are the same either way."},
+    )
+    SPSA_WORKERS_PER_SHARD: int = field(
+        default=0,
+        metadata={"description": "Hybrid SPSA: workers per shard process when shards run concurrently. 0 = max(D+1, cores // #shards), as ANNEAL_WORKERS_PER_SHARD. A batched step walks SPSA_BATCH_SIZE (2*d_flat) rays, so more workers than that per shard idle."},
+    )
     SPSA_RESTART_RESERVOIR: int = field(
         default=200,
         metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},

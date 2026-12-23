@@ -159,7 +159,7 @@ The largest category. Shared knobs plus one block per optimiser
 | `ANNEAL_*` | Simulated-Annealing knobs. `ANNEAL_LOOKAHEAD` (`auto`/`on`/`off`) speculatively pre-walks the next step's candidate neighbourhoods on idle eval workers — same search path and rows; fills both the workers a step does not use and those idle while the step waits for its slowest walk (`auto` = the pool may run more than d_flat workers). |
 | `ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE` | Shards searched at once by simulated annealing (0 = auto: min(#shards, cores × `ANNEAL_OVERSUBSCRIBE` // workers per shard, shard processes that fit in memory); 1 = one after another) and workers per shard process (0 = max(D + 1, cores // #shards): one shard gains little from many workers, so many shards get small pools and more run at once). `ANNEAL_OVERSUBSCRIBE` > 1 runs more workers than cores so the cores one shard leaves idle are used (default 1.25: fastest measured, together with `ANNEAL_LOOKAHEAD` on; ~20 % more memory). Each shard process gets its share of `TOTAL_CORES` and of the memory budget (`MEMORY_LIMIT_MB`). Results per shard are unchanged (up to the known order effect of the shard's (p, q) form cache). |
 | `GRAD_*` | Gradient-Ascent knobs. |
-| `SPSA_*` | Hybrid SPSA + Adam knobs. |
+| `SPSA_*` | Hybrid SPSA knobs: `SPSA_MODE` (`'batched'` default / `'classic'`); batched: `SPSA_BATCH_SIZE`, `SPSA_PAIRS`, `SPSA_PROBE_PIXELS`, `SPSA_MOMENTUM`, `SPSA_PATIENCE`, `SPSA_WALK_BUDGET`, `SPSA_KICKS`, `SPSA_KICK_LO`, `SPSA_KICK_MOVES`, `SPSA_RESTART_RESERVOIR`; classic: `SPSA_C0`, `SPSA_GAMMA`, `SPSA_LR`, Adam moments, `SPSA_LOOP_WINDOW`, `SPSA_PROBE_RETRIES`, `SPSA_RESERVOIR_SIZE`. |
 
 ## `identification`
 

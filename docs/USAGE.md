@@ -240,7 +240,7 @@ How RD treats a seed:
 |----------|--------|-------------|
 | `SearcherModV1` | "hedgehog": sample many directions in each shard | The default; broad coverage. |
 | `SimulatedAnnealingMod` | simulated annealing over directions | Climbing δ in large shards; runs several shards at once. |
-| `HybridSPSAMod` | stochastic gradient (SPSA + Adam) | High-dimensional shards. |
+| `HybridSPSAMod` | stochastic gradient (batched SPSA with restarts; `SPSA_MODE='classic'` = SPSA + Adam) | High-dimensional shards. |
 | `GeneticSearchModV2` | genetic algorithm | An alternative climber. |
 | `SmallAngleSearchMod`, `GradientAscentMod` | — | Deprecated; kept for old runs. |
 

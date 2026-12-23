@@ -524,7 +524,8 @@ that hold a real direction $\mathbf y\in\R^{\chsdflat}$, estimate a gradient, an
 (\cref{sec:search-flatland}). On the lattice the function they actually see, $\chsJ_c(\operatorname{snap}(\mathbf y))$,
 is piecewise constant, so all of them stop on lattice-based criteria and finish with the Phase-A climb of
 \cref{sec:search-microclimb}. All three methods of this section seed from the reservoir only (the shortest identifying
-sample, or an injected seed), not from the stored rows as SA does.
+sample, or an injected seed), not from the stored rows as SA does --- except batched SPSA, which seeds from the stored
+rows first.
 
 \subsection{Gradient ascent (deprecated)}
 \begin{enumerate}
@@ -603,6 +604,42 @@ $\|\mathbf y\|$ times smaller than intended and the stall test compare a length 
 \end{remark}
 \impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._apply_step}
 
+\subsection{Batched SPSA (\code{SPSA_MODE}\,=\,\code{'batched'}, the default)}
+The loop above (\code{SPSA_MODE}\,=\,\code{'classic'}) walks one ray at a time, its first Adam step turns the
+direction by $\approx\eta\sqrt{\chsdflat}$ radians whatever $\hat g$ is (measured 0.4--1.15 rad on the six-dimensional
+Feynman kite), and it ends at the first unidentified ray: on the kite after 1--3 steps and 2--90 walks, below the best
+$\delta$ of simulated annealing on every shard measured (R88). The batched mode keeps the SPSA estimate but changes the
+rest.
+
+\emph{One step = one parallel batch} of $B$ rays (\code{SPSA_BATCH_SIZE}, $0\mapsto 2\chsdflat$, the width of an SA step,
+fixed so that a run does not depend on the core count). With $\mathbf z$ the current lattice vector, $\mathbf u=\mathbf
+z/\|\mathbf z\|$ and the \emph{pixel} $p=1/\|\mathbf z\|$ (the angle of one lattice step at that length), the batch holds
+$q$ perturbation pairs $\operatorname{snap}_\ell(\mathbf u\pm c\,\boldsymbol\Delta_j)$, $\boldsymbol\Delta_j\in\{\pm1\}^{\chsdflat}/
+\sqrt{\chsdflat}$, $c=$ \code{SPSA_PROBE_PIXELS}$\cdot p$ ($q=$ \code{SPSA_PAIRS}, $0\mapsto\lfloor B/4\rfloor$), and
+$B-2q$ line-search points $\operatorname{snap}_\ell(\mathbf u+r\,2^{i}p\,\mathbf m)$, $i=0,\dots,B-2q-1$, along the search
+direction $\mathbf m$. $\operatorname{snap}_\ell$ is the snapping of \cref{sec:search-flatland} with the length cap $\ell$ of the \emph{current}
+vector (its unreduced length), not the global cap, so the search works at the resolution of its seed and refines it only
+when needed. The pairs give the averaged estimate $\bar g=\frac1{n}\sum_j\frac{\chsJ^+_j-\chsJ^-_j}{2c}\boldsymbol\Delta_j$
+over the $n$ pairs whose two probes identified, and $\mathbf m\gets\operatorname{unit}(\beta\mathbf m+(1-\beta)\,
+\bar g/\|\bar g\|)$ ($\beta=$ \code{SPSA_MOMENTUM}; the first step has no $\mathbf m$ and spends the batch on pairs). The
+step moves to the best identified ray of the batch (probe or line point) when it beats the current score by more than
+\code{SPSA_IMPROVE_FALLBACK}; $r$ doubles when the farthest line point won and halves when a probe won. Unidentified rays
+are never moved to. After \code{SPSA_PATIENCE} steps without a gain at $r=1$ the vector is doubled ($\mathbf z\gets
+2\mathbf z$, same ray, half the pixel) while $2\mathbf z$ stays within \code{SEARCH_MAX_TRAJ_LEN}; at the finest
+resolution the Phase-A climb certifies a $\pm1$ local maximum.
+
+\emph{Restarts.} After each local maximum the search makes up to \code{SPSA_KICKS} \emph{kick batches}: $B$ other
+rational approximations of the best direction, $\operatorname{round}(t\,\mathbf p^*)$ with $\mathbf p^*$ the best
+primitive vector and $t\|\mathbf p^*\|$ uniform in $[\,$\code{SPSA_KICK_LO}$\cdot\|\mathbf p^*\|,L]$, walked as one
+batch; a local search starts from the best identified one even when it is worse (on the kite the best rays lie on a
+narrow ridge on a cone wall that $\pm1$ moves cannot follow, and other approximations of the best direction land on
+other ridge points; the same device as SA's kicks). The kick count is reset when a local search raises the best score.
+Then the next seed: the shard's stored identified rows, best first (as SA's seeds), then \code{SPSA_RESTART_RESERVOIR}
+sampler trajectories, shortest first; rays already visited are skipped. The run ends after \code{SPSA_WALK_BUDGET}
+distinct rays (checked between steps) or when the seeds run out.
+\impl{dreamer/search/methods/gradient_ascent/spsa_batched.py::batched_spsa_ascent}
+\impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._run_batched}
+
 \subsection{Small-angle search (deprecated)}
 The oldest optimiser, a steepest-move climb on the orthogonal neighbours. From a seed (the first identifying reservoir
 sample by $\ell_2$ length, out of \code{SA_RESERVOIR_SIZE}, or an injected seed) it repeats up to \code{SA_MAX_DEPTH}
@@ -647,7 +684,14 @@ Knob (\code{config.search}) & Default & Role\\
 \code{SPSA_LOOP_WINDOW} & 10 & history length for loop detection\\
 \code{SPSA_PROBE_RETRIES} & 4 & fresh $\boldsymbol\Delta$ draws per step\\
 \code{SPSA_IMPROVE_FALLBACK} & $10^{-5}$ & gain threshold of the final climb\\
-\code{SPSA_RESERVOIR_SIZE} & 10 & reservoir samples for the seed\\
+\code{SPSA_RESERVOIR_SIZE} & 10 & classic: reservoir samples for the seed\\
+\code{SPSA_MODE} & \code{'batched'} & \code{'batched'} or \code{'classic'}\\
+\code{SPSA_BATCH_SIZE}, \code{SPSA_PAIRS} & 0, 0 & batched: rays per step ($2\chsdflat$), pairs ($\lfloor B/4\rfloor$)\\
+\code{SPSA_PROBE_PIXELS}, \code{SPSA_MOMENTUM} & 1.5, 0.5 & batched: probe size in pixels, direction averaging\\
+\code{SPSA_PATIENCE} & 2 & batched: steps without gain before refining\\
+\code{SPSA_WALK_BUDGET} & 1200 & batched: distinct rays per shard and constant\\
+\code{SPSA_KICKS}, \code{SPSA_KICK_LO}, \code{SPSA_KICK_MOVES} & 2, 0.25, 0 & batched: kick batches, shortest kick, extra moves\\
+\code{SPSA_RESTART_RESERVOIR} & 200 & batched: reservoir samples for restarts\\
 \midrule
 \code{SA_MAX_DEPTH} & 50 & small angle: maximum moves\\
 \code{SA_IMPROVE_THRESHOLD} & $10^{-3}$ & small angle: gain that counts\\
