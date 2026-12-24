@@ -25,8 +25,8 @@ its checks and what each rule rests on are described in `pipeline.py` (module do
 |---|---|
 | `identified` | a form passed every check; δ is read at the held-out depth |
 | `rational target` | refused: a rational target admits fake forms |
-| `walk failed` | the walk could not be computed (e.g. a pole at the start whose exact limit cannot be decided, `PrefixUndecided`) |
-| `frozen walk` | the walk returns the same point at every depth: the columns do not move, or (R90) the start is a pole whose exact limit through it has rank ≤ 1, or the exact walk product has rank ≤ 1 so no column can be read. The handler logs one `frozen_walk` warning event with the pole step(s) or depth, the rank, and for a pole start the suggestion start + direction |
+| `walk failed` | the walk could not be computed (e.g. a pole at the start whose exact limit cannot be decided, `PrefixUndecided`). When the failure is at a pole near the start the handler logs one `start_unwalkable` warning event (R93) with the reason and the nearest start on the ray that walks |
+| `frozen walk` | the walk returns the same point at every depth: the columns do not move, or (R90) the start is a pole whose exact limit through it has rank ≤ 1, or the exact walk product has rank ≤ 1 so no column can be read. The handler logs one `frozen_walk` warning event with the pole step(s) or depth, the rank, and the nearest start on the ray that walks, start + k·direction with k ≤ `walk_start.MAX_SUGGEST_STEPS` = 3, checked by a short exact walk of the trajectory's own M(n + k) (R93; the start is never moved) |
 | `not converging` | no candidate form converges on the walk's columns |
 | `sub-exponential convergence (top eigenvalue tie)` | the top Poincaré roots tie: δ → −1 |
 | `no form` | no significant form was found |
