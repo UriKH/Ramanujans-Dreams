@@ -903,7 +903,12 @@ def test_micro_climb_batches_use_borrowed_workers(tmp_path, monkeypatch, schedul
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", False)
     run_annealing_shard(shard, [l2], True)                    # rows to climb from (no elastic client installed)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)
-    monkeypatch.setattr(mcf, "_TIE_DECIMALS", 0)              # several ties → a wide first batch
+    # several ties -> a wide first batch: round to 0 decimals (R94 config knobs; the module constant before R94)
+    if hasattr(config.search, "MICRO_CLIMB_TIE_BAND"):
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_TIE_BAND", None)
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_TIE_DECIMALS", 0)
+    else:
+        monkeypatch.setattr(mcf, "_TIE_DECIMALS", 0)
 
     b = ec.SpareCoreBudget(slots=3, cores_per_slot=2)
     b.open("me")
