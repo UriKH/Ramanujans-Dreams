@@ -164,3 +164,89 @@ class TestMicroClimbBand:
             cmf_id="", shard_id="sid", shard_encoding_str="", output_path=str(path),
         )
         assert sorted(climbed) == [(1, 3), (3, 1)]
+
+
+# ---------------------------------------------------------------------------
+# Extension approved 2026-12-24 ("Great, please do."): post-run consumers, shard_forms merge, identified-only best
+# ---------------------------------------------------------------------------
+
+def form_row(shard, tid, direction, delta, p, q, fresh=True, **extra):
+    r = row(shard, tid, direction, delta, fresh=fresh)
+    r.update(p_vector=list(p), q_vector=list(q), delta_depth=1000, identify_digits=900.0, cmf_id="c", **extra)
+    return r
+
+
+class TestFreshRowsHelper:
+    def test_keeps_only_fresh_rows(self, shard):
+        from dreamer.utils.storage.trajectory_attributes import fresh_rows
+        merged = {"a": {"e": row(shard, "a", (3, 1), 0.2)}, "old": {"e": row(shard, "old", (2, 1), 0.9, fresh=False)}}
+        assert fresh_rows(merged, shard) == {"a": merged["a"]}
+
+
+class TestSystemBestIdentifiedOnly:
+    def test_unidentified_row_left_out(self, tmp_path, monkeypatch, shard):
+        """Like the micro-climb: the best line takes identified rows only."""
+        rows = [row(shard, "u", (2, 1), 0.9, identified=False), row(shard, "b", (1, 3), 0.39)]
+        rec, value = best_record(tmp_path, monkeypatch, shard, rows)
+        assert rec["trajectory_id"] == "b" and value == pytest.approx(0.39)
+
+
+class TestShardFormsMerge:
+    def test_later_patch_line_does_not_hide_the_form(self, tmp_path, shard):
+        """A later patch line of the same row without identified / p_vector (e.g. a Tier-3 patch) is merged into the
+        row, as the docstring says, so the row's form is still offered."""
+        from dreamer.search.searchers.shard_consolidation import shard_forms
+        path = tmp_path / "s.jsonl"
+        write(path, [form_row(shard, "a", (3, 1), 0.3, (1, 2), (3, 4)), form_row(shard, "b", (1, 3), 0.1, (5, 6), (7, 9)),
+                     {"trajectory_id": "a", "constant": "e", "relation": "x", "fingerprints": {"relation": "f"}}])
+        assert shard_forms(str(path))["e"] == [((1, 2), (3, 4)), ((5, 6), (7, 9))]
+
+
+class TestVerifyFormsFreshOnly:
+    def test_stage_offers_only_fresh_rows(self, tmp_path, monkeypatch, shard):
+        """The form self-check picks each form's best row among fresh rows: a stale row is not verified."""
+        from dreamer.post_process import tier3_post_process_mod as mod
+        import dreamer.post_process.verify_forms as vf
+        path = tmp_path / "s.jsonl"
+        write(path, [form_row(shard, "old", (2, 1), 0.9, (1, 2), (3, 4), fresh=False),
+                     form_row(shard, "a", (3, 1), 0.2, (1, 2), (3, 4))])
+        seen_ids = []
+
+        def capture(merged):
+            seen_ids.extend(sorted(merged))
+            return []
+        monkeypatch.setattr(vf, "rows_to_verify", capture)
+        stage = mod.Tier3PostProcessModV1.__new__(mod.Tier3PostProcessModV1)
+        stage._cmf_lookup = {}
+        monkeypatch.setattr(stage, "_shard_files", lambda: [(str(path), shard)])
+        stage._verify_forms_stage()
+        assert seen_ids == ["a"]
+
+
+class TestTopNFreshOnly:
+    def test_stale_row_not_in_top_n(self, tmp_path, monkeypatch, shard):
+        from dreamer.post_process.tier3_post_process_mod import Tier3PostProcessModV1
+        from dreamer.utils.storage.predicate_specs import parse_predicate_spec
+        from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+        _, sid, _ = derive_cmf_and_shard_ids(shard)
+        write(tmp_path / f"{sid}.jsonl", [row(shard, "old", (2, 1), 0.9, fresh=False), row(shard, "a", (3, 1), 0.2),
+                                          row(shard, "b", (1, 3), 0.1)])
+        mod = Tier3PostProcessModV1({_ConstE(): [shard]})
+        sel = parse_predicate_spec("top 1 highest delta in shard")
+        assert mod._compute_top_n_sets([sel])[sel.key] == {"a"}
+
+
+class TestGrapherFreshOnly:
+    def test_best_record_and_deltas_from_fresh_rows(self, tmp_path, monkeypatch, shard):
+        from dreamer.graphing.grapher import Grapher
+        from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+        _, sid, _ = derive_cmf_and_shard_ids(shard)
+        write(tmp_path / f"{sid}.jsonl", [row(shard, "old", (2, 1), 0.9, fresh=False), row(shard, "a", (3, 1), 0.2)])
+        g = Grapher({_ConstE(): [shard]})
+        (grp,) = g._group().values()
+        value, rec = g._best_record(grp["shards"], "e")
+        assert rec["trajectory_id"] == "a" and value == pytest.approx(0.2)
+        (_enc, path), = grp["shards"]
+        assert g._shard_deltas(path, "e") == [pytest.approx(0.2)]
