@@ -5,7 +5,7 @@ same as in a one-after-another run.  Real walks on 2F1(-1) log 2 shards with the
 from dreamer.configs import config
 from dreamer.configs.system import sys_config
 
-from tests.test_sa_concurrent_shards import _log2_shards
+from test_sa_concurrent_shards import _log2_shards  # noqa: E402  (pytest puts tests/ on sys.path)
 
 
 def test_spsa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatch):
