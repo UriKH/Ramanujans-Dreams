@@ -43,6 +43,13 @@ def _seen(*rows):
     return out
 
 
+@pytest.fixture(autouse=True)
+def _run_id(monkeypatch):
+    """This run's id: deep re-walk records and patches of another run are ignored."""
+    from dreamer.configs.system import sys_config
+    monkeypatch.setattr(sys_config, "RUN_ID", "run1")
+
+
 class FakeClock:
     """A clock that advances only when a fake walk step says so."""
 
@@ -315,6 +322,11 @@ class TestSummary:
         self._record(tmp_path, "old")
         assert dr.render_deep_rewalk_section(str(tmp_path), {"log-2": {"new"}}) == ""
 
+    def test_records_of_another_run_are_left_out(self, tmp_path):
+        """Audit D4: a record written by another run (or attempt) is not this run's decision."""
+        self._record(tmp_path, "s1", run_id="an-older-run")
+        assert dr.render_deep_rewalk_section(str(tmp_path)) == ""
+
     def test_summary_markdown_has_the_section(self, tmp_path):
         from dreamer.utils.storage.summary import build_summary_markdown
         (tmp_path / "s1.jsonl").write_text(json.dumps(_row("s1__a", 0.3051, const="log-2")) + "\n")
@@ -453,11 +465,11 @@ class TestHeadline:
             rows += [{"trajectory_id": "s1__a", "constant": self.C, "deep_delta": 0.3001,
                       "deep_delta_depths": [1000, 2000, 4000], "deep_delta_values": [0.3051, 0.2990, 0.2962],
                       "deep_delta_ladder": [[1000, 0.3051], [2000, 0.2990], [4000, 0.2962]],
-                      "deep_rewalk_pick": False},
+                      "deep_rewalk_pick": False, "deep_run_id": "run1", "deep_base": dr.deep_stamp(rows[0])},
                      {"trajectory_id": "s1__b", "constant": self.C, "deep_delta": 0.3033,
                       "deep_delta_depths": [1000, 2000, 4000], "deep_delta_values": [0.3030, 0.3033, 0.3036],
                       "deep_delta_ladder": [[1000, 0.3030], [2000, 0.3033], [4000, 0.3036]],
-                      "deep_rewalk_pick": True}]
+                      "deep_rewalk_pick": True, "deep_run_id": "run1", "deep_base": dr.deep_stamp(rows[1])}]
         (tmp_path / "s1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         (tmp_path / "s2.jsonl").write_text(json.dumps(_row("s2__c", other_delta, direction=(1, 1), const=self.C))
                                            + "\n")
@@ -725,3 +737,96 @@ class TestShardRewalkState:
         (d2,) = self._run(1000.0)
         assert d2["status"] == "skipped" and d2["reason"] == "clear_winner"
         assert not any(r.get("deep_rewalk_pick") is True for r in self._rows().values())
+
+
+class TestDeepFieldsBelongToTheirRowAndRun:
+    """Audit finding 7, rest (R102, user: "Fix all bugs"): the deep fields of a row are shown only for the row they
+    were measured on — not after a later Tier-1 recompute or a form patch of that row — and only for this run's
+    decision (records and patches carry the run id)."""
+
+    C = "log-2"
+
+    @pytest.fixture(autouse=True)
+    def on(self, monkeypatch):
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+
+    def _seen(self, tmp_path, *extra):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        TestHeadline()._write(tmp_path)
+        if extra:
+            with open(tmp_path / "s1.jsonl", "a") as fh:
+                for r in extra:
+                    fh.write(json.dumps(r) + "\n")
+        return load_seen_trajectories(str(tmp_path / "s1.jsonl"))
+
+    def test_valid_as_written(self, tmp_path):
+        seen = self._seen(tmp_path)
+        assert dr.deep_fields_valid(seen["s1__b"][self.C])
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen)["row"]["trajectory_id"] == "s1__b"
+
+    def test_a_recompute_of_the_row_invalidates_its_deep_fields(self, tmp_path):
+        recomputed = _row("s1__b", 0.3029, p=(5, 6), q=(7, 8), direction=(2, 1), const=self.C,
+                          config_fingerprint="a-newer-setting")
+        seen = self._seen(tmp_path, recomputed)
+        assert not dr.deep_fields_valid(seen["s1__b"][self.C])
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen) is None
+
+    def test_a_new_form_on_the_row_invalidates_its_deep_fields(self, tmp_path):
+        form_patch = {"trajectory_id": "s1__b", "constant": self.C, "p_vector": [10, 12], "q_vector": [14, 16],
+                      "delta": 0.3031}
+        seen = self._seen(tmp_path, form_patch)
+        assert not dr.deep_fields_valid(seen["s1__b"][self.C])
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen) is None
+
+    def test_a_record_of_another_run_gives_no_pick(self, tmp_path, monkeypatch):
+        from dreamer.configs.system import sys_config
+        seen = self._seen(tmp_path)
+        monkeypatch.setattr(sys_config, "RUN_ID", "a-later-run")
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen) is None
+
+    def test_a_patch_of_another_run_gives_no_pick(self, tmp_path):
+        seen = self._seen(tmp_path, {"trajectory_id": "s1__b", "constant": self.C, "deep_run_id": "other"})
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen) is None
+
+
+class TestShardWritesStampAndRunId(TestShardRewalkState):
+    """The shard step writes the stamp and the run id; a resume in a new run re-stamps the kept decision."""
+
+    test_stale_and_orphan_rows_are_not_finalists = None
+    test_resume_keeps_the_search_seconds_and_the_deeper_result = None
+    test_resume_with_new_finalists_has_the_shards_budget = None
+    test_one_pick_per_constant = None
+    test_a_skipped_shard_keeps_no_old_pick = None
+
+    def _two(self):
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+
+    def test_patches_carry_the_stamp_and_the_run_id(self):
+        self._two()
+        self._run(1000.0)
+        rows = self._rows()
+        for tid in ("cmf__s1__a", "cmf__s1__b"):
+            assert rows[tid]["deep_run_id"] == "run-a" and dr.deep_fields_valid(rows[tid])
+
+    def test_a_resume_in_a_new_run_keeps_the_pick_for_that_run(self, monkeypatch):
+        from dreamer.configs.system import sys_config
+        self._two()
+        self._run(1000.0)
+        monkeypatch.setattr(sys_config, "RUN_ID", "run-b")
+        self.walked.clear()
+        (d,) = self._run(0.01)
+        assert self.walked == [] and d["status"] == "rewalked"
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        pick = dr.deep_pick(str(self.path.parent), "cmf__s1", self.C, load_seen_trajectories(str(self.path)))
+        assert pick is not None and pick["row"]["trajectory_id"] == "cmf__s1__a"
+
+    def test_a_recomputed_finalist_is_walked_again(self):
+        self._two()
+        self._run(1000.0)
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0), p=(3, 3),
+                          config_fingerprint="a-newer-setting"))
+        self.walked.clear()
+        self._run(0.01)
+        assert sorted(self.walked) == ["cmf__s1__a", "cmf__s1__b"]
