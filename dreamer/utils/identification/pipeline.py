@@ -1281,8 +1281,11 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     6. **Best δ across the levels** (R97, user 2026-12-24: "We always want to store the form which gives the best
        delta for the ray (provided by the LLL identification process)").  Every slower convergence level of the passing
        candidates that hold the required digits (:func:`holds_required`) gets its own representative by step 4
-       (levels: the exact eigen level, else rate clusters — a new level when the gain over N → 1.25N falls more than
-       the margin below the cluster's fastest member, as in step 3).  The stored form is the representative with the
+       (levels: the exact eigen level; else a slower level must hold more than the margin fewer digits on the held-out
+       column than the top level, and the levels are clusters of held-out digits — a candidate holding the top level's
+       digits there is the top level's form tuned at N, whose gain N → 1.25N is low only because its digits at N are
+       inflated: kite cache …ffbd3e5f, a 10^139.5 copy of the 10^3.1 form with 10.8 extra digits at N won by +0.0001,
+       gcd noise; ``big_coeff/README.md`` of the study).  The stored form is the representative with the
        highest δ at 1.25N, the smallest coefficients only for an exact tie (:func:`_best_delta_across_levels`; user
        2026-12-24: "Coefficients of 11 digits are completely fine. We need to choose the best delta ones. The LLL
        identification should already remove the 1000s of digits of coefficients forms we want to ignore" — the held-out
@@ -1410,22 +1413,6 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
             if any(v[m:]):
                 search.accept((tuple(v[m:]), (tuple(v[:m]),)), hint)
         level = top_level()
-    # 4. reduced denominator, then size
-    win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
-    # 5. one fixed representative
-    absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
-    if absorbed:
-        basis = lt.reduce_rows(absorbed, search.settings.lll_backend)
-        reps = [win]
-        for p in _nearest_points(win.joint[1][0], basis):
-            for q in _nearest_points(win.joint[0], basis):
-                if not any(q) or (tuple(q), (tuple(p),)) == win.joint:
-                    continue
-                c = search.accept((tuple(q), (tuple(p),)), int(2 * win.digits) + 100)
-                if c is not None and abs(c.digits - win.digits) <= m_digits and passes(c):
-                    reps.append(c)
-        win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
-    win = _exact_canonical(search, win, columns)
     def smallest(cands: Sequence[_Candidate]) -> _Candidate:
         """
         Step 4 for the candidates of one level: the smallest reduced denominator, then size.
@@ -1459,7 +1446,8 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         """
         The candidates of the levels below the top one, grouped by level as step 3 measures it.
         :param pool: Passing candidates outside the top level.
-        :return: One list per level (exact level, or rate cluster from the fastest down).
+        :return: One list per level (exact level, else clusters of held-out digits from the most down: a new level
+            when a candidate holds more than the margin fewer digits than the cluster's first member).
         """
         if unit_levels:
             by_level: Dict[int, List[_Candidate]] = {}
@@ -1467,8 +1455,8 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                 by_level.setdefault(exact_level(c), []).append(c)
             return [by_level[k] for k in sorted(by_level, reverse=True)]
         groups: List[List[_Candidate]] = []
-        for c in sorted(pool, key=lambda c: (-rate(c), _flat(c))):
-            if groups and (rate(groups[-1][0]) - rate(c)) * (d_depth - depth) <= m_digits:
+        for c in sorted(pool, key=lambda c: (-held(c).digits, _flat(c))):
+            if groups and held(groups[-1][0]).digits - held(c).digits <= m_digits:
                 groups[-1].append(c)
             else:
                 groups.append([c])
@@ -1478,9 +1466,15 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     win = represent(smallest(level))
     # 6. best δ across the levels (R97): step 4 per slower level, step 5 on the pick only (the study's rule LV; step 5
     # on every level would add ≈ 2 s of scoring to a 27 s kite row and changed no pick there)
-    top = {c.joint for c in top_level()} | {win.joint}
+    top_cands = top_level()
+    top = {c.joint for c in top_cands} | {win.joint}
+    # a slower level holds fewer digits on the held-out column than the top level, by more than the margin; a candidate
+    # holding the top level's digits there is the top level's form tuned at N (its gain N → 1.25N is low only because
+    # its digits at N are inflated; kite cache …ffbd3e5f: a 10^139.5 copy of the 10^3.1 form won by gcd noise)
+    top_held = min(held(c).digits for c in top_cands + [win])
     pool = [c for c in list(search.seen.values())
-            if c.joint not in top and passes(c) and holds_required(settings, c.digits, held(c).digits)]
+            if c.joint not in top and passes(c) and holds_required(settings, c.digits, held(c).digits)
+            and (unit_levels or held(c).digits < top_held - m_digits)]
     if pool:
         pick = _best_delta_across_levels([win] + [smallest(g) for g in slower_levels(pool)], held)
         if pick is not win:

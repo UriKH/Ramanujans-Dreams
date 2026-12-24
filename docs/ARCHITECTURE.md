@@ -150,7 +150,7 @@ flowchart TB
     NX --> ID
     SIG -- "yes" --> HO{"Held out at 1.25·N:<br/>gains digits and stays significant?"}
     HO -- "no" --> NX
-    HO -- "yes" --> CH["Choice per convergence level: smallest reduced denominator → smallest coefficients;<br/>one representative along the dependences, then the canonical member modulo the exact ones;<br/>across levels (holding REQUIRED_DIGITS): best δ at 1.25·N; smaller coefficients only break an exact tie (R97)"]
+    HO -- "yes" --> CH["Choice per convergence level: smallest reduced denominator → smallest coefficients;<br/>one representative along the dependences, then the canonical member modulo the exact ones;<br/>across levels (holding REQUIRED_DIGITS; a slower level holds > margin fewer digits at 1.25·N): best δ at 1.25·N; smaller coefficients only break an exact tie (R97)"]
     CH --> DL["δ at 1.25·N = −1 − log(err) / log(q), err = |p·v/q·v − L|<br/>L from the per-worker arb constant cache, at a precision<br/>above the form's accuracy (never the noise floor)"]
     DL --> T2["Tier-2 attributes (search stage)<br/>eigenvalues, spectral gap, convergence rate, …"]
     X --> ROW

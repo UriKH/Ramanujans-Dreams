@@ -691,8 +691,9 @@ trajectory produces describes the approximation and not the current depth''. Thr
 \State \textbf{representative:} move $\idp$, $\idq$ to nearby points of the lattice of the dependences holding $\ge D-m$ digits; among those passing within $m$ digits, the same denominator rule, then smallest Euclidean norm
 \State \textbf{canonical member} modulo the exact dependences (below)
 \State \textbf{best $\delta$ across levels} (R97): repeat the last three steps for every slower level of the passing
-       candidates that hold $R$ digits; store the representative with the highest $\delta(N_\delta)$ (an exact tie: the
-       smallest $H$)
+       candidates that hold $R$ digits (without eigen data a slower level holds $>m$ fewer digits than the top level at
+       $N_\delta$; levels = clusters of $D(N_\delta)$); store the representative with the highest $\delta(N_\delta)$ (an
+       exact tie: the smallest $H$)
 \end{algorithmic}
 \end{algorithm}
 \impl{dreamer/utils/identification/pipeline.py::_choose_by_level}
@@ -707,6 +708,10 @@ trajectory produces describes the approximation and not the current depth''. Thr
         coefficients $10^{15}$--$10^{36}$ and a $\delta$ lead that decays like $1/N$ (0 of 141 better at 8000). No $\delta$ window across levels: the best $\delta$ is stored whatever the
         coefficient size (user, 2026-12-24: ``Coefficients of 11 digits are completely fine. We need to choose the best
         delta ones''); forms with thousands of digits are removed earlier by the held-out check, line rule and significance.
+        Without eigen data a slower level must hold $>m$ fewer digits at $N_\delta$ than the top level: a candidate
+        holding the top level's digits there is the top form plus a multiple of a column dependence, tuned at $N$ (its
+        gain $N\to N_\delta$ is low only because $D(N)$ is inflated). Kite: a $10^{139.5}$ copy of the $10^{3.1}$ form,
+        10.8 extra digits at $N$, the same digits from $N_\delta$ to 8000, ahead by $+0.0001$ in $\delta$ by a chance gcd.
   \item \emph{Level assignment.} The level is measured over the span
         $N\to N_\delta$, never extrapolated. At depth 8000, two forms of one level extrapolated to 7975.5 and 7967.8
         digits but agreed within 2 digits over the span. Exact eigen levels separate close levels at every depth: in
