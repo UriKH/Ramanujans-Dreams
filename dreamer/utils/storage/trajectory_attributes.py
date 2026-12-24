@@ -52,6 +52,7 @@ def _warn_large_eigen(cmf, size: int, exact_family: bool) -> None:
            f"compute them with ramanujantools' default method.", Logger.Levels.warning).log()
 
 if TYPE_CHECKING:
+    from dreamer.utils.storage.attribute_fingerprints import Tier1Fingerprint
     from dreamer.utils.storage.dtos import TrajectoryDTO
 
 
@@ -210,7 +211,7 @@ def walk_depth_for(cmf, direction) -> int:
     return int(search_config.DEPTH_FROM_TRAJECTORY_LEN(_trajectory_norm(direction), cmf.dim()))
 
 
-def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -> str:
+def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -> "Tier1Fingerprint":
     """
     Stable fingerprint of the config knobs that influence Tier-1 values.
     Two trajectory computations with the same ``trajectory_id`` are
@@ -241,13 +242,55 @@ def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -
     :param walk_depth: The walk depth used (or to be used) for this trajectory.
     :param walk_type: The trajectory's resolved walk type (1 or 2; a per-CMF
         ``use_inv_t`` overrides the global).  ``None`` = the global setting.
-    :return: A 16-hex-char stable fingerprint string.
+    A row identified at a deeper ``DEPTH_LADDER`` / higher ``REQUIRED_DIGITS`` (counted where ``REQUIRED_DIGITS_AT``
+    says; all else equal) stays fresh even
+    though this hash differs (R85): the returned string carries the depth knobs and the base fingerprint, stored
+    in the row as ``tier1_depth`` (see ``attribute_fingerprints.tier1_record_fresh``).
+
+    :return: A 16-hex-char stable fingerprint string (a ``Tier1Fingerprint``).
     """
     # Delegates to the per-attribute fingerprint machinery: the Tier-1 core is
     # the "tier1" group of attribute_fingerprints.ATTRIBUTE_META (its knobs are
     # checked against the code by tests/test_attribute_fingerprints.py).
     from dreamer.utils.storage.attribute_fingerprints import tier1_fingerprint
     return tier1_fingerprint(walk_depth, walk_type=walk_type)
+
+
+def tier1_row_fresh_in_shard(record: Optional[dict], shard) -> bool:
+    """
+    Whether a stored row's Tier-1 core (δ, identification) holds under the current settings, for a row of *shard*.
+    The search evaluator's rule (:func:`~dreamer.search.methods.flatland.evaluator.flatland_trajectory_key`): the
+    fingerprint of the row's direction at its current walk depth and the shard's walk type, checked by
+    ``attribute_fingerprints.tier1_record_fresh`` (``REUSE_POLICY``; a row identified deeper stays fresh, R85). A stale
+    row (older depth, digit bar, walk type, …) is re-walked when the search meets its ray again; until then its δ is
+    not a result of the current settings, so a best (run summary, ``summary.md``, micro-climb band) never uses it
+    (R92 item 9).
+    :param record: The stored (merged) row, or None.
+    :param shard: The shard (its CMF and walk type).
+    :return: Whether the row is fresh; False for a row without a direction.
+    """
+    from dreamer.utils.storage.attribute_fingerprints import tier1_record_fresh
+    from dreamer.utils.walk_type import searchable_walk_type
+    if not record or not record.get("direction"):
+        return False
+    direction = dict(enumerate(record["direction"]))
+    fp = tier1_config_fingerprint(walk_depth_for(shard.cmf, direction), walk_type=searchable_walk_type(shard))
+    return tier1_record_fresh(record, fp)
+
+
+def fresh_rows(merged: dict, shard) -> dict:
+    """
+    The rows of one shard that hold under the current Tier-1 settings (:func:`tier1_row_fresh_in_shard`).
+    :param merged: ``{trajectory_id: {constant: row}}`` (merged, e.g. ``load_seen_trajectories``).
+    :param shard: The shard the rows belong to.
+    :return: The same shape without stale rows (a trajectory left with no row is dropped).
+    """
+    out = {}
+    for tid, by_const in merged.items():
+        kept = {c: r for c, r in by_const.items() if tier1_row_fresh_in_shard(r, shard)}
+        if kept:
+            out[tid] = kept
+    return out
 
 
 def derive_trajectory_id(
@@ -484,7 +527,8 @@ def build_trajectory_dtos(
             q_vector=tuple(_pq_to_jsonsafe(x) for x in q) if q else None,
             walk_type=walk_type,
             walk_depth=walk_depth,
-            config_fingerprint=fingerprint,
+            config_fingerprint=str(fingerprint),
+            tier1_depth=fingerprint.depth_record(),
             projection_column=handler.projection_column(),
             recurrence_relation=recurrence_relation,
             recurrence_order=recurrence_order,
@@ -508,6 +552,7 @@ def build_trajectory_dtos(
                 c_sympy, sync_attributes=row_attrs, info=s_info)
             if s_extra:
                 s_extra["fingerprints"] = computed_fingerprints(s_extra, int(shifted.walk_depth()), walk_type)
+            s_fingerprint = tier1_config_fingerprint(shifted.walk_depth(), walk_type=walk_type)
             dtos.append(TrajectoryDTO(
                 trajectory_id=derive_trajectory_id(shard_id, cmf_name, shard_encoding_str, s_start, dir_t),
                 cmf_id=cmf_id, shard_id=shard_id, constant=c_name, start_point=s_start, direction=dir_t,
@@ -515,7 +560,7 @@ def build_trajectory_dtos(
                 p_vector=tuple(_pq_to_jsonsafe(x) for x in s_p) if s_p else None,
                 q_vector=tuple(_pq_to_jsonsafe(x) for x in s_q) if s_q else None,
                 walk_type=walk_type, walk_depth=int(shifted.walk_depth()),
-                config_fingerprint=tier1_config_fingerprint(shifted.walk_depth(), walk_type=walk_type),
+                config_fingerprint=str(s_fingerprint), tier1_depth=s_fingerprint.depth_record(),
                 projection_column=shifted.projection_column(),
                 identify_reason=s_info.get("identify_reason"), delta_depth=s_info.get("delta_depth"),
                 identify_digits=s_info.get("identify_digits"), identify_excess=s_info.get("identify_excess"),
@@ -2199,6 +2244,7 @@ class TrajectoryAttributesHandler:
         from dreamer.utils.identification import pipeline as pl
         return pl.IdentifySettings(
             required_digits=int(identification_config.REQUIRED_DIGITS),
+            required_digits_at=str(identification_config.REQUIRED_DIGITS_AT),
             depth_ladder=tuple(int(d) for d in identification_config.DEPTH_LADDER),
             delta_depth_factor=float(identification_config.DELTA_DEPTH_FACTOR),
             alpha=float(identification_config.ALPHA),

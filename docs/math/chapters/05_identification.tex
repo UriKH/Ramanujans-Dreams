@@ -125,7 +125,7 @@ following sections define each step.
 \If{$L$ is rational} \Return \textsc{rational target} \EndIf
 \If{exact eigen data: top tie and no lower level} \Return \textsc{sub-exponential} \EndIf
 \State $\mathcal{F}\gets$ the shard's cached forms (``P4 start'')
-\For{$N$ in \code{DEPTH_LADDER} (default $1000,2000,4000$)}
+\For{$N$ in \code{DEPTH_LADDER} (default $800,1600,3200$; analysis $600,1200,2400$)}
   \State walk once; columns at $0.9N,\,0.95N,\,N-1,\,N$ \Comment{failure: \textsc{walk failed}}
   \If{the column's direction is identical at all four depths} \Return \textsc{frozen walk} \EndIf
   \State $\idDep\gets$ column dependences at $N$ (\cref{sec:id-deps})
@@ -318,6 +318,14 @@ $\rank[\idp;\idq;D]=\rank D+1$. Then $\idp=\alpha\mathbf u+(D\text{-part})$ and 
 one $\mathbf u$, so $r_N\to\alpha/\beta\in\Q$. Such forms are rejected. Forms with $\idp,\idq\in\operatorname{span}D$
 (``0/0'') are kept, because they can carry $L$ at the next order.
 
+The limit $\alpha/\beta$ needs the $D$-part to be negligible against $\mathbf u\cdot\mathbf v$. That fails when $D$ is
+incomplete: the finder may return only some vectors of a dependence subspace that $\mathbf u$ also lies in (kite job
+5031402 at depth 1000: $D=\{(2,-1,0,0)\}$, $\idp=3\idq-\mathbf d$, the form holds 3061 digits of $\pi$). So the premise is
+checked on the column: with $(a,b)\neq0$, $a\idp+b\idq\in\operatorname{span}D$ and $r=-b/a$, the form is rejected only
+when $|r_N-r|\le|r_N-L|=10^{-D(N)}$; a ratio holding $L$ to $D(N)$ digits and further from $r$ does not tend to $r$.
+When $\idq\in\operatorname{span}D$ ($a=0$, the claim ``$\idq\cdot\mathbf v\to0$, the ratio diverges''), the form is
+rejected only when it holds no digit of $L$ ($D(N)\le0$); kite shard 60dabb8e has $\idq=15\,\mathbf d$ and 17\,143 digits.
+
 The safeguard is needed for rational targets, which are now refused before any LLL. For irrational $L$ it is
 redundant whenever $2k>\mu+1$: a rational-limit form holds $\lesssim\mu h$ digits, and significance demands
 $\gtrsim(2k-1)h$. Measured: it never decided an outcome on 275 trajectories. The project kept it on 2026-12-03 as a
@@ -503,8 +511,9 @@ bound never binds on accepted candidates in practice: the smallest agreement mea
 \impl{dreamer/utils/identification/pipeline.py::form_converges}
 
 \paragraph{Required digits and the depth ladder.}
-A form and its $\delta$ are stored only from an approximation that holds $R=$ \code{REQUIRED_DIGITS} ($1000$) digits at
-the fit depth (project decision, 2026-11-20). If no candidate holds $R$, the walk goes on to the next rung of
+A form and its $\delta$ are stored only from an approximation that holds $R=$ \code{REQUIRED_DIGITS} ($800$; $600$ in the
+analysis stage) digits at the fit depth (project decision, 2026-11-20, with $R=1000$ on the ladder $1000,2000,4000$;
+R85, 2026-12-23: fit depth $800$ so that $N_\delta=1000$, $R$ scaled to keep one digit per step). If no candidate holds $R$, the walk goes on to the next rung of
 \code{DEPTH_LADDER}. It continues from the stored product without re-walking, seeded with the strongest form.
 
 First, though, the pipeline checks whether $R$ is reachable. Digits grow at most linearly in depth: each step
@@ -831,8 +840,8 @@ The pass itself is \code{consolidate_shard}; the per-row choice is \code{choose_
 \toprule
 Knob & Default & Effect\\\midrule
 \code{ENGINE} & \code{"lll"} & candidate generator (\code{"lirec"}: \cref{sec:id-engines})\\
-\code{REQUIRED_DIGITS} & 1000 & $R$: digits at $N$ before a form and $\delta$ are stored\\
-\code{DEPTH_LADDER} & (1000, 2000, 4000) & fit depths, walked only as deep as needed\\
+\code{REQUIRED_DIGITS} & 800 & $R$: digits at $N$ before a form and $\delta$ are stored (analysis: 600)\\
+\code{DEPTH_LADDER} & (800, 1600, 3200) & fit depths, walked only as deep as needed (analysis: 600, 1200, 2400)\\
 \code{DELTA_DEPTH_FACTOR} & 1.25 & $f$: held-out depth $N_\delta=\operatorname{round}(fN)$; $\delta$ is read there\\
 \code{ALPHA}, \code{MAX_LATTICES} & $10^{-6}$, $10^8$ & significance, \cref{eq:id-accept}\\
 \code{RANKING} & \code{"level"} & choice rule (\cref{sec:id-choice})\\
@@ -873,7 +882,7 @@ twice the form's digits.
         allowance, which the self-check reuses; \code{DIGIT_MARGIN} (no
         identification changes for 5--40, and forms change only below 5, the genuine noise); the rank safeguard never
         decides; the level assignment of a certified cached form.
-  \item \emph{Decisions}: $R=1000$, the depth ladder, $N_\delta=1.25N$, $\alpha$ and $M$, the line rule in production,
+  \item \emph{Decisions}: $R=800$ at the fit depth $800$ ($600$ at $600$ in the analysis stage; R85), the depth ladder, $N_\delta=1.25N$, $\alpha$ and $M$, the line rule in production,
         no deeper walk for an unresolved level, LIReC without the held-out walk, a consolidation that never
         lowers $\delta$, and the deep-walk self-check on by default at $k=2$.
 \end{itemize}

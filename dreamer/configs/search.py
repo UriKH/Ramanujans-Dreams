@@ -5,7 +5,7 @@ numerical tolerances of δ / identification, and the shared seed.
 """
 from dataclasses import dataclass, field
 from typing import Callable, Optional
-from .configurable import Configurable
+from .configurable import Configurable, require_int
 from typing import Tuple
 import math
 
@@ -344,6 +344,35 @@ class SearchConfig(Configurable):
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
     )
+    MICRO_CLIMB_MAX_TIES: int = field(
+        default=50,
+        metadata={"description": "Micro-hill-climb finalization: at most this many trajectories tied (to 2 dp) with "
+                  "a shard's best score are climbed per constant — the top ones by exact score, then shorter "
+                  "direction (SEARCH_TRAJ_NORM), then trajectory id; duplicates of a ray take no slot. A cut tie set "
+                  "emits a 'micro_climb_ties_capped' event (ties, kept, cut, kept score range, best cut score). "
+                  "0/None: climb every tie (a negative value is an error). Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
+                  "to 1038 ties (micro-climbs of 5-9 h) while its three big gains came from tie sets of 1, 4 and 5; "
+                  "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
+                  "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
+    )
+    MICRO_CLIMB_TIE_BAND: Optional[float] = field(
+        default=0.01,
+        metadata={"description": "Micro-hill-climb finalization: a trajectory is tied with the shard's best when its "
+                  "score >= best - MICRO_CLIMB_TIE_BAND (inclusive; a number >= 0, in the objective's units; 0 = "
+                  "only equal scores). None: the rounding rule instead (MICRO_CLIMB_TIE_DECIMALS). Default 0.01 "
+                  "(R94, 2026-12-24): it contains every tie of the old 2-dp rounding rule, also after the cap, and "
+                  "has no rounding boundary (2 dp split 0.3451 / 0.3449 but tied 0.3449 / 0.3351, so the tie set "
+                  "jumped with the ±0.002 depth wobble of δ). Kite job 5031402 replay: same final δ as 2 dp with the "
+                  "job's ranking (+12% micro-climb walks); under the δ(1000) read noise model the worst shard loss "
+                  "is 1.5e-3 vs 4.7e-2 for 2 dp; narrower bands (0.001-0.005) and 3 dp miss real climb gains "
+                  "(up to 0.08). See context/investigations/search_speed/r94_tie_band/."},
+    )
+    MICRO_CLIMB_TIE_DECIMALS: int = field(
+        default=2,
+        metadata={"description": "Micro-hill-climb finalization, used only when MICRO_CLIMB_TIE_BAND is None: a "
+                  "trajectory is tied with the shard's best when its score rounds to the same number of decimals "
+                  "(int >= 0). 2 = the rule before R94; 3 = a 10x narrower bucket (still has rounding boundaries)."},
+    )
 
     # ============================== Genetic search — parallelism ==============================
     GA_NUM_EVAL_WORKERS: int = field(
@@ -572,6 +601,39 @@ class SearchConfig(Configurable):
                     "cannot add workers mid-run); use 'auto', 'forkserver' or 'spawn' for elastic cores, or set "
                     "ANNEAL_ELASTIC_CORES=False"]
         return []
+    
+    def validate(self) -> None:
+        """
+        Check the micro-climb knobs, whose bad values would otherwise silently climb every tie (a negative cap, R84)
+        or show only at the first micro-climb (the tie rule, R94).
+        :raises ValueError: For ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule
+            (``MICRO_CLIMB_TIE_BAND`` / ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
+        """
+        require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
+        validate_micro_climb_ties(self)
+
+
+def validate_micro_climb_ties(cfg: "SearchConfig") -> None:
+    """
+    Check the micro-climb tie-rule settings (fail fast: called at the start of ``System.run`` and of every
+    micro-climb finalization).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when ``MICRO_CLIMB_TIE_BAND`` is not None
+        or a finite number >= 0, or ``MICRO_CLIMB_TIE_DECIMALS`` is not an int >= 0.
+    """
+    band = getattr(cfg, "MICRO_CLIMB_TIE_BAND", 0.01)
+    if band is not None:
+        if isinstance(band, bool) or not isinstance(band, (int, float)):
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a number >= 0")
+        if not math.isfinite(band) or band < 0:
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a finite "
+                             f"number >= 0")
+    decimals = getattr(cfg, "MICRO_CLIMB_TIE_DECIMALS", 2)
+    if isinstance(decimals, bool) or not isinstance(decimals, int):
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
+    if decimals < 0:
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
 
 
 search_config: SearchConfig = SearchConfig()
