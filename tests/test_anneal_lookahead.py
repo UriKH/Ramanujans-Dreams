@@ -113,6 +113,12 @@ class _InlinePool:
         for r in self.async_results:
             r.released = True
 
+    def close(self):
+        pass
+
+    def join(self):
+        pass
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -535,3 +541,47 @@ def test_annealing_run_leaves_no_unclaimed_walk_in_the_pool(monkeypatch):
     handles = made[0].pool.async_results
     assert made[0]._entries == {}
     assert all(h.got or h.discarded for h in handles)
+
+
+def test_failed_annealing_run_releases_its_speculation(tmp_path, monkeypatch):
+    """A constant's SA run that raises mid-search (here: the 4th batch evaluation) still discards the speculation it
+    holds: the shard's eval pool is shared by every constant, the micro-climb and the consolidation pass, so the
+    release belongs in a ``finally``, not only at the normal end of the run."""
+    from dreamer.search.searchers import annealing_mod as am
+    _shallow_identification(monkeypatch)
+    monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "on")
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 8)
+    monkeypatch.setattr(config.search, "ANNEAL_T0", 1e-3)
+    monkeypatch.setattr(config.search, "ANNEAL_TMIN", 1e-12)
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 16)
+    monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    shard = _log2_shard(monkeypatch)
+    pools = []
+
+    def inline_pool(sh, start, workers):
+        pools.append(_InlinePool(sh, start, processes=8))
+        return pools[-1], None
+    monkeypatch.setattr(am, "make_shared_eval_pool", inline_pool)
+    made = []
+    real_pf = an.WalkPrefetcher
+
+    def recording(*a, **k):
+        made.append(real_pf(*a, **k))
+        return made[-1]
+    monkeypatch.setattr(an, "WalkPrefetcher", recording)
+    real_eval = an.evaluate_batch
+    calls = [0]
+
+    def failing(*a, **k):
+        calls[0] += 1
+        if calls[0] == 4:
+            raise RuntimeError("walk evaluation failed")
+        return real_eval(*a, **k)
+    monkeypatch.setattr(an, "evaluate_batch", failing)
+    with pytest.raises(RuntimeError, match="walk evaluation failed"):
+        am.run_annealing_shard(shard, [LOG2], use_LIReC=True)
+    assert len(made) == 1 and made[0].stats["submitted"] > made[0].stats["taken"], "no speculation held — vacuous"
+    assert made[0]._entries == {}
+    assert all(h.got or h.discarded for h in pools[0].async_results)

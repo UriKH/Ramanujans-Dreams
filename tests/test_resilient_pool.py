@@ -802,3 +802,23 @@ class TestDiscard:
             h.discard()
             h.discard()
             assert pool._outstanding == {}
+
+    def test_a_discarded_running_task_still_holds_its_worker(self, tmp_path):
+        """A discarded task that is already running keeps its worker busy until it finishes: ``in_flight`` /
+        ``idle_slots`` count it, so speculation sized by ``idle_slots`` cannot queue ahead of a step's own walks behind
+        it; once it finishes the slot is free again."""
+        import time
+        with ResilientPool(2, name="t") as pool:
+            h = pool.apply_async(_touch_after, ((1.5, str(tmp_path / "slow")),))
+            deadline = time.monotonic() + 20
+            while not (h._task.future is not None and h._task.future.running()):
+                assert time.monotonic() < deadline, "task never started"
+                time.sleep(0.005)
+            h.discard()
+            assert pool._outstanding == {}
+            assert pool.in_flight() == 1 and pool.idle_slots() == 1
+            while pool.idle_slots() != 2:
+                assert time.monotonic() < deadline, "the discarded task's slot was never freed"
+                time.sleep(0.01)
+            assert os.path.exists(tmp_path / "slow")
+
