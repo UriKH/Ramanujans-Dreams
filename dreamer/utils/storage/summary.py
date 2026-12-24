@@ -40,6 +40,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from dreamer.utils.multi_processing import SLIM_VALUE_CHARS, load_seen_trajectories
+from dreamer.search.searchers.deep_rewalk import fmt_depths, fmt_vector
 from dreamer.utils.storage.optimization_objectives import (
     objective_display_label,
     record_raw_value,
@@ -63,7 +64,7 @@ class _ShardStats:
     __slots__ = (
         "shard_id", "cmf_id", "constant", "objective_name", "trajectories",
         "identified", "positive_delta", "best_score", "best_value",
-        "best_trajectory_id", "best_start", "best_direction", "interior_point", "stale",
+        "best_trajectory_id", "best_start", "best_direction", "interior_point", "stale", "deep",
     )
 
     def __init__(self, shard_id: str, cmf_id: str, constant: str, objective_name: str):
@@ -92,6 +93,18 @@ class _ShardStats:
         self.interior_point: Optional[Tuple[int, ...]] = None
         # Rows left out because they do not hold under the current Tier-1 settings (R92 item 9).
         self.stale = 0
+        # The shard's deep re-walk pick (R96, ``deep_rewalk.deep_pick``); None when off or not re-walked.
+        self.deep: Optional[dict] = None
+
+    @property
+    def headline_score(self) -> Optional[float]:
+        """The shard's headline score: its deep re-walk pick's mean δ when it has one, else ``best_score``."""
+        return self.deep["deep_delta"] if self.deep is not None else self.best_score
+
+    @property
+    def headline_value(self) -> Optional[float]:
+        """The shard's headline value for display (see :attr:`headline_score`)."""
+        return self.deep["deep_delta"] if self.deep is not None else self.best_value
 
     def add(self, record: dict) -> None:
         """
@@ -266,6 +279,8 @@ def _collect_shard_stats(
     out: Dict[str, Dict[str, List[_ShardStats]]] = defaultdict(lambda: defaultdict(list))
     if not os.path.isdir(search_results_root):
         return out
+    from dreamer.search.searchers.deep_rewalk import deep_pick, headline_active
+    deep_on = headline_active()            # R96: the shard's deep re-walk pick stands for the shard
 
     # Build the allowed-shard-ids superset (union across all constants).
     all_allowed: Optional[Set[str]] = None
@@ -317,6 +332,10 @@ def _collect_shard_stats(
                     stats.stale += 1
                     continue
                 stats.add(rec)
+            if deep_on:
+                stats.deep = deep_pick(search_results_root, shard_id, const_name, merged,
+                                       row_ok=None if row_fresh is None else
+                                       (lambda r, _s=shard_id: row_fresh(_s, r)))
             out[const_name][cmf_id].append(stats)
 
     # Backfill empty rows for extracted-but-not-yet-searched shards.
@@ -380,6 +399,79 @@ def _fmt_traj_cell(s: _ShardStats) -> str:
     return f"`{start}` → `{direction}`  (`…{tail[:18]}`)"
 
 
+def _rank(shards: List[_ShardStats], deep_mode: bool) -> Tuple[Optional[_ShardStats], List[_ShardStats]]:
+    """
+    The best shard of a group and the shards left out of the ranking (R96; user 2026-12-24: "I agree").
+    :param shards: Shard statistics.
+    :param deep_mode: Whether the constant has a deep re-walk pick on any shard: then only shards with a pick are
+        ranked (by the pick's mean deep δ), and shards without one are "not deep-checked" (best search δ first).
+    :return: ``(best or None, not deep-checked shards)``; without *deep_mode* the search best and ``[]``.
+    """
+    if not deep_mode:
+        return max((s for s in shards if s.best_score is not None), key=lambda s: s.best_score, default=None), []
+    head = max((s for s in shards if s.deep is not None), key=lambda s: s.deep["deep_delta"], default=None)
+    unchecked = sorted((s for s in shards if s.deep is None and s.best_score is not None),
+                       key=lambda s: -s.best_score)
+    return head, unchecked
+
+
+def _fmt_best_bold(best: Optional[_ShardStats], unchecked: List[_ShardStats], deep_mode: bool) -> str:
+    """
+    The bold "Best" value of a group of shards (see :func:`_rank`). With *deep_mode* the deep re-walk pick with its
+    depths and its shard's search best, and the shards not deep-checked (count and best search δ).
+    :param best: The best shard, or None.
+    :param unchecked: The shards not deep-checked.
+    :param deep_mode: See :func:`_rank`.
+    :return: The cell text.
+    """
+    if not deep_mode:
+        return f"**{_fmt_metric(best.best_value)}**" if best is not None else "**—**"
+    notes = []
+    if best is not None:
+        notes += [f"deep re-walk pick, mean δ over depths {fmt_depths(best.deep['depths'])}",
+                  f"its shard's search best {_fmt_metric(best.best_value)}"]
+    if unchecked:
+        notes.append(f"not deep-checked: {len(unchecked)} shard(s), best search δ "
+                     f"{_fmt_metric(unchecked[0].best_value)}")
+    value = _fmt_metric(best.deep["deep_delta"]) if best is not None else "—"
+    return f"**{value}**" + (f" ({'; '.join(notes)})" if notes else "")
+
+
+def _fmt_value_cell(s: _ShardStats, deep_mode: bool) -> str:
+    """
+    A shard's "Best" table cell: the search best; with *deep_mode* the deep re-walk pick with the search best next
+    to it, or the search best marked "not deep-checked".
+    :param s: The shard statistics.
+    :param deep_mode: See :func:`_rank`.
+    :return: The cell text.
+    """
+    if s.deep is not None:
+        return (f"{_fmt_metric(s.deep['deep_delta'])} (deep {fmt_depths(s.deep['depths'])}; "
+                f"search {_fmt_metric(s.best_value)})")
+    if deep_mode and s.best_value is not None:
+        return f"{_fmt_metric(s.best_value)} (not deep-checked)"
+    return _fmt_metric(s.best_value)
+
+
+def _fmt_headline_traj_cell(s: _ShardStats) -> str:
+    """
+    A shard's "Best trajectory" cell: the deep re-walk pick's ray (and the search best's id when it differs), else
+    :func:`_fmt_traj_cell`.
+    :param s: The shard statistics.
+    :return: The cell text.
+    """
+    if s.deep is None:
+        return _fmt_traj_cell(s)
+    row = s.deep["row"]
+    tid = str(row.get("trajectory_id") or "")
+    start = list(row["start_point"]) if row.get("start_point") is not None else "?"
+    direction = list(row["direction"]) if row.get("direction") is not None else "?"
+    text = f"`{start}` → `{direction}`  (`…{tid.rsplit('__', 1)[-1][:18]}`)"
+    if s.best_trajectory_id and s.best_trajectory_id != tid:
+        text += f"; search best `…{s.best_trajectory_id.rsplit('__', 1)[-1][:18]}`"
+    return text
+
+
 def _render_overview(
     data: Dict[str, Dict[str, List[_ShardStats]]],
     label: str,
@@ -398,6 +490,9 @@ def _render_overview(
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     overall_best: Optional[Tuple[str, _ShardStats]] = None
+    overall_unchecked: Dict[str, List[_ShardStats]] = {}
+    # R96: when any shard of the run has a deep re-walk pick, the overall best is ranked among deep picks only.
+    run_deep = any(s.deep is not None for c in data.values() for shards in c.values() for s in shards)
     for const_name in sorted(data.keys()):
         cmf_shards = data[const_name]
         n_cmfs = len(cmf_shards)
@@ -406,24 +501,44 @@ def _render_overview(
         n_traj = sum(s.trajectories for s in all_shards)
         n_ident = sum(s.identified for s in all_shards)
         n_pos = sum(s.positive_delta for s in all_shards)
-        best_for_const = max(
-            (s for s in all_shards if s.best_score is not None),
-            key=lambda s: s.best_score,
-            default=None,
-        )
-        best_str = _fmt_metric(best_for_const.best_value) if best_for_const else "—"
+        deep_mode = any(s.deep is not None for s in all_shards)
+        best_for_const, unchecked = _rank(all_shards, deep_mode)
+        best_str = _fmt_best_bold(best_for_const, unchecked, deep_mode)
         lines.append(
             f"| `{const_name}` | {n_cmfs} | {n_shards} | {n_traj} | "
-            f"{n_ident} | {n_pos} | **{best_str}** |"
+            f"{n_ident} | {n_pos} | {best_str} |"
         )
-        if best_for_const is not None and (
+        overall_unchecked[const_name] = unchecked
+        if best_for_const is not None and (not run_deep or best_for_const.deep is not None) and (
             overall_best is None
-            or best_for_const.best_score > overall_best[1].best_score
+            or best_for_const.headline_score > overall_best[1].headline_score
         ):
             overall_best = (const_name, best_for_const)
 
     if overall_best is None:
         lines += ["", "_No converging trajectory recorded in this run._"]
+    elif overall_best[1].deep is not None:
+        const, s = overall_best
+        dp, row = s.deep, s.deep["row"]
+        at = f"; δ at depth {dp['depths'][-1]}: {_fmt_metric(dp['values'][-1])}" if dp["values"] else ""
+        un = overall_unchecked.get(const) or []
+        lines += [
+            "",
+            f"**Overall best {label}**: {_fmt_metric(dp['deep_delta'])} (deep re-walk pick: mean δ over depths "
+            f"{fmt_depths(dp['depths'])}{at})  ",
+            f"- constant: `{const}`  ",
+            f"- start point: `{list(row['start_point']) if row.get('start_point') is not None else '?'}`  ",
+            f"- direction: `{list(row['direction']) if row.get('direction') is not None else '?'}`  ",
+            f"- form: p = `{fmt_vector(row.get('p_vector'))}`, q = `{fmt_vector(row.get('q_vector'))}`  ",
+            f"- cmf: `{s.cmf_id}`  ",
+            f"- shard: `{s.shard_id}`  ",
+            f"- trajectory: `{row.get('trajectory_id')}`  ",
+            f"- its shard's search best {label}: {_fmt_metric(s.best_value)} (trajectory `{s.best_trajectory_id}`)"
+            + ("  " if un else ""),
+        ]
+        if un:
+            lines.append(f"- not deep-checked: {len(un)} shard(s), best search {label} {_fmt_metric(un[0].best_value)} "
+                         f"(shard `{un[0].shard_id}`)")
     else:
         const, s = overall_best
         start = list(s.best_start) if s.best_start is not None else "?"
@@ -466,10 +581,12 @@ def _render_per_constant_section(
     :return: The markdown section.
     """
     lines = [f"## {const_name}", ""]
+    # R96: with a deep re-walk pick on any shard of the constant, only shards with a pick are ranked.
+    deep_mode = any(s.deep is not None for shards in cmf_shards.values() for s in shards)
     for cmf_id in sorted(cmf_shards.keys()):
         shards = sorted(
             cmf_shards[cmf_id],
-            key=lambda s: (s.best_score is None, -(s.best_score or 0.0)),
+            key=lambda s: (deep_mode and s.deep is None, s.headline_score is None, -(s.headline_score or 0.0)),
         )
         meta = cmf_metadata.get(cmf_id, {})
         family = meta.get("family_id")
@@ -477,12 +594,8 @@ def _render_per_constant_section(
         n_traj = sum(s.trajectories for s in shards)
         n_ident = sum(s.identified for s in shards)
         n_pos = sum(s.positive_delta for s in shards)
-        best_for_cmf = max(
-            (s for s in shards if s.best_score is not None),
-            key=lambda s: s.best_score,
-            default=None,
-        )
-        best_str = _fmt_metric(best_for_cmf.best_value) if best_for_cmf else "—"
+        best_for_cmf, unchecked = _rank(shards, deep_mode)
+        best_str = _fmt_best_bold(best_for_cmf, unchecked, deep_mode)
 
         lines.append(f"### CMF `{cmf_id}`")
         bullets: List[str] = []
@@ -495,7 +608,7 @@ def _render_per_constant_section(
             f"- Trajectories: **{n_traj}**  "
             f"(identified: **{n_ident}**, positive δ: **{n_pos}**)"
         )
-        bullets.append(f"- Best {label} within CMF: **{best_str}**")
+        bullets.append(f"- Best {label} within CMF: {best_str}")
         lines += bullets + [""]
 
         lines += [
@@ -507,7 +620,7 @@ def _render_per_constant_section(
                 f"| {_fmt_shard_label(s.shard_id)} | "
                 f"{_fmt_interior_point(s.interior_point)} | "
                 f"{s.trajectories} | {s.identified} | {s.positive_delta} | "
-                f"{_fmt_metric(s.best_value)} | {_fmt_traj_cell(s)} |"
+                f"{_fmt_value_cell(s, deep_mode)} | {_fmt_headline_traj_cell(s)} |"
             )
         lines.append("")
     return "\n".join(lines)
@@ -605,7 +718,9 @@ def build_summary_markdown(
             )
         )
 
-    return "\n".join(header + [overview_md, "", "---", ""] + sections)
+    from dreamer.search.searchers.deep_rewalk import render_deep_rewalk_section
+    deep = render_deep_rewalk_section(search_results_root, this_run_shards)       # R96; "" when the step was off
+    return "\n".join(header + [overview_md, "", "---", ""] + sections + ([deep] if deep else []))
 
 
 def write_summary(

@@ -53,6 +53,45 @@ def ga_population(dim: int) -> int:
 ANNEAL_SCHEDULE_CHOICES: Tuple[str, ...] = ("target", "log", "linear")
 
 
+def validate_deep_rewalk(cfg: "SearchConfig") -> None:
+    """
+    Check the deep re-walk settings (R96; fail fast: called at the start of every shard search, and by the search
+    section's ``validate`` where the settings validation exists).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when a ``DEEP_REWALK*`` setting is out of
+        range (see each field's description).
+    """
+    def bad(name, value, allowed):
+        """The error of a bad setting."""
+        return ValueError(f"bad setting search.{name} = {value!r}; allowed: {allowed}")
+
+    def number(name, value, low, high=math.inf, low_open=False):
+        """A finite real in [low, high] (or (low, high] when ``low_open``)."""
+        allowed = f"a finite number {'>' if low_open else '>='} {low}" + (f" and <= {high}" if high < math.inf else "")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise bad(name, value, allowed)
+        if value < low or (low_open and value == low) or value > high:
+            raise bad(name, value, allowed)
+
+    on = getattr(cfg, "DEEP_REWALK", False)
+    if not isinstance(on, bool):
+        raise bad("DEEP_REWALK", on, "True or False")
+    k = getattr(cfg, "DEEP_REWALK_FINALISTS", 5)
+    if isinstance(k, bool) or not isinstance(k, int) or k < 2:
+        raise bad("DEEP_REWALK_FINALISTS", k, "an int >= 2")
+    number("DEEP_REWALK_GATE_BAND", getattr(cfg, "DEEP_REWALK_GATE_BAND", 0.005), 0)
+    depths = getattr(cfg, "DEEP_REWALK_DEPTHS", ())
+    if (not isinstance(depths, (tuple, list)) or not depths
+            or any(isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in depths)
+            or any(b <= a for a, b in zip(depths, depths[1:]))):
+        raise bad("DEEP_REWALK_DEPTHS", depths, "a non-empty, strictly increasing sequence of ints >= 1")
+    number("DEEP_REWALK_SHARD_BUDGET", getattr(cfg, "DEEP_REWALK_SHARD_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_RUN_BUDGET", getattr(cfg, "DEEP_REWALK_RUN_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_COST_EXPONENT", getattr(cfg, "DEEP_REWALK_COST_EXPONENT", 1.4), 1)
+    number("DEEP_REWALK_DUPLICATE_TOL", getattr(cfg, "DEEP_REWALK_DUPLICATE_TOL", 1e-12), 0)
+
+
 @dataclass
 class SearchConfig(Configurable):
     """
@@ -395,6 +434,63 @@ class SearchConfig(Configurable):
                   "114 forms, ≈ 2 h on 32 Zeus cores; with 10 forms ≈ 20 min, but smaller δ gains."},
     )
 
+    # ----- end-of-shard deep re-walk of the finalists (R96) -----
+    DEEP_REWALK: bool = field(
+        default=False,
+        metadata={"description": "End-of-shard deep re-walk of the finalists (R96, OFF by default): after a shard's "
+                  "micro-climb and consolidation, the top DEEP_REWALK_FINALISTS distinct finalists are walked deeper "
+                  "with their stored form (no LLL) through DEEP_REWALK_DEPTHS, as deep as the budget allows, and the "
+                  "shard best is chosen by the mean δ over the depths walked (less noisy than one read: kite Σ gap "
+                  "to the deep best 0.00384 -> 0.00115). The search row stays unchanged; the deep result is added to "
+                  "it (deep_delta, deep_delta_depths, deep_delta_values, deep_rewalk_pick). A 'deep_rewalk' event "
+                  "per shard and constant says what was re-walked or skipped and the budget used. See "
+                  "context/investigations/search_speed/r96_deep_rewalk/."},
+    )
+    DEEP_REWALK_FINALISTS: int = field(
+        default=5,
+        metadata={"description": "Deep re-walk (R96): number K of finalists, the shard's best rows by search δ; "
+                  "rows with the same δ (to DEEP_REWALK_DUPLICATE_TOL) and the same form count once (the 8F7 "
+                  "permutation copies). An int >= 2."},
+    )
+    DEEP_REWALK_GATE_BAND: float = field(
+        default=0.005,
+        metadata={"description": "Deep re-walk (R96) gate: the shard is re-walked only when at least 2 distinct "
+                  "finalists are within this δ of the best (inclusive), otherwise the winner is clear and nothing "
+                  "is walked. 0.005 ≈ 2.5x the per-read δ noise (R92); it skipped 17 of 66 prototype shards and "
+                  "never a shard whose pick changed. A finite number >= 0."},
+    )
+    DEEP_REWALK_DEPTHS: Tuple[int, ...] = field(
+        default=(1000, 1250, 1600, 2000, 2500, 3200, 4000),
+        metadata={"description": "Deep re-walk (R96): walk depths, ascending; each continues the previous depth's "
+                  "walk. A finalist stops at the deepest depth its share of the budget allows; the choice uses the "
+                  "depths every walked finalist reached. Strictly increasing positive ints."},
+    )
+    DEEP_REWALK_SHARD_BUDGET: float = field(
+        default=0.01,
+        metadata={"description": "Deep re-walk (R96) budget: this share of the shard's own search time (wall time "
+                  "from the shard's start to the end of its consolidation). Relative, not absolute minutes (user "
+                  "2026-12-24: absolute minutes add up over many shards). Prototype: 0.15 % of the run's search, "
+                  "max shard 0.92 %, depth 4000 in most shards. A number in (0, 1]."},
+    )
+    DEEP_REWALK_RUN_BUDGET: float = field(
+        default=0.01,
+        metadata={"description": "Deep re-walk (R96) whole-run cap: the re-walks of all shards of the run together "
+                  "use at most this share of the run's summed shard search time (read from the other shards' budget "
+                  "records, EXPORT_SEARCH_RESULTS/deep_rewalk/, of the same system.RUN_ID). A number in (0, 1]."},
+    )
+    DEEP_REWALK_COST_EXPONENT: float = field(
+        default=1.4,
+        metadata={"description": "Deep re-walk (R96): the cost of walking a ray to depth D grows as D^alpha; the "
+                  "next depth's cost is predicted from the ray's own measured cost so far, and a depth that would "
+                  "pass the ray's budget is not walked (a measured overrun also stops the ray). Measured alpha "
+                  "1.32-1.38 on small pFq, kite, G55 zeta(3), 8F7 zeta(5). A finite number >= 1."},
+    )
+    DEEP_REWALK_DUPLICATE_TOL: float = field(
+        default=1e-12,
+        metadata={"description": "Deep re-walk (R96): two finalists with the same form whose search δ differ by "
+                  "at most this are one finalist (symmetric copies). A finite number >= 0."},
+    )
+
     ENABLE_MICRO_HILL_CLIMB: bool = field(
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
@@ -679,11 +775,13 @@ class SearchConfig(Configurable):
         tie rule, R94).
         :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
             ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
-            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
+            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`), or a bad deep re-walk setting
+            (``DEEP_REWALK*``, :func:`validate_deep_rewalk`, R96).
         """
         require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
         validate_micro_climb_ties(self)
+        validate_deep_rewalk(self)
         self._validate_anneal_schedule()
 
     def _validate_anneal_schedule(self) -> None:

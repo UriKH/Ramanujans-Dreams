@@ -206,6 +206,15 @@ def _read(path):
         return pickle.load(fh)
 
 
+def _set_delta(out, path, rec, delta):
+    """Give a row a new δ in its row file and in the shard JSONL (a later line), so the file still matches its row."""
+    rec["delta"] = delta
+    with open(path, "wb") as fh:
+        pickle.dump(rec, fh)
+    with open(out, "a") as fh:
+        fh.write(json.dumps({"trajectory_id": rec["trajectory_id"], "constant": rec["constant"], "delta": delta}) + "\n")
+
+
 def _patches(out):
     rows = []
     for line in open(out):
@@ -224,9 +233,7 @@ class TestNeverLowerDelta:
         for path in _row_files(out).values():
             rec = _read(path)
             if _canon(rec["form"]) == _canon(COLD):
-                rec["delta"] = 0.5
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, 0.5)
         assert sc.consolidate_shard(out, [const]) == 0
         assert _patches(out) == []
 
@@ -241,9 +248,7 @@ class TestNeverLowerDelta:
             if _canon(rec["form"]) == _canon(COLD):
                 cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
                 r = pl.choose_best_delta(cols, [BETTER], const.value_sympy, rec["settings"], depth=rec["fit_depth"])
-                rec["delta"] = r.delta - 2e-16
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, r.delta - 2e-16)
         assert sc.consolidate_shard(out, [const]) == 0
 
 
@@ -330,6 +335,43 @@ class TestParallel:
         assert results[0] == results[1] and results[0][0] == 1
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #5 (C1), ledger R102: a speculative look-ahead walk that SA never claims runs
+# ``build_trajectory_dtos`` in a worker, so it leaves a row file, but its row is never written; the pass then appended
+# patch lines with no base row (kite job 5031402: 2,709 such lines in 36 shard files).
+
+class TestOrphanRowFiles:
+    @pytest.mark.timeout(900)
+    def test_row_file_without_a_base_row_gets_no_patch(self, shard_copy):
+        """A row file whose (trajectory, constant) has no base row in the shard JSONL (a dropped look-ahead walk: here
+        #2's columns under another trajectory id) is offered no form and gets no patch line; the real #2 row still gets
+        its patch.  An orphan patch line already in the file (written by the pass before this fix) is read as before:
+        it holds no base row either, and the merged rows still load."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.storage.importer import Importer
+        out, const = shard_copy
+        cold = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(COLD))
+        orphans = ("shard-test__dropped", "shard-test__old_orphan")
+        for tid in orphans:
+            rec = _read(cold)
+            rec["trajectory_id"] = tid
+            with open(os.path.join(sc.consolidation_dir(out), f"{sc._safe(tid)}__{sc._safe(rec['constant'])}.pkl"),
+                      "wb") as fh:
+                pickle.dump(rec, fh)
+        with open(out, "a") as fh:                  # an old orphan patch line: no direction, start or fingerprint
+            fh.write(json.dumps({"trajectory_id": orphans[1], "constant": const.name, "identified": True,
+                                 "delta": 0.15, "p_vector": list(BETTER[0]), "q_vector": list(BETTER[1]),
+                                 "identify_note": "consolidated: a form found on another trajectory of the shard"})
+                     + "\n")
+        assert sc.consolidate_shard(out, [const]) == 1
+        patched = [r["trajectory_id"] for r in _patches(out)]
+        assert patched.count(orphans[1]) == 1 and orphans[0] not in patched     # only the old line, no new one
+        rows = Importer._read_jsonl(out, merge=True)
+        r2 = next(r for r in rows if r.get("direction") and tuple(int(x) for x in r["direction"]) == DIR_2)
+        assert _canon((tuple(int(x) for x in r2["p_vector"]), tuple(int(x) for x in r2["q_vector"]))) == _canon(BETTER)
+        assert not os.path.exists(sc.consolidation_dir(out))
+
+
 class TestDefaults:
     def test_on_by_default_all_forms_with_an_off_knob(self, tmp_path, monkeypatch):
         """User 2026-12-05: on by default with a knob to turn it off ("By default turn on ... add a knob"); no cap on
@@ -378,3 +420,59 @@ class TestMonitor:
         assert len(ends) == 1 and ends[0]["f"]["status"] == "done"
         assert ends[0]["f"]["metrics"]["changed"] == 1 and ends[0]["f"]["metrics"]["rows"] == 2
         assert sum(steps) == 2
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #6 (A3/D11), ledger R102: start_consolidation wiped the folder at every attempt, so after a
+# shard retry or a resumed job the rows walked in the earlier attempt (cached now, not walked again: no new file) were
+# never offered the shard's forms — the consolidated δ depended on whether the shard was interrupted.
+
+class TestInterruptedAttempt:
+    @pytest.mark.timeout(900)
+    def test_rows_of_an_interrupted_attempt_are_still_consolidated(self, shard_copy, monkeypatch):
+        """Attempt 1 identified both rows (files written) and was killed before its pass; attempt 2 starts the pass
+        again and finds both rows cached (no walk, no new file): #2 still gets BETTER, as without the interruption."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+        sc.start_consolidation(out)                 # the retry / resumed job
+        assert len(_row_files(out)) == 2
+        assert sc.consolidate_shard(out, [const]) == 1
+        assert [_canon((tuple(p["p_vector"]), tuple(p["q_vector"]))) for p in _patches(out)] == [_canon(BETTER)]
+        assert not os.path.exists(sc.consolidation_dir(out))
+
+    @pytest.mark.timeout(900)
+    @pytest.mark.parametrize("change", ["unidentified", "other_form"])
+    def test_a_file_is_not_applied_to_a_row_that_changed(self, shard_copy, change):
+        """A kept file belongs to the row as it was walked then; when the stored row is different now (re-walked in a
+        later attempt: unidentified, or identified with another form, so no new file replaced the old one) the file is
+        stale and the row gets no patch from it."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        rows = [json.loads(line) for line in open(out)]
+        r2 = next(r for r in rows if tuple(int(x) for x in r["direction"]) == DIR_2)
+        newer = dict(r2)
+        extra = []
+        if change == "unidentified":
+            newer.update(identified=False, delta=-1.0, p_vector=None, q_vector=None)
+            extra.append(dict(r2, trajectory_id="shard-test__other"))   # keeps COLD a shard form: two forms offered
+        else:                                       # same level, another (scaled) form: not the file's form
+            newer.update(p_vector=[2 * x for x in COLD[0]], q_vector=[3 * x for x in COLD[1]], delta=-0.2)
+        with open(out, "a") as fh:
+            for r in [newer] + extra:
+                fh.write(json.dumps(r) + "\n")
+        assert sc.consolidate_shard(out, [const]) == 0
+        assert _patches(out) == []
+
+    @pytest.mark.timeout(900)
+    def test_file_matches_its_stored_row(self, shard_copy):
+        """The match the staleness check relies on: each file's form and δ equal its stored row's (δ exactly: the
+        same float, through JSON)."""
+        out, _ = shard_copy
+        rows = {r["trajectory_id"]: r for r in map(json.loads, open(out))}
+        for path in _row_files(out).values():
+            rec = _read(path)
+            row = rows[rec["trajectory_id"]]
+            assert _canon(rec["form"]) == _canon((row["p_vector"], row["q_vector"]))
+            assert rec["delta"] == row["delta"]

@@ -153,3 +153,12 @@ def test_require_number_strict_bounds(value, kw, ok):
     else:
         with pytest.raises(ValueError, match=r"s\.X"):
             require_number("s", "X", value, **kw)
+
+
+def test_search_validate_checks_deep_rewalk():
+    """``SearchConfig.validate`` (``config.configure``, ``System.run``) also rejects a bad ``DEEP_REWALK*`` value (R96)."""
+    from dreamer.configs.search import SearchConfig
+    cfg = SearchConfig()
+    cfg.DEEP_REWALK_FINALISTS = 1
+    with pytest.raises(ValueError, match="DEEP_REWALK_FINALISTS"):
+        cfg.validate()

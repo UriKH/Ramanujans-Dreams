@@ -23,6 +23,8 @@ The in-process ``_InlinePool`` runs every task synchronously in the test process
 (after the real ``_pool_init``), so the walks are real but deterministic.
 """
 
+import os
+
 import numpy as np
 import pytest
 import sympy as sp
@@ -356,6 +358,33 @@ def test_speculation_is_reranked_as_walks_finish(shard):
     assert known == sorted(known) and known[-1] == 3       # filled in as walks finished
     assert pf.stats["submitted"] == 2                       # both speculative walks started
     assert ctx["seen_trajectories"].keys() == ref_ctx["seen_trajectories"].keys()
+
+
+def test_evicted_walk_leaves_no_consolidation_row_file(tmp_path, monkeypatch):
+    """Audit 2026-12-24 #5 (C1), ledger R102: a speculative walk writes its shard-consolidation row file in the worker
+    (``build_trajectory_dtos``); when the prefetcher drops it unclaimed, its row is never written, so its row file is
+    removed too.  The file of a walk that was claimed stays.  Real walks on the 2F1 log(2) shard."""
+    from dreamer.search.searchers import shard_consolidation as sc
+    _shallow_identification(monkeypatch)
+    monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    shard = _log2_shard(monkeypatch)
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+    ctx = _ctx(shard, [])
+    ctx["constant"] = LOG2
+    out = os.path.join(str(tmp_path), f"{ctx['shard_id']}.jsonl")
+    sc.start_consolidation(out)
+    pool = _InlinePool(shard, ctx["start"], processes=16)
+    pf = WalkPrefetcher(pool, ctx, max_age=0)
+    pf.speculate([[_vec(1, 1, 1), _vec(1, 1, 2)]])       # both identify log(2)
+    files = sorted(os.listdir(sc.consolidation_dir(out)))
+    assert len(files) == 2, "the speculative walks recorded no columns — test is vacuous"
+    kept = next(iter(pf._entries))
+    pf.take(kept)
+    pf.next_step()
+    pf.next_step()
+    assert pf.stats["dropped"] == 1
+    assert os.listdir(sc.consolidation_dir(out)) == [f"{sc._safe(kept)}__{sc._safe(LOG2.name)}.pkl"]
 
 
 # ---------------------------------------------------------------------------
