@@ -318,6 +318,14 @@ $\rank[\idp;\idq;D]=\rank D+1$. Then $\idp=\alpha\mathbf u+(D\text{-part})$ and 
 one $\mathbf u$, so $r_N\to\alpha/\beta\in\Q$. Such forms are rejected. Forms with $\idp,\idq\in\operatorname{span}D$
 (``0/0'') are kept, because they can carry $L$ at the next order.
 
+The limit $\alpha/\beta$ needs the $D$-part to be negligible against $\mathbf u\cdot\mathbf v$. That fails when $D$ is
+incomplete: the finder may return only some vectors of a dependence subspace that $\mathbf u$ also lies in (kite job
+5031402 at depth 1000: $D=\{(2,-1,0,0)\}$, $\idp=3\idq-\mathbf d$, the form holds 3061 digits of $\pi$). So the premise is
+checked on the column: with $(a,b)\neq0$, $a\idp+b\idq\in\operatorname{span}D$ and $r=-b/a$, the form is rejected only
+when $|r_N-r|\le|r_N-L|=10^{-D(N)}$; a ratio holding $L$ to $D(N)$ digits and further from $r$ does not tend to $r$.
+When $\idq\in\operatorname{span}D$ ($a=0$, the claim ``$\idq\cdot\mathbf v\to0$, the ratio diverges''), the form is
+rejected only when it holds no digit of $L$ ($D(N)\le0$); kite shard 60dabb8e has $\idq=15\,\mathbf d$ and 17\,143 digits.
+
 The safeguard is needed for rational targets, which are now refused before any LLL. For irrational $L$ it is
 redundant whenever $2k>\mu+1$: a rational-limit form holds $\lesssim\mu h$ digits, and significance demands
 $\gtrsim(2k-1)h$. Measured: it never decided an outcome on 275 trajectories. The project kept it on 2026-12-03 as a
