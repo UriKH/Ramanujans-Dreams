@@ -434,6 +434,9 @@ class ResilientPool:
         #: Cores borrowed from the run's spare budget and not given back (workers beyond ``requested``).
         self.borrowed = 0
         self.borrows = 0
+        #: Cores borrowed over the pool's life (kept grants, summed; reported by ``pool_closed``).
+        self.borrowed_total = 0
+        self._close_logged = False
         self._last_borrow = 0.0
         self._no_borrow_until = 0.0
         self._processes = memory_worker_cap(self._requested)
@@ -825,6 +828,7 @@ class ResilientPool:
         if keep <= 0:
             return
         self.borrowed += keep
+        self.borrowed_total += keep
         self.borrows += 1
         self._processes += keep
         ex._max_workers = self._processes
@@ -1395,6 +1399,7 @@ class ResilientPool:
             self._bg_stop.set()
             self._wake.set()
         with self._lock:
+            held = self.borrowed
             self._give_back_all()
             self._retiring = []
         if self._reporter is not None and self._reported:
@@ -1407,15 +1412,20 @@ class ResilientPool:
         if handle is not None:
             self._monitor_handle = None
             from dreamer.utils import monitoring
-            from dreamer.utils.logger import Logger
             monitoring.unregister_pool(handle)
+        if not self._close_logged:               # once, also without a run monitor (like pool_created)
+            self._close_logged = True
+            from dreamer.utils.logger import Logger
+            borrowed = (f", {self.borrowed_total} core(s) borrowed in {self.borrows} grant(s), {held} held at close"
+                        if self.borrowed_total else "")
             Logger.event(
                 "pool_closed",
-                f"[{self._name}] closed after {self.completed} task(s), {self.deaths} worker death(s)",
+                f"[{self._name}] closed after {self.completed} task(s), {self.deaths} worker death(s){borrowed}",
                 Logger.Levels.debug, pool=self._name, completed=self.completed, deaths=self.deaths,
                 shrinks=self.shrinks, grows=self.grows, peak_mb=round(self.peak_worker_mb, 1),
                 task_seconds=round(self.task_seconds, 1), longest_s=round(self.longest_s, 1),
-                slow_tasks=self._slow_count,
+                slow_tasks=self._slow_count, borrowed_at_close=held, borrowed_total=self.borrowed_total,
+                borrows=self.borrows,
             )
 
     def close(self) -> None:
