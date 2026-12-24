@@ -16,6 +16,12 @@ How:
   dependences (when small; they spare the LLL ladder) to a temporary file
   ``<shard>.jsonl.consolidate/<trajectory>__<constant>.pkl`` — nothing is kept in memory; one file per row, so
   parallel workers never share a file;
+* a speculative look-ahead walk that the search drops unclaimed also ran ``build_trajectory_dtos``, so it left a row
+  file, but its row is never written: :class:`~dreamer.search.methods.flatland.parallel_eval.WalkPrefetcher` removes
+  that file (:func:`discard_columns`), and the pass offers forms only to row files whose (trajectory, constant) has a
+  base row (direction, start, fingerprint) in the shard JSONL — no patch line without a base row (audit 2026-12-24
+  #5: kite job 5031402 had 2,709 of them in 36 shard files; readers merge such a line into nothing and the
+  micro-climb and the summary ignore it, as before);
 * after the shard's search, :func:`consolidate_shard` takes the shard's forms from its JSONL, ranked by the best δ any
   row reached with them — all of them by default (``search.CONSOLIDATION_MAX_FORMS`` > 0 caps them) —, and offers
   every row the ones other than its own (its own is already scored: the stored δ) through
@@ -84,6 +90,32 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:120]
 
 
+def _row_file_name(trajectory_id: str, constant_name: str) -> str:
+    """
+    The name of a row's file in the shard's temporary folder.
+    :param trajectory_id: The row's trajectory id.
+    :param constant_name: The row's constant name.
+    :return: ``<trajectory>__<constant>.pkl`` (file-name-safe).
+    """
+    return f"{_safe(trajectory_id)}__{_safe(constant_name)}.pkl"
+
+
+def discard_columns(output_path: str, trajectory_id: str, constant_name: str) -> None:
+    """
+    Remove the row file of a walk whose row is never written (a speculative look-ahead walk dropped unclaimed); no-op
+    when there is none.
+    :param output_path: The shard's JSONL path.
+    :param trajectory_id: The walk's trajectory id.
+    :param constant_name: The walk's constant name.
+    """
+    if not output_path:
+        return
+    try:
+        os.remove(os.path.join(consolidation_dir(output_path), _row_file_name(trajectory_id, constant_name)))
+    except FileNotFoundError:
+        pass
+
+
 def record_columns(handler, result, *, output_path: str, trajectory_id: str, constant_name: str) -> Optional[str]:
     """
     Write the columns of one identified row to the shard's temporary folder (no-op when the pass is off, the row is
@@ -125,7 +157,7 @@ def record_columns(handler, result, *, output_path: str, trajectory_id: str, con
     folder = consolidation_dir(output_path)
     if not os.path.isdir(folder):          # no shard search started the pass (see start_consolidation)
         return None
-    path = os.path.join(folder, f"{_safe(trajectory_id)}__{_safe(constant_name)}.pkl")
+    path = os.path.join(folder, _row_file_name(trajectory_id, constant_name))
     tmp = path + f".{os.getpid()}.tmp"
     with open(tmp, "wb") as fh:
         pickle.dump(rec, fh)
@@ -230,10 +262,30 @@ def _consolidate_row(task):
         return TaskError(os.path.basename(path), f"{type(e).__name__}: {e}")
 
 
+def _base_row_files(output_path: str) -> set:
+    """
+    The row-file names of the shard's rows that have a base row in its JSONL: a line with the row's direction, start
+    and fingerprint (a patch line alone is not one).
+    :param output_path: The shard's JSONL path.
+    :return: Their :func:`_row_file_name` names.
+    """
+    names = set()
+    with open(output_path) as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue                                   # a torn last line of a killed run
+            if (isinstance(r, dict) and r.get("direction") is not None and r.get("start_point") is not None
+                    and r.get("config_fingerprint") is not None):
+                names.add(_row_file_name(r.get("trajectory_id"), r.get("constant")))
+    return names
+
+
 def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
     """
-    Offer every identified row of the shard the shard's best-δ forms (see the module docstring), append a patch
-    line for every row whose δ improves, and remove the temporary folder.
+    Offer every identified row of the shard that has a base row in its JSONL the shard's best-δ forms (see the module
+    docstring), append a patch line for every row whose δ improves, and remove the temporary folder.
     :param output_path: The shard's JSONL path.
     :param constants: The shard's constants (:class:`Constant`), to resolve the rows' constant names.
     :param pool: The searcher's process pool (anything with ``imap(fn, tasks)``: the per-shard eval pool or the
@@ -248,6 +300,9 @@ def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
     try:
         t0 = time.time()
         files = sorted(f for f in os.listdir(folder) if f.endswith(".pkl"))
+        if files:                       # only rows with a base row: a dropped look-ahead walk left a file, no row
+            based = _base_row_files(output_path) if os.path.exists(output_path) else set()
+            files = [f for f in files if f in based]
         forms = shard_forms(output_path) if files and os.path.exists(output_path) else {}
         table = {}
         for c in constants:

@@ -91,7 +91,9 @@ offered the forms the shard's other trajectories found (all of them by default;
 `config.search.CONSOLIDATION_MAX_FORMS` caps them to the best-δ ones). A form
 enters only if it passes every identification check on that trajectory's own
 columns, and the best of them replaces the trajectory's form only when its δ is
-higher — a δ never drops. The rows run on the searcher's process pool, and the
+higher — a δ never drops. Only trajectories with a written row take part: a
+speculative look-ahead walk that SA drops unclaimed leaves no row and gets no
+patch line. The rows run on the searcher's process pool, and the
 pass shows in the run monitor as a "consolidation shard …" task.
 
 Last, the **deep re-walk of the finalists** (`searchers/deep_rewalk.py`, ledger

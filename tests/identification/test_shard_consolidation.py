@@ -330,6 +330,43 @@ class TestParallel:
         assert results[0] == results[1] and results[0][0] == 1
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #5 (C1), ledger R102: a speculative look-ahead walk that SA never claims runs
+# ``build_trajectory_dtos`` in a worker, so it leaves a row file, but its row is never written; the pass then appended
+# patch lines with no base row (kite job 5031402: 2,709 such lines in 36 shard files).
+
+class TestOrphanRowFiles:
+    @pytest.mark.timeout(900)
+    def test_row_file_without_a_base_row_gets_no_patch(self, shard_copy):
+        """A row file whose (trajectory, constant) has no base row in the shard JSONL (a dropped look-ahead walk: here
+        #2's columns under another trajectory id) is offered no form and gets no patch line; the real #2 row still gets
+        its patch.  An orphan patch line already in the file (written by the pass before this fix) is read as before:
+        it holds no base row either, and the merged rows still load."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.storage.importer import Importer
+        out, const = shard_copy
+        cold = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(COLD))
+        orphans = ("shard-test__dropped", "shard-test__old_orphan")
+        for tid in orphans:
+            rec = _read(cold)
+            rec["trajectory_id"] = tid
+            with open(os.path.join(sc.consolidation_dir(out), f"{sc._safe(tid)}__{sc._safe(rec['constant'])}.pkl"),
+                      "wb") as fh:
+                pickle.dump(rec, fh)
+        with open(out, "a") as fh:                  # an old orphan patch line: no direction, start or fingerprint
+            fh.write(json.dumps({"trajectory_id": orphans[1], "constant": const.name, "identified": True,
+                                 "delta": 0.15, "p_vector": list(BETTER[0]), "q_vector": list(BETTER[1]),
+                                 "identify_note": "consolidated: a form found on another trajectory of the shard"})
+                     + "\n")
+        assert sc.consolidate_shard(out, [const]) == 1
+        patched = [r["trajectory_id"] for r in _patches(out)]
+        assert patched.count(orphans[1]) == 1 and orphans[0] not in patched     # only the old line, no new one
+        rows = Importer._read_jsonl(out, merge=True)
+        r2 = next(r for r in rows if r.get("direction") and tuple(int(x) for x in r["direction"]) == DIR_2)
+        assert _canon((tuple(int(x) for x in r2["p_vector"]), tuple(int(x) for x in r2["q_vector"]))) == _canon(BETTER)
+        assert not os.path.exists(sc.consolidation_dir(out))
+
+
 class TestDefaults:
     def test_on_by_default_all_forms_with_an_off_knob(self, tmp_path, monkeypatch):
         """User 2026-12-05: on by default with a knob to turn it off ("By default turn on ... add a knob"); no cap on

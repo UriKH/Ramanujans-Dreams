@@ -31,6 +31,7 @@ ray.  ``pool=None`` evaluates serially in-process.
 import collections
 import json
 import multiprocessing as mp
+import os
 import time
 from multiprocessing import Pool
 from multiprocessing.managers import SyncManager
@@ -332,6 +333,24 @@ class WalkPrefetcher:
         for tid in stale:
             del self._entries[tid]
         self.stats["dropped"] += len(stale)
+        _discard_row_files(self.ctx, stale)
+
+
+def _discard_row_files(eval_ctx: dict, tids: Sequence[str]) -> None:
+    """
+    Remove the shard-consolidation row files of dropped speculative walks: the worker's ``build_trajectory_dtos``
+    wrote them, but their rows are never written (audit 2026-12-24 #5; the pass also skips row files without a base
+    row).  Only finished walks are dropped, so no worker writes such a file afterwards.
+    :param eval_ctx: The evaluation context (its ``shard_id`` and ``constant``).
+    :param tids: Trajectory ids of the dropped walks.
+    """
+    export = config.system.EXPORT_SEARCH_RESULTS
+    if not tids or not export or not getattr(config.search, "CONSOLIDATE_SHARD_FORMS", False):
+        return
+    from dreamer.search.searchers.shard_consolidation import discard_columns
+    out = os.path.join(export, f"{eval_ctx['shard_id']}.jsonl")
+    for tid in tids:
+        discard_columns(out, tid, eval_ctx["constant"].name)
 
 
 def evaluate_batch(
