@@ -91,6 +91,15 @@ EXEMPT_KNOBS: Dict[str, str] = {
     # none at present
 }
 
+#: Knobs left out of the hash while they hold their neutral value: a knob that adds an optional step, introduced after
+#: rows were stored, whose neutral value runs exactly the code without the step.  Rows written before the knob existed
+#: then stay fresh (and byte-identical) while it is neutral; any other value changes the fingerprint.  Each entry
+#: needs a justification (and a test that the neutral value never enters the step).
+NEUTRAL_KNOB_VALUES: Dict[str, object] = {
+    # R95 (2026-12-24): "off" never calls ``identification.common_factor`` (tests/identification/test_common_factor.py)
+    "identification.COMMON_FACTOR_SEARCH": "off",
+}
+
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
 #: unless the CMF sets its own ``use_inv_t`` (``dreamer.utils.walk_type``).  The
 #: fingerprint functions take the trajectory's resolved ``walk_type`` and use it as
@@ -154,6 +163,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
             "identification.MODULAR_LCM_FACTORS",
+            # Common-factor cells (R95, 2026-12-24); hashed only when not "off" (NEUTRAL_KNOB_VALUES).
+            "identification.COMMON_FACTOR_SEARCH",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form
@@ -194,6 +205,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
         # Not bumped (R85 scope 4, 2026-12-23): identification.REQUIRED_DIGITS_AT is a new knob of this group (the hash
         # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
+        # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH is new; at "off" it is left out of the hash
+        # (NEUTRAL_KNOB_VALUES), so stored rows keep their fingerprint; "cells" changes it.
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
@@ -324,8 +337,9 @@ def _attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Opti
         knobs, deps, uses_depth, version = _all_knobs(), (TIER1,), True, 0
     else:
         knobs, deps, uses_depth, version = meta.config, meta.deps, meta.uses_depth, meta.version
-    values = tuple((k, json.dumps(_canonical(_knob_value_for(k, walk_type)), sort_keys=True))
-                   for k in sorted(knobs) if k not in exclude)
+    values = tuple((k, json.dumps(_canonical(v), sort_keys=True))
+                   for k, v in ((k, _knob_value_for(k, walk_type)) for k in sorted(knobs) if k not in exclude)
+                   if not (k in NEUTRAL_KNOB_VALUES and v == NEUTRAL_KNOB_VALUES[k]))
     if reuse_policy() == "recompute":
         values += (("@run", str(getattr(config.system, "RUN_ID", None))),)
     return _fingerprint_for(

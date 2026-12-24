@@ -140,4 +140,19 @@ class IdentificationConfig(Configurable):
                   "open research (R37). Try (1, 2) to enable."},
     )
 
+    COMMON_FACTOR_SEARCH: str = field(
+        default="off",
+        metadata={"description": "Common-factor search of the 'level' ranking (LLL engine, scalar targets; R95): "
+                  "'off' (default) or 'cells' — the column's common-factor structure is measured from the walk column "
+                  "itself (primes <= N/2 as lcm(1..N/2) and prime powers, larger primes in blocks of ~200 digits, each "
+                  "tested for short kernel vectors that cannot be chance at ALPHA; blocks with one rational span "
+                  "merge into a cell) and one relation LLL runs inside each cell's exact lattice {v : v.a = 0 mod "
+                  "M_cell}, unless the level's best candidate already shares M_cell. Finds same-level forms with a "
+                  "large gcd(P, Q) (much better delta) without assuming the pFq lcm structure of MODULAR_LCM_FACTORS. "
+                  "Every form still passes the usual checks and level choice. 'off' leaves rows and their "
+                  "fingerprints unchanged; 'cells' recomputes stored Tier-1 rows. Study: "
+                  "context/investigations/search_speed/r95_highgcd_forms/."},
+    )
+
+
 identification_config: IdentificationConfig = IdentificationConfig()
