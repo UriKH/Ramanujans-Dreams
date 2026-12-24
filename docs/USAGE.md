@@ -245,7 +245,9 @@ How RD treats a seed:
 | `SmallAngleSearchMod`, `GradientAscentMod` | — | Deprecated; kept for old runs. |
 
 Every searcher ends with the **shard consolidation pass**: each identified trajectory is offered the formulas its
-shard's other trajectories found, and takes one only when it passes every identification check and raises δ.
+shard's other trajectories found, and takes one only when it passes every identification check and raises δ. When a
+shard is searched again, its stored rows are re-walked for the pass only if the new run found a formula none of them
+holds.
 
 **Deep re-walk of the finalists** (off by default; `config.search.DEEP_REWALK = True` turns it on): after the
 consolidation pass, the shard's top 5 distinct finalists are walked deeper (depths 1000 … 4000) with the formula they

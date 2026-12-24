@@ -93,8 +93,16 @@ enters only if it passes every identification check on that trajectory's own
 columns, and the best of them replaces the trajectory's form only when its δ is
 higher — a δ never drops. Only trajectories with a written row take part: a
 speculative look-ahead walk that SA drops unclaimed leaves no row and gets no
-patch line. The rows run on the searcher's process pool, and the
-pass shows in the run monitor as a "consolidation shard …" task.
+patch line. When a shard is searched again after a completed run, its stored
+rows are reused without a walk, so they have no columns for the pass. If this
+run found a form that no reused row holds (and that the pass offers), the pass
+first re-walks the reused identified rows that are fresh under the current
+settings (the usual walk path, with the shard's form cache); a re-walk that
+raises a row's δ is written as the row's line, a lower one is dropped. If every
+form of this run is already held by a reused row, nothing is re-walked: an
+earlier pass offered it. The rows run on the searcher's process pool, and the
+pass shows in the run monitor as a "consolidation shard …" task (log line: rows,
+reused rows re-walked, changed).
 
 Last, the **deep re-walk of the finalists** (`searchers/deep_rewalk.py`, ledger
 R96; off by default, on with `config.search.DEEP_REWALK = True`): per constant

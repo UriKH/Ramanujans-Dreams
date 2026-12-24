@@ -557,6 +557,10 @@ class TestReusedRowsOfACompletedRun:
         assert len(walks) == 1
         r2 = _merged(out, DIR_2)
         assert _form_of(r2) == _canon(BETTER) and r2["delta"] > 0.1
+        lines = [json.loads(line) for line in open(out)]
+        via = [r for r in lines if r["trajectory_id"] == r2["trajectory_id"]
+               and ("consolidation_rewalk" in r or "consolidated" in str(r.get("identify_note") or ""))]
+        assert len(via) == 1 and ("consolidation_rewalk" in via[0]) == (cache == "holds_new_form")
 
     @pytest.mark.timeout(900)
     def test_no_rewalk_when_every_new_form_is_held_by_a_stored_row(self, new_run, monkeypatch):
@@ -566,7 +570,8 @@ class TestReusedRowsOfACompletedRun:
         cold = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(COLD))
         rec = _read(cold)
         rows = [json.loads(line) for line in open(out)]
-        base = dict(next(r for r in rows if r["trajectory_id"] == rec["trajectory_id"]), trajectory_id="shard-test__new")
+        base = dict(next(r for r in rows if r["trajectory_id"] == rec["trajectory_id"]),
+                    trajectory_id="shard-test__new")
         _reuse(out, COLD)
         _reuse(out, BETTER)
         rec["trajectory_id"] = "shard-test__new"
@@ -605,7 +610,8 @@ class TestReusedRowsOfACompletedRun:
         rows = [json.loads(line) for line in open(out)]
         r2 = next(r for r in rows if tuple(int(x) for x in r["direction"]) == DIR_2)
         with open(out, "a") as fh:
-            fh.write(json.dumps({"trajectory_id": r2["trajectory_id"], "constant": r2["constant"], "delta": 0.5}) + "\n")
+            fh.write(json.dumps({"trajectory_id": r2["trajectory_id"], "constant": r2["constant"],
+                                 "delta": 0.5}) + "\n")
         n_lines = sum(1 for _ in open(out))
         walks = _count_rewalks(monkeypatch)
         _consolidate(out, const)
@@ -634,7 +640,31 @@ class TestNewForms:
         assert sc.new_forms(str(out), reused) == {}                       # form 2 is held by b
         write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.5, 3)])
         assert sc.new_forms(str(out), reused) == {"c": {((1, 3), (1, 4))}}
+        monkeypatch.setattr(config.search, "CONSOLIDATION_MAX_FORMS", 2)
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.05, 3)])
+        assert sc.new_forms(str(out), reused) == {}                       # form 3 is not offered (cap 2: forms 1, 2)
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.5, 3)])
+        assert sc.new_forms(str(out), reused) == {"c": {((1, 3), (1, 4))}}   # offered now (cap 2: forms 1, 3)
         monkeypatch.setattr(config.search, "CONSOLIDATION_MAX_FORMS", 1)
-        assert sc.new_forms(str(out), reused) == {}                       # form 3 is not offered (cap 1: form 1)
-        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.95, 3)])
-        assert sc.new_forms(str(out), reused) == {"c": {((1, 3), (1, 4))}}
+        assert sc.new_forms(str(out), reused) == {}                       # one form offered: no offer at all
+
+    @pytest.mark.timeout(900)
+    def test_rewalk_on_the_eval_pool_takes_the_workers_shard(self, new_run, monkeypatch):
+        """On the shard's eval pool the task carries no shard: the worker's (``_POOL_STATE``) is used; the result is
+        the in-process one."""
+        from dreamer.search.methods.flatland.parallel_eval_worker import _POOL_STATE
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = new_run
+        _reuse(out, COLD)
+        monkeypatch.setitem(_POOL_STATE, "shard", _standin_shard())
+        tasks = []
+
+        class InlineEvalPool:                       # a worker of the eval pool, in this process
+            def imap(self, fn, items):
+                for t in items:
+                    tasks.append(t)
+                    yield fn(t)
+        sc.consolidate_shard(out, [const], pool=InlineEvalPool(), shard=_standin_shard(), shard_encoding_str="enc")
+        assert [t[0] for t in tasks if len(t) == 4 and isinstance(t[1], dict)] == [None]     # the re-walk task
+        r2 = _merged(out, DIR_2)
+        assert _form_of(r2) == _canon(BETTER) and r2["delta"] > 0.1
