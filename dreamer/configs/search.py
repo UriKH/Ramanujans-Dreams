@@ -281,11 +281,11 @@ class SearchConfig(Configurable):
     )
     ANNEAL_WALK_BUDGET: int = field(
         default=0,
-        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated — the cooling clock and the stop. A ray counts once per run whether it is walked or served from a stored row (a resumed shard therefore takes the same path as an uninterrupted one), so it bounds the new walks from above (at most one neighbourhood, 2 d_flat walks, past it). 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 1800."},
+        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated — the cooling clock and the stop. A ray counts once per run whether it is walked or served from a stored row (a resumed shard therefore takes the same path as an uninterrupted one), so it bounds the new walks from above (at most one neighbourhood, 2 d_flat walks, past it). 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 2400."},
     )
     ANNEAL_BUDGET_STEPS: int = field(
-        default=150,
-        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each). 150 = the value the family checks used (Zeus 5058472 / 5058494, 5 pFq families + G4244: equal to the old schedule on 4 of 5, 200 never better after the micro-climb but up to 3.6x the time; on the kite 200 >= 150 on every shard checked, better on 3); 150 vs 200 is still the user's choice (R87, pending the SA vs SPSA comparison)."},
+        default=200,
+        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each). 200 (user 2026-12-25: the better results): on the kite 200 >= 150 on every shard checked and better on 3; on the other families (Zeus 5058472 / 5058494, 5 pFq families + G4244) 200 equals 150 after the micro-climb at up to 3.6x the time. 150 is the cheaper choice when time matters more than the last δ."},
     )
     ANNEAL_P0: float = field(
         default=0.9,
