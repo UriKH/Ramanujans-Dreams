@@ -96,8 +96,10 @@ class TestConsolidateShard:
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
         monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
         monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
-        # the congruence-constrained calls off: with them #2 finds the better form by itself (nothing to consolidate)
+        # the congruence-constrained calls and the common-factor cells off: with them #2 finds the better form by
+        # itself (nothing to consolidate)
         monkeypatch.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+        monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")
         cmf = _cmf()
         keys = list(cmf.matrices.keys())
         const = R.log(2)
@@ -160,6 +162,7 @@ def _build_shard(folder):
         mp.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(folder))
         mp.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
         mp.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+        mp.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")      # else each row finds the form itself
         cmf = _cmf()
         keys = list(cmf.matrices.keys())
         const = R.log(2)
