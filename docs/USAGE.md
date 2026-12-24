@@ -317,6 +317,7 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
 | `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
+| `identification.COMMON_FACTOR_SEARCH` | `'cells'` | Also looks for a better formula of the same convergence rate whose numerator and denominator share a large factor (a much better δ), measured from the walk itself, for any CMF; `'off'` = without. Measured cost: 2–9 % of the walk + identification time per formula, about 3–4 % of a small whole search. Changing it does not recompute stored rows (use `system.REUSE_POLICY = 'recompute'` to re-identify them). Any other value is an error. |
 | `identification.LLL_BACKEND` | `'fpylll'` | LLL implementation: `'fpylll'` (fplll, the default) or `'flint'` (python-flint; faster with python-flint 0.9, slower with 0.8 as on Zeus). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
@@ -346,7 +347,7 @@ The main fields:
 | `delta` | The irrationality measure δ (`-inf` = did not converge). |
 | `identified` | Whether a formula `p/q` for the constant was found. |
 | `p_vector`, `q_vector` | The formula: the constant is approximated by `(p · v_n)/(q · v_n)` on the walk's column. |
-| `identify_reason` | Why the row is or is not identified (`identified`, `no form`, `not converging`, …). |
+| `identify_reason` | Why the row is or is not identified (`identified`, `no form`, `not converging`, `frozen walk`, `walk failed`, …; see [identification/README.md](../dreamer/utils/identification/README.md#reasons)). |
 | `walk_type`, `walk_depth`, `delta_depth` | How the walk was computed. |
 | `verified`, `verify_digits`, … | The post-process check of the formula ([section 7.3](#73-post-process-checks-and-extra-attributes)). |
 | `code_version` | Commit and library versions, to reproduce the row. |
@@ -524,6 +525,8 @@ Every warning is also an event in `runs/<run id>/events.jsonl`.
 |---------|---------|------------|
 | `seed_on_shard_wall` | A seed's start and direction lie inside a wall and no shard ray was given; the seed was skipped. | Give another trajectory that leaves the wall, or a shard ray ([4.3](#43-seeds-your-own-start-points-and-directions)). |
 | `user_start_frozen` | The walk from your start point cannot read anything: every depth gives the same rational. | Choose another start point or direction. |
+| `frozen_walk` | A walk's start is a pole whose exact limit is frozen (rank ≤ 1), or its exact product has rank ≤ 1; the row gets `identify_reason` `frozen walk` (not `walk failed`). The message names the pole step(s) or depth, the rank, and the nearest start on the ray that walks, start + k·direction with k ≤ 3 (checked; fields `suggested_k`, `suggested_start`). The start is not moved. | Walk the ray from the suggested start, or choose another start or direction. |
+| `start_unwalkable` | A walk cannot pass a pole near its start and is not known to be frozen: the exact limit there cannot be decided (`prefix undecided`), cannot be built (`no exact prefix`: too long or over its time limit), or the walk is singular (`singular walk`). The row stays `walk failed`; the start is not moved. The message names the start, the direction, the reason and the nearest start on the ray that walks (as for `frozen_walk`). | Walk the ray from the suggested start, or choose another start or direction. |
 | `shard_side_frozen` | The side your shard ray picks cannot be walked into from your start point. | Choose another start point, or the other side. |
 | `type2_seed_unwalkable` | A type-2 seed, converted to type 1, cannot be walked; it was skipped. | Choose another seed. |
 | `start_check_unfinished` | The check of a seed did not finish in time; the seed is used anyway. | Check the seed if its results look constant. |

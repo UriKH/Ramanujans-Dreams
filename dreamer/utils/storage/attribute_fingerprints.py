@@ -101,9 +101,14 @@ EXEMPT_KNOBS: Dict[str, str] = {
 #: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
 #: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
 #: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
-#: wrong.  Shared by every such knob (the same mechanism as R95's ``COMMON_FACTOR_SEARCH``, PR #96).  Each entry needs a
+#: wrong.  Shared by every such knob (R95, R97).  Each entry needs a
 #: justification.
 KEEP_STORED_KNOBS: Dict[str, str] = {
+    "identification.COMMON_FACTOR_SEARCH": (
+        "R95: 'cells' only adds candidates (every one passes the same checks and level choice); a row stored without "
+        "it is a valid identification, possibly with a worse delta, recomputed only on an explicit rerun."),
+    "identification.COMMON_FACTOR_LADDER": (
+        "R95: the cells' relation-weight ladder (cost only; measured: the same delta on every compared row)."),
     "identification.FORM_CHOICE_DELTA_WINDOW": (
         "R97: the best-delta choice across convergence levels and its tie window only choose among forms that pass the "
         "same checks; a row stored before R97 (fastest level's form) or with another window is a valid identification, "
@@ -173,6 +178,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
             "identification.MODULAR_LCM_FACTORS",
+            # Common-factor cells (R95, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
+            "identification.COMMON_FACTOR_SEARCH",
+            "identification.COMMON_FACTOR_LADDER",
             # Best δ across convergence levels (R97, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
             "identification.FORM_CHOICE_DELTA_WINDOW",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
@@ -215,6 +223,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
         # Not bumped (R85 scope 4, 2026-12-23): identification.REQUIRED_DIGITS_AT is a new knob of this group (the hash
         # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
+        # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH / COMMON_FACTOR_LADDER are new and left out
+        # of the hash (KEEP_STORED_KNOBS): stored rows keep their fingerprint whatever their value.
         # Not bumped (R97, 2026-12-24): the "level" choice stores the best-δ form across convergence levels (was: the
         # fastest level's).  Stored rows stay fresh (user: "Do it only on a rerun"): their form passed every check and
         # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The new

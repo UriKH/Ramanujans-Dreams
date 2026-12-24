@@ -142,6 +142,13 @@ class IdentifySettings:
     #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off — the default (user 2026-11-28: a
     #: heuristic tested on two shards only; ledger R37 studies the general common factor).
     modular_lcm_factors: Tuple[int, ...] = ()
+    #: Common-factor search of the "level" choice (scalar target, LLL engine; ledger R95): "off" (default) |
+    #: "cells" — one relation LLL inside each common-factor cell measured from the column
+    #: (:func:`~dreamer.utils.identification.common_factor.search_cells`), at the same place and weight as the
+    #: congruence calls: same-level forms with a large gcd(P, Q), so a smaller reduced denominator and a better δ.
+    common_factor_search: str = "off"
+    #: The cells' relation-weight ladder (:func:`~dreamer.utils.identification.common_factor.cell_weights`).
+    common_factor_ladder: bool = False
     #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
     #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
     lll_backend: Optional[str] = None
@@ -1389,6 +1396,12 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         for k in settings.modular_lcm_factors:
             search.lll_modular(w, math.lcm(*range(1, int(k * depth) + 1)))
         level = top_level()
+    # common-factor cells measured from the column (R95; CMF-independent): same-level forms whose P, Q share a cell's
+    # modulus — every form still goes through accept and this level choice
+    if level and settings.common_factor_search == "cells":
+        from dreamer.utils.identification import common_factor
+        if common_factor.search_cells(search, level, int(min(c.digits for c in level) - m_digits), depth):
+            level = top_level()
     # small integer combinations (coefficients −1, 0, 1) of the level's reduced basis: LLL returns a basis of the
     # level, not necessarily its member with the smallest coefficients (4F3(½) shard 4830: three forms of one level,
     # 10^7.49 / 10^7.6 / 10^7.71, the smallest missing at some depths)
@@ -1827,7 +1840,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, one LLL
         rung at each digit level (:func:`schedule`), an early stop of the ladder and window search at the top level, and
         the level assignment of :func:`_choose_by_level`.
-    :raises ValueError: For an unknown ``engine`` or ``ranking``.
+    :raises ValueError: For an unknown ``engine``, ``ranking``, ``required_digits_at`` or ``common_factor_search``.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
     if settings.engine not in ("lll", "lirec"):
@@ -1836,6 +1849,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         raise ValueError(f"unknown ranking {settings.ranking!r}")
     if settings.required_digits_at not in REQUIRED_DIGITS_AT:
         raise ValueError(f"unknown required_digits_at {settings.required_digits_at!r} (use 'fit' or 'delta')")
+    from dreamer.utils.identification.common_factor import validate_mode
+    validate_mode(settings.common_factor_search, "common_factor_search")
     members = _members(constant)
     if any(mem.expr.is_rational for mem in members):
         return Identification(Reason.RATIONAL_TARGET)

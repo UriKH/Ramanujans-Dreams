@@ -5,6 +5,7 @@ fingerprint, and :func:`build_trajectory_dtos`, which turns a handler into one s
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 import os
@@ -147,6 +148,38 @@ def _serialize_encoding(shard) -> str:
     if not encoding:
         return "whole_space"
     return ",".join(str(int(s)) for s in encoding)
+
+
+def _rank_if_at_most_one(mat) -> Optional[int]:
+    """
+    Exact rank of a rational matrix when it is ≤ 1, without ``fmpq_mat.rank()`` (R90; that took 67 s at depth 1000
+    and 449 s at depth 2000 on a 4×4 kite walk product, review 2026-12-24 finding 1).
+    Each row is multiplied by the lcm of its denominators (a non-zero row scaling keeps the rank), then the integer
+    matrix has rank ≤ 1 iff every 2×2 minor through one non-zero pivot (i0, j0) vanishes:
+    a[i][j]·a[i0][j0] = a[i][j0]·a[i0][j] for all i, j (then every row is a multiple of row i0).
+    :param mat: A FLINT rational matrix (``fmpq_mat``).
+    :return: 0 (zero matrix), 1, or ``None`` when the rank is ≥ 2.
+    """
+    from flint import fmpz
+    rows = []
+    for i in range(mat.nrows()):
+        entries = [mat[i, j] for j in range(mat.ncols())]
+        den = fmpz(1)
+        for e in entries:
+            den = den.lcm(e.q)
+        rows.append([e.p * (den // e.q) for e in entries])
+    pivot = next(((i, j) for i, r in enumerate(rows) for j, e in enumerate(r) if e != 0), None)
+    if pivot is None:
+        return 0
+    i0, j0 = pivot
+    p, top = rows[i0][j0], rows[i0]
+    for r in rows:
+        if r is top:
+            continue
+        c = r[j0]
+        if any(e * p != c * t for e, t in zip(r, top)):
+            return None
+    return 1
 
 
 class TrajectoryMatrixTimeout(Exception):
@@ -665,6 +698,21 @@ class TrajectoryAttributesHandler:
         # multiplies F in front of the oriented walk.  See ``dreamer/utils/walk_start.py``.
         self._prefix = None
         self._prefix_tried = False
+        # Set when the exact walk is known to be frozen (R90): the start is a pole whose exact limit has rank ≤ 1, or
+        # the exact walk product has rank ≤ 1 (no column to normalise).  ``_identification`` then reports
+        # ``frozen walk`` instead of ``walk failed``.  ``{"rank", "pole_steps", "depth"}``; see :meth:`_note_frozen`.
+        self._frozen_walk = None
+        self._no_column_logged = False      # the "Could not normalize" warning is printed once (R90)
+        # Why the walk cannot pass its first bad steps when it is not known to be frozen (R93): "prefix undecided",
+        # "no exact prefix" (too long / over its time limit) or "singular walk"; set by :meth:`_try_prefix`.
+        self._start_failure = None
+        self._unwalkable_logged = False     # the ``start_unwalkable`` event is logged once (R93)
+        # A quiet handler records but logs no events: the probes behind a suggested start (R93).
+        self._quiet = False
+        self._prefix_seconds = None         # None = walk_start.WALK_PREFIX_SECONDS
+        # Deepest depth whose exact oriented walk product is known to have rank ≥ 2 (so every shallower depth too:
+        # the rank never grows with depth); -1 when none.  Reset when an exact prefix restarts the walk.
+        self._rank_ge2_depth = -1
 
     @classmethod
     def from_cmf(
@@ -807,25 +855,224 @@ class TrajectoryAttributesHandler:
             return False
         self._prefix_tried = True
         from dreamer.utils.time_limit import TimeLimitExceeded, time_limit
-        from dreamer.utils.walk_start import WALK_PREFIX_SECONDS, walk_prefix
+        from dreamer.utils.walk_start import WALK_PREFIX_SECONDS, PrefixUndecided, SingularWalk, walk_prefix
+        limit = WALK_PREFIX_SECONDS if self._prefix_seconds is None else self._prefix_seconds
+        steps: list = []         # the bad steps, filled by walk_prefix (not computed again for the log, review 7)
         try:
-            with time_limit(WALK_PREFIX_SECONDS):
-                got = walk_prefix(self._traj, self.walk_type())
+            with time_limit(limit):
+                got = walk_prefix(self._traj, self.walk_type(), steps_out=steps)
         except TimeLimitExceeded:
-            Logger(f'exact walk prefix not built within {WALK_PREFIX_SECONDS} s; the walk fails as before '
-                   f'{self._trajectory_repr()}', Logger.Levels.warning).log()
+            self._start_failure = ("no exact prefix", f"the exact walk prefix was not built within {limit:g} s")
             return False
-        except Exception:  # noqa: BLE001 — no exact prefix: the walk fails as before
+        except PrefixUndecided as e:
+            self._start_failure = ("prefix undecided", str(e))
             return False
-        if got is None or got[1].rank() < 2:
+        except SingularWalk as e:
+            self._start_failure = ("singular walk", str(e))
+            return False
+        except Exception as e:  # noqa: BLE001 — no exact prefix: the walk fails as before
+            self._start_failure = ("no exact prefix", str(e))
+            return False
+        if got is None:
+            return False
+        rank = got[1].rank()
+        if rank < 2:
+            self._note_frozen(rank, pole_steps=steps or list(range(got[0])))
             return False
         self._prefix = got
+        self._rank_ge2_depth = -1
         self._checkpoints.clear()
         self._rt_checkpoints.clear()
         self._projection_column = None
         for key in [k for k in self._utility_cache if k.startswith(("walked_", "effective_walk_"))]:
             del self._utility_cache[key]
         return True
+
+    def _note_frozen(self, rank: int, pole_steps: Optional[list] = None, depth: Optional[int] = None) -> None:
+        """
+        Records that the exact walk is frozen (R90) and logs it once, as a ``frozen_walk`` warning event.
+        :param rank: Rank of the exact prefix (``pole_steps`` given) or of the exact walk product at ``depth``.
+        :param pole_steps: The start's pole / singular steps, when the frozen prefix was found there.
+        :param depth: The depth whose walk product has rank ``rank`` (when no column could be normalised).
+        """
+        if getattr(self, "_frozen_walk", None) is not None:
+            return
+        self._frozen_walk = {"rank": int(rank), "pole_steps": pole_steps, "depth": depth}
+        fields = {"rank": int(rank), "pole_steps": pole_steps, "depth": depth, "walk_type": self.walk_type()}
+        if pole_steps is not None:
+            what = (f'start on a pole (step(s) n = {pole_steps}); the exact limit through it has rank {rank}: the '
+                    f'walk is frozen (every depth gives the same point)')
+        else:
+            what = (f'the exact walk product has rank {rank} at depth {depth} (a singular step): the walk is frozen '
+                    f'and no column can be read')
+        if self._quiet:
+            return
+        hint = 'choose another start or direction'
+        if self._start_point is not None and self._trajectory is not None:
+            fields.update(start=str(self._start_point), direction=str(self._trajectory))
+            hint = self._suggestion(fields)
+        Logger.event('frozen_walk', f'{what}; {hint}. {self._trajectory_repr()}', Logger.Levels.warning, **fields)
+
+    def _suggestion(self, fields: dict) -> str:
+        """
+        The nearest start on this ray that walks (R93), for a warning event: adds ``suggested_k`` (``None`` when there
+        is none within ``walk_start.MAX_SUGGEST_STEPS``) and ``suggested_start`` to ``fields``.  The start is never
+        moved; this only tells the user where the ray can be walked from.
+        :param fields: The event's fields (updated in place).
+        :return: The hint sentence for the message.
+        """
+        from dreamer.utils import walk_start
+        got = self._nearest_walkable_start()
+        if got is None:
+            fields["suggested_k"] = None
+            return (f'no start + k·direction with k ≤ {walk_start.MAX_SUGGEST_STEPS} walks; choose another start '
+                    f'or direction')
+        k, start = got
+        fields.update(suggested_k=k, suggested_start=str(start))
+        return f'the nearest start on this ray that walks is start + {k}·direction = {start}'
+
+    def _note_unwalkable(self) -> None:
+        """
+        The walk cannot pass its first bad steps and is not known to be frozen (R93): its exact prefix cannot be
+        decided (``PrefixUndecided``), built (too long, over its time limit) or the walk is singular at every step.
+        Logs one ``start_unwalkable`` warning event with the reason and the nearest start on the ray that walks; the
+        row stays ``walk failed`` and the start is not moved.
+        """
+        if (self._start_failure is None or self._unwalkable_logged or self._quiet
+                or getattr(self, "_frozen_walk", None) is not None):
+            return
+        self._unwalkable_logged = True
+        reason, detail = self._start_failure
+        fields = {"reason": reason, "detail": detail, "walk_type": self.walk_type()}
+        hint = 'choose another start or direction'
+        if self._start_point is not None and self._trajectory is not None:
+            fields.update(start=str(self._start_point), direction=str(self._trajectory))
+            hint = self._suggestion(fields)
+        Logger.event('start_unwalkable', f'the walk cannot start ({reason}: {detail}); the start is not moved; '
+                                         f'{hint}. {self._trajectory_repr()}', Logger.Levels.warning, **fields)
+
+    def _start_reported(self) -> bool:
+        """:return: Whether a ``frozen_walk`` or ``start_unwalkable`` event already told why this walk fails."""
+        return getattr(self, "_frozen_walk", None) is not None or getattr(self, "_unwalkable_logged", False)
+
+    def _probe_handler(self, k: int) -> "TrajectoryAttributesHandler":
+        """
+        A quiet handler of the same ray from ``start + k·direction`` (R93).  Its matrix is this trajectory's
+        ``M(n + k)`` (the step matrix of the ray from ``start + k·direction``, in RT's factored form), so no new
+        trajectory-matrix build is needed.
+        :param k: Steps along the ray (≥ 1).
+        :return: The handler (no events; its exact prefix capped at ``walk_start.SUGGEST_PREFIX_SECONDS``).
+        """
+        from ramanujantools import Position
+        from dreamer.utils import walk_start
+        start = Position({s: self._start_point[s] + k * self._trajectory[s] for s in self._start_point})
+        probe = TrajectoryAttributesHandler(self._traj.subs({n: n + k}).factor(), walk_depth=self._depth,
+                                            walk_type=self.walk_type(), trajectory=self._trajectory,
+                                            start_point=start)
+        probe._quiet = True
+        probe._prefix_seconds = walk_start.SUGGEST_PREFIX_SECONDS
+        return probe
+
+    def _start_walk_failure(self) -> Optional[str]:
+        """
+        Whether this walk can start (R93): a short exact walk (``walk_start.START_PROBE_DEPTH`` steps past the exact
+        prefix, if any) through the R61 prefix.
+        :return: ``None`` when it walks; else ``"frozen walk"`` (rank ≤ 1 prefix or product), the
+            :meth:`_try_prefix` reason, or ``"walk failed"`` (any other failure, e.g. a singular type-1 product).
+        """
+        from dreamer.utils import walk_start
+        if not self._numeric_walk_possible():
+            return None
+        depth = walk_start.START_PROBE_DEPTH
+        try:
+            try:
+                self._extend_checkpoints([depth])
+            except ValueError:
+                if self._prefix is None:
+                    raise
+                depth += self._prefix[0]                    # the prefix is longer than the probe: walk past it
+                self._extend_checkpoints([depth])
+            w = self._checkpoints[depth]
+            if self.walk_type() == 1:
+                w.inv()                                     # a singular product: nothing to invert
+        except ZeroDivisionError:
+            if getattr(self, "_frozen_walk", None) is not None:
+                return "frozen walk"
+            return self._start_failure[0] if self._start_failure is not None else "walk failed"
+        except Exception:  # noqa: BLE001 — any other failure: the walk cannot start
+            return "walk failed"
+        rank = self._frozen_product_rank(depth)
+        if rank is not None:
+            self._note_frozen(rank, depth=depth)
+            return "frozen walk"
+        return None
+
+    def _nearest_walkable_start(self):
+        """
+        The nearest start ``start + k·direction``, ``1 ≤ k ≤ walk_start.MAX_SUGGEST_STEPS``, from which this ray walks
+        (:meth:`_start_walk_failure` of :meth:`_probe_handler`), computed once (R93).
+        :return: ``(k, start)``, or ``None`` when no such ``k`` walks (or the ray is not numeric / not known).
+        """
+        if "nearest_walkable_start" in self._utility_cache:
+            return self._utility_cache["nearest_walkable_start"]
+        from dreamer.utils import walk_start
+        got = None
+        if self._start_point is not None and self._trajectory is not None and self._numeric_walk_possible():
+            for k in range(1, walk_start.MAX_SUGGEST_STEPS + 1):
+                try:
+                    probe = self._probe_handler(k)
+                    if probe._start_walk_failure() is None:
+                        got = (k, probe._start_point)
+                        break
+                except Exception:  # noqa: BLE001 — a probe that cannot run: try the next k
+                    continue
+        self._utility_cache["nearest_walkable_start"] = got
+        return got
+
+    def _note_no_column(self, depth: Optional[int]) -> None:
+        """
+        No column of the walk product at ``depth`` can be normalised: a frozen walk when the exact product has rank
+        ≤ 1 (:meth:`_frozen_product_rank`, recorded by :meth:`_note_frozen`), otherwise the "Could not normalize"
+        warning.  Either is logged once per trajectory, not once per depth the identification asks for.  Shared by
+        every reader of the walk column (sympy :meth:`_effective_walk_values`, FLINT :meth:`_flint_walk_column`, the
+        type-1 δ path), so all of them report a frozen walk the same way.
+        :param depth: The walked depth, or None when the matrix was handed in (no exact product to read).
+        """
+        if getattr(self, "_frozen_walk", None) is not None:
+            return                          # already logged as frozen, and a frozen walk prints no warning
+        rank = self._frozen_product_rank(depth) if depth is not None else None
+        if rank is not None:
+            self._note_frozen(rank, depth=depth)
+            return
+        if getattr(self, "_frozen_walk", None) is not None or getattr(self, "_no_column_logged", False):
+            return
+        self._no_column_logged = True
+        Logger(f'Could not normalize any walk matrix column. Skipping trajectory... {self._trajectory_repr()}',
+               Logger.Levels.warning).log()
+
+    def _frozen_product_rank(self, depth: int) -> Optional[int]:
+        """
+        Rank of the exact oriented walk product at ``depth`` when it is ≤ 1 (R90). The rank never grows with depth
+        (``W(d+1) = W(d)·M(d)``), so such a walk is frozen from ``depth`` on.
+        Cheap and exact (review 2026-12-24, finding 1: ``fmpq_mat.rank()`` took 67 s at depth 1000 on a 4×4 kite
+        product): the rank ≤ 1 test runs on integers (:func:`_rank_if_at_most_one`), at most once per depth range —
+        a rank ≥ 2 at depth d answers every depth ≤ d (``_rank_ge2_depth``).
+        Walk type 1 is never frozen here: when W(d) is invertible the oriented product is F·W(d)⁻ᵀ with W(d)⁻ᵀ
+        invertible, so its rank is rank F — the full size n ≥ 2 without a prefix (F = I), and ≥ 2 with one
+        (:meth:`_try_prefix` keeps only prefixes of rank ≥ 2); when W(d) is singular there is no type-1 product.
+        So type 1 returns None without computing the inverse.
+        :param depth: A walked depth.
+        :return: The rank (0 or 1), or ``None`` when it is ≥ 2 or cannot be read exactly (symbolic walk, no stored
+            product, walk type 1).
+        """
+        if self.walk_type() != 2 or depth <= getattr(self, "_rank_ge2_depth", -1):
+            return None
+        if not self._numeric_walk_possible() or depth not in self._checkpoints:
+            return None
+        rank = _rank_if_at_most_one(self._prefixed(self._checkpoints[depth]))
+        if rank is None:
+            self._rank_ge2_depth = max(getattr(self, "_rank_ge2_depth", -1), depth)
+        return rank
 
     def _retry_with_prefix(self, fn):
         """
@@ -838,6 +1085,7 @@ class TrajectoryAttributesHandler:
             return fn()
         except ZeroDivisionError:
             if not self._try_prefix():
+                self._note_unwalkable()
                 raise
             return fn()
 
@@ -1517,12 +1765,8 @@ class TrajectoryAttributesHandler:
         depth = depth or self._depth
 
         def no_column():
-            """Logs that no column is normalisable; returns ``(None, None)``."""
-            Logger(
-                'Could not normalize any walk matrix column. '
-                f'Skipping trajectory... {self._trajectory_repr()}',
-                Logger.Levels.warning,
-            ).log()
+            """Logs that no column is normalisable (:meth:`_note_no_column`); returns ``(None, None)``."""
+            self._note_no_column(depth if walk_matrix is None else None)
             return None, None
 
         def degenerate(col_index):
@@ -1607,8 +1851,7 @@ class TrajectoryAttributesHandler:
             except Exception as e:  # noqa: BLE001 — every walk failure is a logged skip, as in _walked_matrix
                 return walk_failed(e)
             if raw is None:
-                Logger('Could not normalize any walk matrix column. '
-                       f'Skipping trajectory... {self._trajectory_repr()}', Logger.Levels.warning).log()
+                self._note_no_column(depth)
                 return None, None
             top = raw[0]
             if top == 0:
@@ -1838,8 +2081,7 @@ class TrajectoryAttributesHandler:
             Logger(f'Walk failed at depth {depth}: {e} {self._trajectory_repr()}', Logger.Levels.warning).log()
             return None
         if raw is None:
-            Logger(f'Could not normalize any walk matrix column. Skipping trajectory... {self._trajectory_repr()}',
-                   Logger.Levels.warning).log()
+            self._note_no_column(depth)
             return None
         if raw[0] == 0:
             Logger(f'Projection column {col_index} is degenerate at depth {depth}; skipping this depth. '
@@ -2297,6 +2539,8 @@ class TrajectoryAttributesHandler:
                          else float(identification_config.LINE_MARGIN)),
             digit_margin=float(identification_config.DIGIT_MARGIN),
             modular_lcm_factors=tuple(int(k) for k in identification_config.MODULAR_LCM_FACTORS),
+            common_factor_search=str(identification_config.COMMON_FACTOR_SEARCH),
+            common_factor_ladder=bool(identification_config.COMMON_FACTOR_LADDER),
             lll_backend=str(identification_config.LLL_BACKEND),
             delta_window=float(identification_config.FORM_CHOICE_DELTA_WINDOW),
         )
@@ -2332,8 +2576,9 @@ class TrajectoryAttributesHandler:
                     else:
                         self._raw_walks(depths)
                 except Exception as e:
-                    Logger(f'Walk failed at depths {list(depths)}: {e} {self._trajectory_repr()}',
-                           Logger.Levels.warning).log()
+                    if not self._start_reported():    # a frozen / unwalkable start was already logged once (R90, R93)
+                        Logger(f'Walk failed at depths {list(depths)}: {e} {self._trajectory_repr()}',
+                               Logger.Levels.warning).log()
                     return {d: None for d in depths}
                 out = {}
                 for d in depths:
@@ -2350,6 +2595,9 @@ class TrajectoryAttributesHandler:
                 cached = [f for f in values if isinstance(f, (tuple, list)) and len(f) == 2]
             eigen_info = self._eigen_info()
             r = pl.identify(source, self.constant(), settings, cached_forms=cached, eigen=eigen_info)
+            if r.reason == pl.Reason.WALK_FAILED and getattr(self, "_frozen_walk", None) is not None:
+                # R90: the walk failed because it is frozen (pole start with a rank ≤ 1 limit, or a rank ≤ 1 product).
+                r = dataclasses.replace(r, reason=pl.Reason.FROZEN_WALK)
             fallback_note = None
             if r.form is None and r.vanishing_entries and not getattr(self, "_no_fallback", False):
                 r, fallback_note = self._vanishing_entry_fallback(r, pl, settings, cached, eigen_info)
