@@ -42,14 +42,21 @@ def require_int(section: str, name: str, value, *, minimum: Optional[int] = None
         raise _bad(section, name, value, allowed)
 
 
-def require_number(section: str, name: str, value, *, minimum: Optional[float] = None) -> None:
+def require_number(section: str, name: str, value, *, minimum: Optional[float] = None,
+                   above: Optional[float] = None, below: Optional[float] = None, finite: bool = False) -> None:
     """
-    Check that ``value`` is a real number (not a bool, not NaN) ``>= minimum``.
+    Check that ``value`` is a real number (not a bool, not NaN) ``>= minimum``, ``> above`` and ``< below`` (each
+    bound optional), and finite when ``finite``.
     :raises ValueError: Naming the knob, the value and the allowed values.
     """
-    if (isinstance(value, bool) or not isinstance(value, Real) or math.isnan(float(value))
-            or (minimum is not None and value < minimum)):
-        raise _bad(section, name, value, "a number" + (f" >= {minimum}" if minimum is not None else ""))
+    ok = not isinstance(value, bool) and isinstance(value, Real) and not math.isnan(float(value))
+    ok = ok and (minimum is None or value >= minimum) and (above is None or value > above)
+    ok = ok and (below is None or value < below) and (not finite or math.isfinite(float(value)))
+    if not ok:
+        bounds = [f">= {minimum}" if minimum is not None else "", f"> {above}" if above is not None else "",
+                  f"< {below}" if below is not None else ""]
+        allowed = ("a finite number" if finite else "a number") + "".join(f" {b}" for b in bounds if b)
+        raise _bad(section, name, value, allowed.replace(f"> {above} <", f"> {above} and <"))
 
 
 def require_increasing_ints(section: str, name: str, value) -> None:

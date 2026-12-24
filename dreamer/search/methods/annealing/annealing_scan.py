@@ -49,6 +49,7 @@ import sympy as sp
 from ramanujantools import Position
 
 from dreamer.configs import config
+from dreamer.configs.search import ANNEAL_SCHEDULE_CHOICES
 from dreamer.utils.lru import make_handler_cache
 from dreamer.extraction.samplers import ShardSamplingOrchestrator
 from dreamer.extraction.shard import Shard
@@ -104,7 +105,7 @@ def _get_temp(T0: float, k: int, schedule: str) -> float:
 
 
 #: Valid ``ANNEAL_SCHEDULE`` values: the measured-Δδ schedule (default) and the two legacy cooling laws.
-SCHEDULES = ("target", "log", "linear")
+SCHEDULES = ANNEAL_SCHEDULE_CHOICES
 
 
 def _target_temp(worsening: List[float], *, walks: int, budget: int, p0: float, p_end: float, window: int,

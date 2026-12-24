@@ -5,7 +5,7 @@ numerical tolerances of δ / identification, and the shared seed.
 """
 from dataclasses import dataclass, field
 from typing import Callable, Optional
-from .configurable import Configurable, require_choice, require_int
+from .configurable import Configurable, require_choice, require_increasing_ints, require_int, require_number
 from typing import Tuple
 import math
 
@@ -47,6 +47,10 @@ def ga_population(dim: int) -> int:
     :return: Population size (``20 + 2 * dim``).
     """
     return 20 + 2 * dim
+
+
+#: Values of ``ANNEAL_SCHEDULE`` (R87 'target' default; legacy 'log' / 'linear').
+ANNEAL_SCHEDULE_CHOICES: Tuple[str, ...] = ("target", "log", "linear")
 
 
 @dataclass
@@ -241,11 +245,11 @@ class SearchConfig(Configurable):
         metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated (walked or served from a stored row) — the cost, and the cooling clock. 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 1200."},
     )
     ANNEAL_BUDGET_STEPS: int = field(
-        default=100,
+        default=150,
         metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each)."},
     )
     ANNEAL_P0: float = field(
-        default=0.5,
+        default=0.9,
         metadata={"description": "'target' schedule: acceptance probability of a typical (median) worsening move at the start of the walk budget."},
     )
     ANNEAL_P_END: float = field(
@@ -253,7 +257,7 @@ class SearchConfig(Configurable):
         metadata={"description": "'target' schedule: acceptance probability of a typical worsening move at the end of the walk budget."},
     )
     ANNEAL_P_POWER: float = field(
-        default=1.0,
+        default=4.0,
         metadata={"description": "'target' schedule: shape of the cooling, p = ANNEAL_P0 (ANNEAL_P_END/ANNEAL_P0)^((walks/budget)^ANNEAL_P_POWER); 1 = geometric, > 1 stays hot longer and cools at the end."},
     )
     ANNEAL_TEMP_WINDOW: int = field(
@@ -680,6 +684,31 @@ class SearchConfig(Configurable):
         require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
         validate_micro_climb_ties(self)
+        self._validate_anneal_schedule()
+
+    def _validate_anneal_schedule(self) -> None:
+        """
+        The SA schedule knobs (R87), part of :meth:`validate`: bad values would otherwise fail only inside a
+        shard's SA run, or not at all (p = 1 divides by ln 1 = 0 in the temperature; a negative budget ends every
+        run at once).
+        :raises ValueError: For a schedule / scale / kick mode outside its choices, ``ANNEAL_P0`` / ``ANNEAL_P_END``
+            not in (0, 1), ``ANNEAL_P_POWER`` not a finite number > 0, ``ANNEAL_KICK_LO`` not > 0, a budget, window
+            or count of the wrong type or below its minimum, or ``ANNEAL_KICK_SCALES`` not increasing positive ints.
+        """
+        s = "search"
+        require_choice(s, "ANNEAL_SCHEDULE", self.ANNEAL_SCHEDULE, ANNEAL_SCHEDULE_CHOICES)
+        require_choice(s, "ANNEAL_SCALE_MODE", self.ANNEAL_SCALE_MODE, ("next", "double"))
+        require_choice(s, "ANNEAL_KICK_MODE", self.ANNEAL_KICK_MODE, ("round", "scale"))
+        require_int(s, "ANNEAL_WALK_BUDGET", self.ANNEAL_WALK_BUDGET, minimum=0)
+        require_int(s, "ANNEAL_BUDGET_STEPS", self.ANNEAL_BUDGET_STEPS, minimum=1)
+        require_number(s, "ANNEAL_P0", self.ANNEAL_P0, above=0, below=1)
+        require_number(s, "ANNEAL_P_END", self.ANNEAL_P_END, above=0, below=1)
+        require_number(s, "ANNEAL_P_POWER", self.ANNEAL_P_POWER, above=0, finite=True)
+        require_int(s, "ANNEAL_TEMP_WINDOW", self.ANNEAL_TEMP_WINDOW, minimum=1)
+        for knob in ("ANNEAL_MAX_DOUBLINGS", "ANNEAL_KICKS", "ANNEAL_KICK_MOVES", "ANNEAL_RESERVOIR_SIZE"):
+            require_int(s, knob, getattr(self, knob), minimum=0)
+        require_number(s, "ANNEAL_KICK_LO", self.ANNEAL_KICK_LO, above=0, finite=True)
+        require_increasing_ints(s, "ANNEAL_KICK_SCALES", self.ANNEAL_KICK_SCALES)
 
 
 def validate_micro_climb_ties(cfg: "SearchConfig") -> None:
