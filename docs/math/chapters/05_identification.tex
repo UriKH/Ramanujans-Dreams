@@ -690,13 +690,23 @@ trajectory produces describes the approximation and not the current depth''. Thr
 \State \textbf{reduced denominator, then size:} if $\log_{10}Q(N_\delta)$ spreads by $>m$ in the level, keep those within $m$ of the smallest; then smallest $H$, then lexicographic
 \State \textbf{representative:} move $\idp$, $\idq$ to nearby points of the lattice of the dependences holding $\ge D-m$ digits; among those passing within $m$ digits, the same denominator rule, then smallest Euclidean norm
 \State \textbf{canonical member} modulo the exact dependences (below)
+\State \textbf{best $\delta$ across levels} (R97): repeat the last three steps for every slower level of the passing
+       candidates that hold $R$ digits; store the representative with the highest $\delta(N_\delta)$, among those within
+       $w=$ \code{FORM_CHOICE_DELTA_WINDOW} ($0.005$) of it the smallest $H$
 \end{algorithmic}
 \end{algorithm}
 \impl{dreamer/utils/identification/pipeline.py::_choose_by_level}
 
 \paragraph{Why each step.}
 \begin{itemize}
-  \item \emph{Level first.} A faster level gives the best $\delta$ asymptotically. The level is measured over the span
+  \item \emph{Levels, then $\delta$} (R97). The levels identify the forms of the recurrence; the stored one is the
+        level representative with the best $\delta$ (user, 2026-12-24: ``We always want to store the form which gives
+        the best delta for the ray''). A slower level can have the higher $\delta$: a large $\gcd(P,Q)$ makes its
+        reduced denominator grow more slowly (kite: $11.57$ against $12.74$ digits per step, $\delta=-0.394$ against
+        $-0.506$, unchanged to depth 8000). Inside a level $\delta$-first is not used: the forms it would pick have
+        coefficients $10^{15}$--$10^{36}$ and a $\delta$ lead that decays like $1/N$ (0 of 141 better at 8000). The window
+        $w$ keeps huge forms out on a near tie ($10^{139}$ against $10^{3}$ for $+10^{-4}$).
+  \item \emph{Level assignment.} The level is measured over the span
         $N\to N_\delta$, never extrapolated. At depth 8000, two forms of one level extrapolated to 7975.5 and 7967.8
         digits but agreed within 2 digits over the span. Exact eigen levels separate close levels at every depth: in
         4F3(½) shard 4140 the levels are 3.0363 and 3.0622 digits per step, only 8 digits apart over the span at

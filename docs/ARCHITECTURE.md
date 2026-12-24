@@ -150,7 +150,7 @@ flowchart TB
     NX --> ID
     SIG -- "yes" --> HO{"Held out at 1.25·N:<br/>gains digits and stays significant?"}
     HO -- "no" --> NX
-    HO -- "yes" --> CH["Choice: fastest convergence level → smallest reduced denominator → smallest coefficients;<br/>one representative along the dependences, then the canonical member modulo the exact ones"]
+    HO -- "yes" --> CH["Choice per convergence level: smallest reduced denominator → smallest coefficients;<br/>one representative along the dependences, then the canonical member modulo the exact ones;<br/>across levels (holding REQUIRED_DIGITS): best δ at 1.25·N, smallest coefficients within FORM_CHOICE_DELTA_WINDOW (R97)"]
     CH --> DL["δ at 1.25·N = −1 − log(err) / log(q), err = |p·v/q·v − L|<br/>L from the per-worker arb constant cache, at a precision<br/>above the form's accuracy (never the noise floor)"]
     DL --> T2["Tier-2 attributes (search stage)<br/>eigenvalues, spectral gap, convergence rate, …"]
     X --> ROW
@@ -180,6 +180,7 @@ investigation notes named in `dreamer/utils/identification/pipeline.py`.
 | `DIGIT_MARGIN` 10 | must exceed a genuine form's digit noise (≤ 3.8) | measured: identical identifications for 2.5–40, forms change only below 5 |
 | Canonical member modulo exact dependences | exactly equivalent forms have the same ratio at every depth; exact CVP + lexicographic ties | proved |
 | `LIMIT_DIFF_ERROR_BOUND` 1e−10 | RD's convergence guardrail | measured: never binds (smallest agreement 43.5 digits) |
+| Best δ across convergence levels, smallest coefficients within 0.005 (R97); smallest reduced denominator inside a level | δ is the stored quantity (user 2026-12-24); in-level δ-first picks are a shallow offset of larger coefficients (decays as 1/N) | measured: cross-level gains genuine to depth 8000 (65/65), in-level δ-first 0/141 better deep, 0 picks with larger coefficients (`r97_form_choice/`) |
 | Skip the ladder and rungs for a cached form certified at the top exact eigen level (pFq) | Poincaré–Perron: no form converges faster than the top level | proved that nothing faster is skipped; the level assignment at finite depth and the member of the top level reported are measured (same results and same forms per shard on 1373 trajectories) |
 | Stored digits, line deficit, excess, δ rescored at a precision set by the form | the scoring precision moves the digits at ≈ 10⁻¹²; a form-determined precision makes them path-independent | exact except when the digits lie within that noise of a multiple of 100 |
 | REQUIRED_DIGITS 1000 counted at the δ depth (REQUIRED_DIGITS_AT 'delta'), depth ladder 800/1600/3200 (analysis the same by default), δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
