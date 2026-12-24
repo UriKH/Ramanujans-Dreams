@@ -78,9 +78,9 @@ successful re-walk's row lands in the next flush) can depend on timing. The asyn
 worker death exposes only that window. The buffer holds
 only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
 replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
-of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill
-(also a PBS walltime kill: RD sets no SIGTERM handler) loses the buffered rows, which the next run walks again; an
-exception writes them before it propagates. Climbs that reach the same
+of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A SIGKILL
+loses the buffered rows, which the next run walks again. A SIGTERM (a PBS walltime kill sends SIGTERM, then SIGKILL
+~30 s later) becomes `SystemExit` in a shard process, so its `finally` blocks write them, as an exception does. Climbs that reach the same
 ±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
 climbing each tie on its own, whichever climb got there first.
 
