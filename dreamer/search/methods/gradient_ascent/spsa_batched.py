@@ -47,6 +47,7 @@ from dreamer.search.methods.flatland.evaluator import evaluate_in_flatland
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.lattice import snap_to_trajectory
 from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
+from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.logger import Logger
 
 search_config = config.search
@@ -128,6 +129,29 @@ def raw_length(geom: FlatlandGeometry, z: np.ndarray, norm: str) -> float:
     return float(np.linalg.norm(v))
 
 
+def ridge_direction(units: List[np.ndarray]) -> Optional[np.ndarray]:
+    """
+    Principal direction of a set of unit ray directions (the best rays found so far): the first principal component
+    of the points ``u_i`` around their mean. When the best rays lie along a narrow δ-ridge this is the ridge's
+    direction (the sign is arbitrary; the line search goes both ways).
+
+    :param units: Unit flatland directions (at least two needed).
+    :return: A unit vector, or ``None`` with fewer than two rays or when they coincide.
+    """
+    if len(units) < 2:
+        return None
+    X = np.asarray(units, dtype=np.float64)
+    X = X - X.mean(axis=0)
+    if float(np.linalg.norm(X)) < 1e-12:
+        return None
+    _, _, vt = np.linalg.svd(X, full_matrices=False)
+    return _unit(vt[0])
+
+
+#: SPSA_BATCHED_UPDATE values.
+BATCHED_UPDATES = ("momentum", "adam", "ridge")
+
+
 def _unit(v: np.ndarray) -> np.ndarray:
     n = float(np.linalg.norm(v))
     return v / n if n > 0.0 else v
@@ -166,6 +190,11 @@ def batched_spsa_ascent(
     budget = int(cfg.SPSA_WALK_BUDGET)
     probe_px = float(cfg.SPSA_PROBE_PIXELS)
     beta = float(cfg.SPSA_MOMENTUM)
+    update = cfg.SPSA_BATCHED_UPDATE
+    if update not in BATCHED_UPDATES:
+        raise ValueError(f"SPSA_BATCHED_UPDATE must be one of {BATCHED_UPDATES}, got {update!r}")
+    ridge_top = max(2, int(cfg.SPSA_RIDGE_TOP))
+    top: List[Tuple[float, tuple, np.ndarray]] = []      # (δ, ray key, unit direction) of the best rays so far
     patience = max(1, int(cfg.SPSA_PATIENCE))
     max_steps = int(cfg.SPSA_MAX_STEPS)
     d = geom.d_flat
@@ -183,6 +212,12 @@ def batched_spsa_ascent(
         return evaluate_batch(zs, eval_ctx=eval_ctx, pool=pool)
 
     def note(z: np.ndarray, delta: float) -> None:
+        if update == "ridge":
+            k = primitive_ray_key(z, geom)
+            if all(k != t[1] for t in top) and (len(top) < ridge_top or delta > top[-1][0]):
+                top.append((float(delta), k, _unit(np.asarray(z, dtype=np.float64))))
+                top.sort(key=lambda t: -t[0])
+                del top[ridge_top:]
         if delta > res.best_delta:
             res.best_z, res.best_delta = np.asarray(z, dtype=np.int64), float(delta)
 
@@ -262,6 +297,8 @@ def batched_spsa_ascent(
         cur = float(seed_delta)
         note(z, cur)
         m: Optional[np.ndarray] = None
+        adam = (Adam(d, beta1=cfg.SPSA_BETA1, beta2=cfg.SPSA_BETA2, epsilon=cfg.SPSA_EPSILON)
+                if update == "adam" else None)
         r = 1.0
         stale = 0
         merged = False
@@ -299,9 +336,19 @@ def batched_spsa_ascent(
                 delta_vec = rng.choice(np.array([-1.0, 1.0]), size=d) / np.sqrt(d)
                 pairs.append((delta_vec, add(u + c * delta_vec), add(u - c * delta_vec)))
             lines = []
+            both = False
             if m is not None:
+                v = m
+                if update == "ridge":
+                    rv = ridge_direction([t[2] for t in top])
+                    if rv is not None:
+                        v, both = rv, True          # along the ridge of the best rays, both ways
                 for j in range(n_line):
-                    lines.append(add(u + r * (2.0 ** j) * pixel * m))
+                    if both:
+                        sign = 1.0 if j % 2 == 0 else -1.0
+                        lines.append(add(u + sign * r * (2.0 ** (j // 2)) * pixel * v))
+                    else:
+                        lines.append(add(u + r * (2.0 ** j) * pixel * v))
 
             results = evaluate(cands)
 
@@ -322,8 +369,13 @@ def batched_spsa_ascent(
                 g += (vp - vm) / (2.0 * c) * delta_vec
                 n_ok += 1
             if n_ok and np.linalg.norm(g) > 0.0:
-                gh = _unit(g / n_ok)
-                m = gh if m is None else _unit(beta * m + (1.0 - beta) * gh)
+                if adam is not None:
+                    # Adam on the averaged gradient; only its direction is used, the step length stays the line
+                    # search's radii in pixels (1/|z|), so no ~1 rad first jump as in the classic loop.
+                    m = _unit(adam.step(g / n_ok))
+                else:
+                    gh = _unit(g / n_ok)
+                    m = gh if m is None else _unit(beta * m + (1.0 - beta) * gh)
 
             best_i, best_v = None, cur + thr
             for i, (dlt, ident) in enumerate(results):
@@ -344,7 +396,10 @@ def batched_spsa_ascent(
                 stale = 0
                 if best_i in lines:
                     j = lines.index(best_i)
-                    r = max(1.0, r * 2.0 ** j) * (2.0 if j == len(lines) - 1 else 1.0)
+                    last = len(lines) - 1
+                    if update == "ridge" and both:
+                        j, last = j // 2, (len(lines) - 1) // 2
+                    r = max(1.0, r * 2.0 ** j) * (2.0 if j == last else 1.0)
                 else:
                     r = max(1.0, r / 2.0)
             else:

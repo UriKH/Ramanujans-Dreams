@@ -621,7 +621,12 @@ direction $\mathbf m$. $\operatorname{snap}_\ell$ is the snapping of \cref{sec:s
 vector (its unreduced length), not the global cap, so the search works at the resolution of its seed and refines it only
 when needed. The pairs give the averaged estimate $\bar g=\frac1{n}\sum_j\frac{\chsJ^+_j-\chsJ^-_j}{2c}\boldsymbol\Delta_j$
 over the $n$ pairs whose two probes identified, and $\mathbf m\gets\operatorname{unit}(\beta\mathbf m+(1-\beta)\,
-\bar g/\|\bar g\|)$ ($\beta=$ \code{SPSA_MOMENTUM}; the first step has no $\mathbf m$ and spends the batch on pairs). The
+\bar g/\|\bar g\|)$ ($\beta=$ \code{SPSA_MOMENTUM}; the first step has no $\mathbf m$ and spends the batch on pairs). \code{SPSA_BATCHED_UPDATE} chooses how $\mathbf m$ is formed: \code{'momentum'} (this average, the default);
+\code{'adam'}, $\mathbf m=\operatorname{unit}(\mathrm{Adam}(\bar g))$ with the classic moments (\code{SPSA_BETA1},
+\code{SPSA_BETA2}, \code{SPSA_EPSILON}), only its direction used, so the step length stays the line search's $r\,2^ip$ and
+cannot jump $\approx\eta\sqrt{\chsdflat}$ rad as above; \code{'ridge'}, $\mathbf m$ = the first principal direction of the
+unit vectors of the \code{SPSA_RIDGE_TOP} best rays found so far (a $\delta$-ridge through them), searched in both
+directions, with the momentum average until two such rays exist. The
 step moves to the best identified ray of the batch (probe or line point) when it beats the current score by more than
 \code{SPSA_IMPROVE_FALLBACK}; $r$ doubles when the farthest line point won and halves when a probe won. Unidentified rays
 are never moved to. After \code{SPSA_PATIENCE} steps without a gain at $r=1$ the vector is doubled ($\mathbf z\gets
@@ -689,6 +694,7 @@ Knob (\code{config.search}) & Default & Role\\
 \code{SPSA_BATCH_SIZE}, \code{SPSA_PAIRS} & 0, 0 & batched: rays per step ($2\chsdflat$), pairs ($\lfloor B/4\rfloor$)\\
 \code{SPSA_PROBE_PIXELS}, \code{SPSA_MOMENTUM} & 1.5, 0.5 & batched: probe size in pixels, direction averaging\\
 \code{SPSA_PATIENCE} & 2 & batched: steps without gain before refining\\
+\code{SPSA_BATCHED_UPDATE}, \code{SPSA_RIDGE_TOP} & \code{'momentum'}, 5 & batched: direction update, rays of the ridge\\
 \code{SPSA_WALK_BUDGET} & 1200 & batched: distinct rays per shard and constant\\
 \code{SPSA_KICKS}, \code{SPSA_KICK_LO}, \code{SPSA_KICK_MOVES} & 2, 0.25, 0 & batched: kick batches, shortest kick, extra moves\\
 \code{SPSA_RESTART_RESERVOIR} & 200 & batched: reservoir samples for restarts\\

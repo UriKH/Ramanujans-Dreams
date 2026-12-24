@@ -489,6 +489,14 @@ class SearchConfig(Configurable):
         default=0.5,
         metadata={"description": "Batched SPSA: weight of the previous search direction when the new normalised gradient is averaged in (0 = the latest gradient only)."},
     )
+    SPSA_BATCHED_UPDATE: str = field(
+        default="momentum",
+        metadata={"description": "Batched SPSA: how the line-search direction is formed from the averaged SPSA gradient. 'momentum' = normalised gradients averaged with weight SPSA_MOMENTUM; 'adam' = the gradient through Adam (SPSA_BETA1, SPSA_BETA2, SPSA_EPSILON), only its direction used, the step length staying the line search's radii in lattice pixels (1/|z|), so the first step cannot jump ~1 rad as in the classic loop; 'ridge' = the principal direction of the SPSA_RIDGE_TOP best rays found so far (a δ-ridge), searched both ways, falling back to 'momentum' until two such rays exist."},
+    )
+    SPSA_RIDGE_TOP: int = field(
+        default=5,
+        metadata={"description": "Batched SPSA, SPSA_BATCHED_UPDATE='ridge': number of best distinct rays whose principal direction is the ridge direction (at least 2)."},
+    )
     SPSA_PATIENCE: int = field(
         default=2,
         metadata={"description": "Batched SPSA: steps without a gain at the smallest radius before the resolution is doubled (z -> 2z) or, at the length cap, the local maximum is certified and the search restarts."},
