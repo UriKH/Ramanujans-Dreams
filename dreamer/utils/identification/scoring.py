@@ -11,6 +11,11 @@ thousands of digits.  The O(10^−P) term is the rounding of Lint (|Lint − L·
 Lint·(q·a)| the true scaled error lies in [e − |q·a|, e + |q·a|].  A score is *resolved* when e ≥ 2|q·a|: then the
 true error is within a factor [½, 3/2] of the measured one (digits correct to log10 2 ≈ 0.3).  Otherwise the form holds
 to at least about P digits and P must be raised to measure it.
+
+**Arithmetic** (R89).  The column's entries are Python ints (the public interface), mirrored as FLINT ``fmpz``; the
+products, sums, divisions and gcds on them run in FLINT (10–30× faster than Python's on numbers of 10^4–10^5 digits)
+and are converted back to Python ints — exactly the same integers as the pure-Python formulas
+(``tests/identification/test_fmpz_arithmetic.py``).
 """
 import math
 from dataclasses import dataclass
@@ -18,7 +23,7 @@ from functools import cached_property, lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 import sympy as sp
-from flint import fmpz
+from flint import fmpq, fmpz
 
 from dreamer.utils.constants.high_precision import high_precision
 
@@ -54,16 +59,31 @@ class IntegerColumn:
     def from_rationals(cls, column: Sequence) -> "IntegerColumn":
         """
         Exact integer form of a column of rationals.
-        :param column: Walk column (sympy Rationals or ints).
+        :param column: Walk column: sympy Rationals, or FLINT ``fmpq`` / ``fmpz`` / Python ints (the FLINT walk column).
         :raises ValueError: When every entry is 0 (no form is defined).
         :return: The integer column.
         """
+        if all(isinstance(c, (fmpq, fmpz, int)) for c in column):      # FLINT column (R89): no sympy round trip
+            rats = [c if isinstance(c, fmpq) else fmpq(c) for c in column]
+            if not any(rats):
+                raise ValueError("walk column is identically zero")
+            return cls._from_pq([(r.p, r.q) for r in rats])
         rats = [sp.Rational(c) for c in column]
         if not any(rats):
             raise ValueError("walk column is identically zero")
-        pq = [(int(r.p), int(r.q)) for r in rats]
-        den = math.lcm(*(q for _, q in pq))
-        return cls([p * (den // q) for p, q in pq], den)
+        return cls._from_pq([(fmpz(int(r.p)), fmpz(int(r.q))) for r in rats])
+
+    @classmethod
+    def _from_pq(cls, pq: Sequence) -> "IntegerColumn":
+        """
+        The integer column of reduced fractions p/q (q > 0), in FLINT: den = lcm(q), a = p·(den / q).
+        :param pq: (p, q) per entry as ``fmpz``.
+        :return: The integer column (Python ints).
+        """
+        den = fmpz(1)
+        for _, q in pq:
+            den = den.lcm(q)
+        return cls([int(p * (den // q)) for p, q in pq], int(den))
 
     @cached_property
     def amax(self) -> int:
@@ -79,7 +99,15 @@ class IntegerColumn:
         The column's norm ratio (cached; used by the significance count).
         :return: log10(‖a‖₂ / max|a|).
         """
-        return 0.5 * log10_int(sum(x * x for x in self.a)) - log10_int(self.amax)
+        return 0.5 * log10_int(int(sum((x * x for x in self.fmpz_entries), fmpz(0)))) - log10_int(self.amax)
+
+    @cached_property
+    def fmpz_entries(self) -> List[fmpz]:
+        """
+        The entries as FLINT integers (cached; the column's big-integer work runs on these).
+        :return: ``[fmpz(a_i)]``.
+        """
+        return [fmpz(x) for x in self.a]
 
     @property
     def k(self) -> int:
@@ -92,10 +120,15 @@ class IntegerColumn:
     def dot(self, coefficients: Sequence[int]) -> int:
         """
         Exact c·a.
-        :param coefficients: Integer coefficients (one per entry).
-        :return: The integer c·a.
+        :param coefficients: Integer coefficients (one per entry; extra entries on either side are ignored, as ``zip``).
+        :return: The integer c·a (a Python int).
         """
-        return sum(int(c) * x for c, x in zip(coefficients, self.a))
+        acc = fmpz(0)
+        for c, x in zip(coefficients, self.fmpz_entries):
+            c = int(c)
+            if c:
+                acc += c * x
+        return int(acc)
 
 
 def scaled_constant(constant: sp.Expr, precision: int) -> int:
@@ -119,8 +152,8 @@ def lint_from_mpf(mpf: tuple, precision: int) -> int:
     if int(precision) < 0:
         raise ValueError(f"precision must be non-negative, got {precision}")
     sign, man, exp, _ = mpf
-    num = int(man) * 10 ** int(precision)
-    lint = num << exp if exp >= 0 else (num + (1 << (-exp - 1))) >> (-exp)
+    num = fmpz(int(man)) * _pow10_fmpz(int(precision))
+    lint = int(num << exp if exp >= 0 else (num + (fmpz(1) << (-exp - 1))) >> (-exp))
     return -lint if sign else lint
 
 

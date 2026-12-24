@@ -10,6 +10,9 @@ from .configurable import Configurable, require_choice, require_int, require_inc
 #: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
 REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
 
+#: Allowed values of ``LLL_BACKEND`` (``dreamer.utils.identification.lattice.LLL_BACKENDS`` is this tuple).
+LLL_BACKEND_CHOICES: Tuple[str, ...] = ("flint", "fpylll")
+
 
 @dataclass
 class IdentificationConfig(Configurable):
@@ -144,6 +147,15 @@ class IdentificationConfig(Configurable):
                   "open research (R37). Try (1, 2) to enable."},
     )
 
+    LLL_BACKEND: str = field(
+        default="fpylll",
+        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'fpylll' "
+                  "(fplll, the default) or 'flint' (python-flint fmpz_mat.lll; faster with python-flint 0.9 / "
+                  "FLINT 3.6, slower with 0.8 / FLINT 3.3 as on Zeus). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
+                  "lattice; the bases may differ, so a form can change in rare cases (parity: "
+                  "context/investigations/search_speed/r89_parity)."},
+    )
+
     FORM_CHOICE_DELTA_WINDOW: float = field(
         default=0.005,
         metadata={"description": "The 'level' ranking stores the form with the best delta across convergence levels "
@@ -160,14 +172,16 @@ class IdentificationConfig(Configurable):
 
     def validate(self) -> None:
         """
-        Check the depth knobs (R85), whose bad values would otherwise fail only inside the identification workers.
+        Check the knobs whose bad values would otherwise fail only inside the identification workers.
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
-            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints, or
-            ``FORM_CHOICE_DELTA_WINDOW`` not a finite number >= 0.
+            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
+            ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), or ``FORM_CHOICE_DELTA_WINDOW`` not a finite
+            number >= 0 (R97).
         """
         require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
+        require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
         require_number("identification", "FORM_CHOICE_DELTA_WINDOW", self.FORM_CHOICE_DELTA_WINDOW, minimum=0,
                        finite=True)
 

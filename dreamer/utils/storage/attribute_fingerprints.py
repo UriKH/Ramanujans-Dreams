@@ -85,10 +85,15 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 DEPTH_KNOBS: Tuple[str, ...] = ("identification.DEPTH_LADDER", "identification.REQUIRED_DIGITS",
                                 "identification.REQUIRED_DIGITS_AT")
 
-#: Knobs the code reads but which provably do not change any stored value.
+#: Knobs the code reads but which, as far as tested (empirically, e.g. parity runs), do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    # none at present
+    "identification.LLL_BACKEND": (
+        "Implementation choice (R89): FLINT and fpylll reduce with the same LLL parameters (delta 0.99, eta 0.51) and "
+        "both return an LLL-reduced basis of the same lattice; the parity runs (context/investigations/search_speed/"
+        "r89_parity) found the same identifications and delta on the compared rows (empirical, not a proof: the "
+        "bases differ in ~7% of reductions, and the knob's description says a form can change in rare cases), so "
+        "rows of either backend are treated as valid. Declaring it would invalidate every stored Tier-1 row for a speed knob."),
 }
 
 #: Knobs the code reads, declared in their attribute's ``config`` (so the dependency test sees them), that are left
