@@ -55,6 +55,16 @@ def whole_space_shard(simple_cmf, symbols):
     return Shard(simple_cmf, e, [], [], zero_shift)
 
 
+def _fresh_fp(direction):
+    """Current Tier-1 fingerprint of *direction* in the whole-space 1F1(1) shard (stale rows never qualify; R92 item 9)."""
+    from dreamer.utils.storage.trajectory_attributes import tier1_config_fingerprint, walk_depth_for
+    from dreamer.utils.walk_type import searchable_walk_type
+    cmf = rt_pFq(1, 1, sp.Integer(1))
+    shard = Shard(cmf, e, [], [], Position({s: sp.Integer(0) for s in cmf.matrices.keys()}))
+    return str(tier1_config_fingerprint(walk_depth_for(cmf, dict(enumerate(direction))),
+                                        walk_type=searchable_walk_type(shard)))
+
+
 def _rec(tid, direction, delta, identified=True, const="e", **extra):
     # One flat per-(trajectory, constant) row; metrics are top-level columns.
     return {
@@ -64,7 +74,7 @@ def _rec(tid, direction, delta, identified=True, const="e", **extra):
         "direction": list(direction),
         "delta": delta,
         "identified": identified,
-        "config_fingerprint": "fp",
+        "config_fingerprint": _fresh_fp(direction),
         **extra,
     }
 

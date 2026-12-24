@@ -82,6 +82,7 @@ from dreamer.utils.storage.trajectory_attributes import (
     TrajectoryAttributesHandler,
     attributes_patch,
     derive_cmf_and_shard_ids,
+    fresh_rows,
 )
 from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils.task_memory import releases_task_memory
@@ -273,6 +274,13 @@ class Tier3PostProcessModV1(PostProcessModScheme):
 
         :return: Paths, possibly empty.
         """
+        return [path for path, _shard in self._shard_files()]
+
+    def _shard_files(self) -> List[Tuple[str, Searchable]]:
+        """:meth:`_shard_paths` with each file's shard (to tell fresh rows from stale ones, R92 item 9).
+
+        :return: ``[(path, shard), ...]``, possibly empty.
+        """
         dir_path = sys_config.EXPORT_SEARCH_RESULTS
         if not os.path.isdir(dir_path):
             Logger(
@@ -289,7 +297,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
         # Duplicate shards (same id under multiple constants) are scanned
         # once; the JSONL records carry per-constant attributes so all
         # constants are still covered.
-        shard_paths: List[str] = []
+        shard_paths: List[Tuple[str, Searchable]] = []
         seen_ids: set = set()
         suffix = '.' + Formats.JSONL.value
         for shards in self.priorities.values():
@@ -310,7 +318,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
                     # Analyzer didn't write a JSONL for this shard — nothing
                     # to patch.  Quiet skip (a missing file isn't an error).
                     continue
-                shard_paths.append(path)
+                shard_paths.append((path, shard))
 
         return shard_paths
 
@@ -325,8 +333,9 @@ class Tier3PostProcessModV1(PostProcessModScheme):
                Logger.Levels.message).log()
         tasks: List[VerifyTask] = []
         joint_unchecked = 0
-        for path in self._shard_paths():
-            merged = load_seen_trajectories(path, omit_values_over=SLIM_VALUE_CHARS)
+        for path, shard in self._shard_files():
+            # Only rows that hold under the current Tier-1 settings (R92 item 9): a stale row is not a form's best.
+            merged = fresh_rows(load_seen_trajectories(path, omit_values_over=SLIM_VALUE_CHARS), shard)
             joint_unchecked += len(joint_forms_not_checked(merged or {}))
             for record in rows_to_verify(merged or {}):
                 if record.get("cmf_id") not in self._cmf_lookup:
@@ -567,7 +576,7 @@ class Tier3PostProcessModV1(PostProcessModScheme):
 
         for constant, shards in self.priorities.items():
             const_name = getattr(constant, "name", None)
-            by_cmf: Dict[str, List[str]] = defaultdict(list)
+            by_cmf: Dict[str, List[Tuple[str, Searchable]]] = defaultdict(list)
             for shard in shards:
                 try:
                     cmf_id, shard_id, _ = derive_cmf_and_shard_ids(shard)
@@ -575,11 +584,13 @@ class Tier3PostProcessModV1(PostProcessModScheme):
                     continue
                 path = os.path.join(dir_path, shard_id + suffix)
                 if os.path.isfile(path):
-                    by_cmf[cmf_id].append(path)
+                    by_cmf[cmf_id].append((path, shard))
 
             for paths in by_cmf.values():
+                # Fresh rows only (R92 item 9): a stale row's δ does not take a top-N slot.
                 shard_records = {
-                    p: load_seen_trajectories(p, omit_values_over=SLIM_VALUE_CHARS) for p in paths
+                    p: fresh_rows(load_seen_trajectories(p, omit_values_over=SLIM_VALUE_CHARS), sh)
+                    for p, sh in paths
                 }
                 for sel in shard_scope:
                     for recs in shard_records.values():

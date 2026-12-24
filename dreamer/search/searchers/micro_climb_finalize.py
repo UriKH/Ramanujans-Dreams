@@ -51,7 +51,7 @@ returns at once and the search output contains only the method's own rows.
 from __future__ import annotations
 
 import math
-from typing import List, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from dreamer.search.methods.flatland.evaluator import EvalStats, log_eval_stats
 from dreamer.configs import config
@@ -76,6 +76,7 @@ from dreamer.utils.multi_processing import (
     write_jsonl_line,
 )
 from dreamer.utils.storage.handler_reconstruction import reconstruct_positions
+from dreamer.utils.storage.trajectory_attributes import tier1_row_fresh_in_shard
 
 search_config = config.search
 
@@ -130,6 +131,7 @@ def _is_tie(score: float, max_score: float, rule) -> bool:
 
 def _best_records_for_constant(
     seen: dict, constant_name: str, objective_name: str,
+    is_fresh: Optional[Callable[[dict], bool]] = None,
 ) -> Tuple[float, List[dict]]:
     """
     Best objective score and the records tied with it (:func:`_tie_rule`).
@@ -147,13 +149,15 @@ def _best_records_for_constant(
     :param seen: ``{trajectory_id: {constant: record}}`` rows of the shard.
     :param constant_name: The constant.
     :param objective_name: The active objective.
+    :param is_fresh: Optional ``row -> bool``: only rows that hold under the current Tier-1 settings qualify (a stale
+        row's δ would set the band and take anchor slots; R92 item 9). ``None``: every row.
     :return: ``(max_score, best_records)``, the records ranked by :func:`_tie_rank_key` (best first);
         ``(-inf, [])`` when none qualify.
     """
     candidates: List[Tuple[float, dict]] = []
     for by_const in seen.values():           # seen: {trajectory_id: {constant: record}}
         rec = by_const.get(constant_name)
-        if rec is None:
+        if rec is None or (is_fresh is not None and not is_fresh(rec)):
             continue
         # Rank by the active objective via the shared record scorer; identification
         # stays a hard prerequisite (a record only qualifies when identified).
@@ -320,7 +324,8 @@ def finalize_best_trajectories(
     ) as push:
         for const in identified_consts:
             max_delta, best_recs = _best_records_for_constant(
-                seen, const.name, objective_name
+                seen, const.name, objective_name,
+                is_fresh=lambda rec: tier1_row_fresh_in_shard(rec, shard),
             )
             if not best_recs:
                 continue
