@@ -173,7 +173,8 @@ def shard_forms(output_path: str) -> Dict[str, List[tuple]]:
             except json.JSONDecodeError:
                 continue                                   # a torn last line of a killed run
             if isinstance(r, dict):
-                rows[(r.get("trajectory_id"), r.get("constant"))] = r
+                # merge (later lines win per column): a patch line without identified / p_vector keeps the row's form
+                rows.setdefault((r.get("trajectory_id"), r.get("constant")), {}).update(r)
     best: Dict[str, Dict[tuple, float]] = {}
     for (_, const), r in rows.items():
         if not r.get("identified") or r.get("delta") is None or not r.get("p_vector") or not r.get("q_vector"):
