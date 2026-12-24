@@ -538,8 +538,9 @@ The numerator depends only on the spectrum; the denominator depends on arithmeti
 $g_N = \gcd(p\cdot a_N, q\cdot a_N)$ \eqref{eq:delta-estimate}.  The unreduced $|q\cdot a_N|$ grows at least like the
 dominant solution, and the common factor --- typically products of factorials or of $\operatorname{lcm}(1,\ldots,kN)$ ---
 can reduce the slope substantially.  Two forms of the same level can have very different common factors and hence
-different $\delta$ (${}_4F_3(\tfrac12)$ shard 4140: $-0.07$ vs $+0.15$); the pipeline therefore prefers, among forms of the
-fastest level, the one with the smallest reduced denominator (\cref{ch:identification}).  Determining the common factor per
+different $\delta$ (${}_4F_3(\tfrac12)$ shard 4140: $-0.07$ vs $+0.15$); the pipeline therefore prefers, inside each
+level, the one with the smallest reduced denominator, and stores the level representative with the best $\delta$
+(R97; a slower level with a large common factor can win, \cref{ch:identification}).  Determining the common factor per
 CMF and trajectory is open research (ledger R37); the congruence-constrained LLL of
 \code{identification.MODULAR_LCM_FACTORS} (off by default) is a heuristic for it.
 

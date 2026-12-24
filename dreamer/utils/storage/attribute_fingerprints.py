@@ -103,7 +103,7 @@ EXEMPT_KNOBS: Dict[str, str] = {
 #: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
 #: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
 #: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
-#: wrong.  Shared by every such knob (R97's form-choice rule may add its own).  Each entry needs a justification.
+#: wrong.  Shared by every such knob.  Each entry needs a justification.
 KEEP_STORED_KNOBS: Dict[str, str] = {
     "identification.COMMON_FACTOR_SEARCH": (
         "R95: 'cells' only adds candidates (every one passes the same checks and level choice); a row stored without "
@@ -220,6 +220,10 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
         # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH / COMMON_FACTOR_LADDER are new and left out
         # of the hash (KEEP_STORED_KNOBS): stored rows keep their fingerprint whatever their value.
+        # Not bumped (R97, 2026-12-24): the "level" choice stores the best-δ form across convergence levels (was: the
+        # fastest level's).  Stored rows stay fresh (user: "Do it only on a rerun"): their form passed every check and
+        # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The rule
+        # has no knob (the best δ; the smaller coefficients only break an exact tie).
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
