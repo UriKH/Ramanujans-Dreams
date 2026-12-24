@@ -150,6 +150,38 @@ def _serialize_encoding(shard) -> str:
     return ",".join(str(int(s)) for s in encoding)
 
 
+def _rank_if_at_most_one(mat) -> Optional[int]:
+    """
+    Exact rank of a rational matrix when it is ≤ 1, without ``fmpq_mat.rank()`` (R90; that took 67 s at depth 1000
+    and 449 s at depth 2000 on a 4×4 kite walk product, review 2026-12-24 finding 1).
+    Each row is multiplied by the lcm of its denominators (a non-zero row scaling keeps the rank), then the integer
+    matrix has rank ≤ 1 iff every 2×2 minor through one non-zero pivot (i0, j0) vanishes:
+    a[i][j]·a[i0][j0] = a[i][j0]·a[i0][j] for all i, j (then every row is a multiple of row i0).
+    :param mat: A FLINT rational matrix (``fmpq_mat``).
+    :return: 0 (zero matrix), 1, or ``None`` when the rank is ≥ 2.
+    """
+    from flint import fmpz
+    rows = []
+    for i in range(mat.nrows()):
+        entries = [mat[i, j] for j in range(mat.ncols())]
+        den = fmpz(1)
+        for e in entries:
+            den = den.lcm(e.q)
+        rows.append([e.p * (den // e.q) for e in entries])
+    pivot = next(((i, j) for i, r in enumerate(rows) for j, e in enumerate(r) if e != 0), None)
+    if pivot is None:
+        return 0
+    i0, j0 = pivot
+    p, top = rows[i0][j0], rows[i0]
+    for r in rows:
+        if r is top:
+            continue
+        c = r[j0]
+        if any(e * p != c * t for e, t in zip(r, top)):
+            return None
+    return 1
+
+
 class TrajectoryMatrixTimeout(Exception):
     """
     The symbolic trajectory matrix was not built within ``system.TRAJECTORY_MATRIX_TIMEOUT_SECONDS`` (R58).
@@ -634,6 +666,9 @@ class TrajectoryAttributesHandler:
         # ``frozen walk`` instead of ``walk failed``.  ``{"rank", "pole_steps", "depth"}``; see :meth:`_note_frozen`.
         self._frozen_walk = None
         self._no_column_logged = False      # the "Could not normalize" warning is printed once (R90)
+        # Deepest depth whose exact oriented walk product is known to have rank ≥ 2 (so every shallower depth too:
+        # the rank never grows with depth); -1 when none.  Reset when an exact prefix restarts the walk.
+        self._rank_ge2_depth = -1
 
     @classmethod
     def from_cmf(
@@ -794,6 +829,7 @@ class TrajectoryAttributesHandler:
             self._note_frozen(rank, pole_steps=steps or list(range(got[0])))
             return False
         self._prefix = got
+        self._rank_ge2_depth = -1
         self._checkpoints.clear()
         self._rt_checkpoints.clear()
         self._projection_column = None
@@ -836,6 +872,8 @@ class TrajectoryAttributesHandler:
         type-1 δ path), so all of them report a frozen walk the same way.
         :param depth: The walked depth, or None when the matrix was handed in (no exact product to read).
         """
+        if getattr(self, "_frozen_walk", None) is not None:
+            return                          # already logged as frozen, and a frozen walk prints no warning
         rank = self._frozen_product_rank(depth) if depth is not None else None
         if rank is not None:
             self._note_frozen(rank, depth=depth)
@@ -850,19 +888,25 @@ class TrajectoryAttributesHandler:
         """
         Rank of the exact oriented walk product at ``depth`` when it is ≤ 1 (R90). The rank never grows with depth
         (``W(d+1) = W(d)·M(d)``), so such a walk is frozen from ``depth`` on.
+        Cheap and exact (review 2026-12-24, finding 1: ``fmpq_mat.rank()`` took 67 s at depth 1000 on a 4×4 kite
+        product): the rank ≤ 1 test runs on integers (:func:`_rank_if_at_most_one`), at most once per depth range —
+        a rank ≥ 2 at depth d answers every depth ≤ d (``_rank_ge2_depth``).
+        Walk type 1 is never frozen here: when W(d) is invertible the oriented product is F·W(d)⁻ᵀ with W(d)⁻ᵀ
+        invertible, so its rank is rank F — the full size n ≥ 2 without a prefix (F = I), and ≥ 2 with one
+        (:meth:`_try_prefix` keeps only prefixes of rank ≥ 2); when W(d) is singular there is no type-1 product.
+        So type 1 returns None without computing the inverse.
         :param depth: A walked depth.
         :return: The rank (0 or 1), or ``None`` when it is ≥ 2 or cannot be read exactly (symbolic walk, no stored
-            product, singular product for type 1).
+            product, walk type 1).
         """
+        if self.walk_type() != 2 or depth <= getattr(self, "_rank_ge2_depth", -1):
+            return None
         if not self._numeric_walk_possible() or depth not in self._checkpoints:
             return None
-        w = self._checkpoints[depth]
-        try:
-            oriented = self._prefixed(w if self.walk_type() == 2 else w.inv().transpose())
-        except ZeroDivisionError:
-            return None
-        rank = oriented.rank()
-        return rank if rank <= 1 else None
+        rank = _rank_if_at_most_one(self._prefixed(self._checkpoints[depth]))
+        if rank is None:
+            self._rank_ge2_depth = max(getattr(self, "_rank_ge2_depth", -1), depth)
+        return rank
 
     def _retry_with_prefix(self, fn):
         """
