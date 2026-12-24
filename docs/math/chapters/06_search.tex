@@ -645,6 +645,19 @@ distinct rays (checked between steps) or when the seeds run out.
 \impl{dreamer/search/methods/gradient_ascent/spsa_batched.py::batched_spsa_ascent}
 \impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._run_batched}
 
+\emph{Robustness options} (R88 study; all off by default). \code{SPSA_CHAINS}$=K$ runs $K$ chains side by side: each
+does the local searches above from its own starts (the first $K$ seeds, then kicks at the shared best and further
+seeds); every round the chains' steps are walked as one batch of up to $KB$ rays, and the walk budget, the best ray, the
+ridge rays and the merge paths (also those of running chains) are shared. \code{SPSA_CHAIN_CULL}$=n$ stops, every $n$
+rounds, the chain with the lowest current score (if below the best) and restarts it from the next start.
+\code{SPSA_SEED_ORDER}$=$\code{'diverse'} orders the stored rows and the reservoir together by farthest point (each next
+seed maximises the smallest angle to the seeds before it, starting from the best stored row), so the first seeds cover
+the cone rather than the region of the analysis rows. \code{SPSA_POLISH}$=k$ ends the run with a steepest-ascent polish
+of the best ray over the moves changing $1,\dots,k$ flatland coordinates by $\pm1$ ($2d+4\binom d2+8\binom d3$ rays for
+$k=3$; with \code{SPSA_POLISH_DOUBLE} also around $2\mathbf z$), at most \code{SPSA_POLISH_ROUNDS} moves, its walks on top
+of the budget: a $\pm1$ local maximum can be a 3-coordinate move below the basin's best ray.
+\impl{dreamer/search/methods/gradient_ascent/spsa_batched.py::polish}
+
 \subsection{Small-angle search (deprecated)}
 The oldest optimiser, a steepest-move climb on the orthogonal neighbours. From a seed (the first identifying reservoir
 sample by $\ell_2$ length, out of \code{SA_RESERVOIR_SIZE}, or an injected seed) it repeats up to \code{SA_MAX_DEPTH}
@@ -698,6 +711,9 @@ Knob (\code{config.search}) & Default & Role\\
 \code{SPSA_WALK_BUDGET} & 1200 & batched: distinct rays per shard and constant\\
 \code{SPSA_KICKS}, \code{SPSA_KICK_LO}, \code{SPSA_KICK_MOVES} & 2, 0.25, 0 & batched: kick batches, shortest kick, extra moves\\
 \code{SPSA_RESTART_RESERVOIR} & 200 & batched: reservoir samples for restarts\\
+\code{SPSA_CHAINS}, \code{SPSA_CHAIN_CULL} & 1, 0 & batched: chains side by side, rounds between culls\\
+\code{SPSA_SEED_ORDER} & \code{'best'} & batched: seed queue order (\code{'best'}, \code{'diverse'})\\
+\code{SPSA_POLISH}, \code{SPSA_POLISH_DOUBLE}, \code{SPSA_POLISH_ROUNDS} & 0, false, 20 & batched: final polish order, at $2\mathbf z$ too, most moves\\
 \midrule
 \code{SA_MAX_DEPTH} & 50 & small angle: maximum moves\\
 \code{SA_IMPROVE_THRESHOLD} & $10^{-3}$ & small angle: gain that counts\\
