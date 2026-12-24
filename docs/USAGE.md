@@ -257,14 +257,19 @@ The search rows are not changed: each walked finalist gets `deep_delta` (the mea
 `deep_delta_values`, `deep_delta_ladder` and `deep_rewalk_pick`. A `deep_rewalk` event per shard and constant says
 what was walked or skipped and the time used, and `summary.md` gets a "Deep re-walk of the finalists" section.
 
-With the deep re-walk on, the run's headline **Best δ** uses the deep pick: for a shard with a pick, the pick stands
-for that shard with its mean δ over the deep depths (labelled, e.g. "deep re-walk pick, mean δ over depths
-1000…4000"); shards without a pick keep their search best; the best of these is the headline. The search best δ is
-shown next to it. This holds for the "Best δ for …" log line at the end of the search (with the pick's ray, form and
+With the deep re-walk on, the run's headline **Best δ** is ranked only among the shards' deep picks, by their mean δ
+over the deep depths (labelled, e.g. "deep re-walk pick, mean δ over depths 1000…4000"), with the pick's shard's
+search best δ next to it. Shards without a pick (skipped: clear winner, budget, …) are never ranked with them — a
+depth-1000 read is another kind of measurement — and are listed apart as **not deep-checked** with their search best.
+When no shard has a pick, the headline is the search best as without the step. This holds for the "Best δ for …" log line at the end of the search (with the pick's ray, form and
 δ at the deepest depth), the `summary.md` overview, per-CMF and per-shard tables and "Overall best δ" block, and the
 run monitor, where the picks go to their own "deep δ" board per CMF (`<cmf> · deep re-walk`, the item names the
 depths and the search best δ) next to the search δ board. Stored rows are unchanged; with the deep re-walk off, all of
 these are exactly as before.
+
+Finalists come only from rows that hold under the current settings (no stale row, no patch line without its base
+row). A resumed shard keeps its earlier search time for the budget, and keeps an earlier result (same settings, same
+finalists and search δ) instead of re-walking shallower; at most one row per constant carries `deep_rewalk_pick`.
 
 ```python
 config.configure(search={"DEEP_REWALK": True})                 # the approved rule (R96)

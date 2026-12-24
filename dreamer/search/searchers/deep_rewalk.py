@@ -33,10 +33,16 @@ Output: the search rows stay unchanged. Each walked finalist gets a patch line i
 the summary's "Deep re-walk" section read it. A ``deep_rewalk`` event per (shard, constant) says what was re-walked
 or skipped (``reason``) and the budget used; a re-walked one also goes to the run monitor's "deep δ" board.
 
-Headline (user 2026-12-24, "should the run's headline 'Best δ' show the deep re-walk's pick?": "yes"): with the step
-on, the run's headline best δ — the System's "Best δ" log line, ``summary.md``'s tables and "Overall best" block —
-takes a shard's pick (:func:`deep_pick`: the record's pick, its row's mean deep δ) in place of the shard's search
-best, with the search best next to it (:func:`run_headline`, :func:`format_headline_log`).
+Headline (user 2026-12-24, "should the run's headline 'Best δ' show the deep re-walk's pick?": "yes"; on ranking
+only among deep picks: "I agree"): with the step on, the run's headline best δ — the System's "Best δ" log line,
+``summary.md``'s tables and "Overall best" block — is ranked only among the shards' picks (:func:`deep_pick`: the
+record's pick, its row's mean deep δ), with the pick's shard's search best next to it; shards without a pick are
+listed apart as "not deep-checked" (:func:`run_headline`, :func:`format_headline_log`). No pick: as without the step.
+
+State across attempts (audit finding 7): finalists come from fresh rows only (``fresh_rows``: no stale row, no
+orphan patch line without a base row); the shard's search time is the longest recorded for it (a resume is mostly
+cached, ≈ 0 s); an earlier ``rewalked`` decision of the same settings and the same finalists is kept (no shallower
+re-walk); earlier picks that are not the current pick get ``deep_rewalk_pick: False``.
 
 With the setting OFF nothing is read, walked or written. With it ON the rows' deep fields depend on timing (how deep
 the budget reached), unlike the search rows.
@@ -341,22 +347,25 @@ def _pool_workers(pool) -> int:
 # --------------------------------------------------------------------------------------------- one shard
 
 
-def _rewalk_constant(shard, const, seen: dict, budget_s: float, search_s: float, pool) -> dict:
+def _rewalk_constant(shard, const, seen: dict, budget_s: float, search_s: float, pool,
+                     finalists: Optional[List[dict]] = None) -> dict:
     """
     The deep re-walk of one constant of a shard (finalists, gate, first-depth estimate, walks, choice).
     :param shard: The shard.
     :param const: The :class:`Constant`.
-    :param seen: The shard's merged rows.
+    :param seen: The shard's merged fresh rows.
     :param budget_s: Seconds this constant may use.
     :param search_s: The shard's search time.
     :param pool: The shard's eval pool, or None (walks in this process).
+    :param finalists: The finalists, when already chosen (:func:`select_finalists` on *seen*).
     :return: The decision: ``status`` (rewalked / skipped), ``reason``, ``finalists`` (per finalist: trajectory id,
         search δ, deep mean δ, depths walked, stop), ``pick``, ``search_best``, ``changed``, ``depths``,
         ``used_s``; plus ``patches`` (the rows' deep fields) when re-walked.
     """
     cfg = config.search
     name = getattr(const, "name", str(const))
-    finalists = select_finalists(seen, name, cfg.DEEP_REWALK_FINALISTS, cfg.DEEP_REWALK_DUPLICATE_TOL)
+    if finalists is None:
+        finalists = select_finalists(seen, name, cfg.DEEP_REWALK_FINALISTS, cfg.DEEP_REWALK_DUPLICATE_TOL)
     info = {"constant": name, "finalists": [{"trajectory_id": r.get("trajectory_id"), "search_delta": r["delta"]}
                                             for r in finalists],
             "search_best": finalists[0].get("trajectory_id") if finalists else None,
@@ -420,18 +429,27 @@ def deep_rewalk_shard(shard, identified_consts: Sequence, output_path: str, *, s
     from dreamer.configs.search import validate_deep_rewalk
     from dreamer.search.methods.flatland.evaluator import active_objective
     from dreamer.utils.multi_processing import SLIM_VALUE_CHARS, load_seen_trajectories
+    from dreamer.utils.storage import trajectory_attributes as ta
     validate_deep_rewalk(cfg)
-    search_s = max(0.0, time.monotonic() - started)
     results_dir = os.path.dirname(output_path) or "."
     shard_id = os.path.basename(output_path)
     shard_id = shard_id[:-len(".jsonl")] if shard_id.endswith(".jsonl") else shard_id
+    # A resumed / retried shard is mostly cached, so this attempt's time is ≈ 0: the shard's search time is the
+    # longest one recorded for it (audit finding 7).
+    old = _read_record(results_dir, shard_id) or {}
+    search_s = max(0.0, time.monotonic() - started, float(old.get("search_seconds") or 0.0))
+    settings = _settings(cfg)
+    previous = ({d.get("constant"): d for d in old.get("decisions") or ()}
+                if old.get("settings") == settings else {})
     run_id = getattr(config.system, "RUN_ID", None)
     run_search, run_used = run_totals(results_dir, run_id, exclude_shard=shard_id)
     budget = shard_allowance(search_s, shard_share=cfg.DEEP_REWALK_SHARD_BUDGET,
                              run_share=cfg.DEEP_REWALK_RUN_BUDGET, run_search_s=run_search, run_used_s=run_used)
     run_bound = budget < cfg.DEEP_REWALK_SHARD_BUDGET * search_s
     objective = active_objective()
-    seen = load_seen_trajectories(output_path, omit_values_over=SLIM_VALUE_CHARS) if objective == "delta" else {}
+    seen_all = load_seen_trajectories(output_path, omit_values_over=SLIM_VALUE_CHARS) if objective == "delta" else {}
+    # Finalists only from rows that hold now: no stale row, no orphan patch line without a base row (audit finding 7).
+    seen = ta.fresh_rows(seen_all, shard) if seen_all else {}
     decisions, patches, used = [], [], 0.0
     from dreamer.utils import monitoring
     with monitoring.shard(shard_id, total=len(identified_consts), label="deep re-walk") as node:
@@ -441,11 +459,20 @@ def deep_rewalk_shard(shard, identified_consts: Sequence, output_path: str, *, s
                 d = {"constant": getattr(const, "name", str(const)), "status": "skipped", "reason": "objective",
                      "finalists": [], "used_s": 0.0, "budget_s": left}
             else:
-                d = _rewalk_constant(shard, const, seen, left, search_s, pool)
-                if d["status"] == "skipped" and d["reason"] == "budget" and run_bound:
-                    d["reason"] = "run_cap"
+                name = getattr(const, "name", str(const))
+                finalists = select_finalists(seen, name, cfg.DEEP_REWALK_FINALISTS, cfg.DEEP_REWALK_DUPLICATE_TOL)
+                prev = previous.get(name)
+                if _same_finalists(prev, finalists):
+                    d = dict(prev, reused=True)          # a resume: keep the earlier (possibly deeper) result
+                else:
+                    d = _rewalk_constant(shard, const, seen, left, search_s, pool, finalists=finalists)
+                    if d["status"] == "skipped" and d["reason"] == "budget" and run_bound:
+                        d["reason"] = "run_cap"
+                new = d.pop("patches", [])
+                patches.extend(new)
+                patches.extend(_clear_old_picks(seen_all, name, d.get("pick") if d["status"] == "rewalked" else None,
+                                                {p["trajectory_id"] for p in new}))
             used += d["used_s"]
-            patches.extend(d.pop("patches", ()))
             decisions.append(d)
             _report(shard_id, d, search_s)
             node.advance(1)
@@ -455,8 +482,53 @@ def deep_rewalk_shard(shard, identified_consts: Sequence, output_path: str, *, s
             for p in patches:
                 fh.write(json.dumps(p) + "\n")
     _write_record(results_dir, shard_id, {"run_id": run_id, "shard_id": shard_id, "search_seconds": search_s,
-                                          "used_seconds": used, "budget_seconds": budget, "decisions": decisions})
+                                          "used_seconds": used, "budget_seconds": budget, "settings": settings,
+                                          "decisions": decisions})
     return decisions
+
+
+def _settings(cfg) -> dict:
+    """
+    The deep re-walk settings a decision depends on (except the budget's timing), JSON-normalised, for the record.
+    :param cfg: ``config.search``.
+    :return: ``{knob: value}``.
+    """
+    knobs = ("DEEP_REWALK_FINALISTS", "DEEP_REWALK_GATE_BAND", "DEEP_REWALK_DEPTHS", "DEEP_REWALK_SHARD_BUDGET",
+             "DEEP_REWALK_RUN_BUDGET", "DEEP_REWALK_COST_EXPONENT", "DEEP_REWALK_DUPLICATE_TOL")
+    return json.loads(json.dumps({k: getattr(cfg, k) for k in knobs}, default=str))
+
+
+def _same_finalists(prev: Optional[dict], finalists: Sequence[dict]) -> bool:
+    """
+    Whether an earlier re-walked decision (same settings) covers the same finalists with the same search δ — a
+    resumed shard, whose earlier result is kept instead of a shallower re-walk on a budget of ≈ 0.
+    :param prev: The earlier decision of the constant, or None.
+    :param finalists: The finalists now.
+    :return: True when the earlier decision can be reused.
+    """
+    if not prev or prev.get("status") != "rewalked":
+        return False
+    then = [(f.get("trajectory_id"), f.get("search_delta")) for f in prev.get("finalists") or ()]
+    return then == [(r.get("trajectory_id"), r.get("delta")) for r in finalists]
+
+
+def _clear_old_picks(seen_all: Mapping[str, Mapping[str, dict]], constant: str, pick: Optional[str],
+                     patched: Set[str]) -> List[dict]:
+    """
+    Patches setting ``deep_rewalk_pick`` False on every earlier pick of *constant* that is not the current pick and
+    is not patched now, so at most one row carries True (audit finding 7).
+    :param seen_all: The shard's merged rows (all, stale ones too).
+    :param constant: The constant's name.
+    :param pick: The current pick's trajectory id, or None.
+    :param patched: Trajectory ids patched by this decision (their flag is already set).
+    :return: The patches.
+    """
+    out = []
+    for tid, by_const in seen_all.items():
+        row = by_const.get(constant)
+        if row is not None and row.get("deep_rewalk_pick") is True and tid != pick and tid not in patched:
+            out.append({"trajectory_id": tid, "constant": constant, "deep_rewalk_pick": False})
+    return out
 
 
 def _report(shard_id: str, d: dict, search_s: float) -> None:
@@ -620,60 +692,71 @@ def _search_best(seen: Mapping[str, Mapping[str, dict]], constant: str,
 def run_headline(results_dir: str, shard_rows: Mapping[str, Mapping[str, Mapping[str, dict]]], constant: str,
                  row_ok: Optional[Callable[[str, dict], bool]] = None) -> Optional[dict]:
     """
-    The run's headline best δ of one constant: per shard its deep pick (:func:`deep_pick`) when it has one, else its
-    search best; the highest of these over the shards (ties: the first shard in sorted order). A shard's deep pick
-    is its mean δ over the deep depths, so it replaces the shard's search best rather than competing with it.
+    The run's headline best δ of one constant, ranked **only among the shards' deep picks** (:func:`deep_pick`) by
+    their mean deep δ (ties: the first shard in sorted order). A shard without a pick is not ranked with them (a
+    depth-1000 read is another kind of measurement): it is listed in ``unchecked`` with its search best (user
+    2026-12-24: "I agree").
     :param results_dir: ``EXPORT_SEARCH_RESULTS``.
     :param shard_rows: ``{shard_id: merged rows}`` of the run's shards.
     :param constant: The constant's name.
     :param row_ok: Optional ``(shard_id, row) -> bool`` filter.
-    :return: ``{"shard_id", "row", "delta", "deep" (the :func:`deep_pick` or None), "search_best": {"shard_id",
-        "row", "delta"}}`` (search best over all shards), or None when no shard has an identified finite row.
+    :return: ``{"shard_id", "row", "delta", "deep" (the pick), "search_best": {"shard_id", "row", "delta"} (the
+        pick's shard's search best), "unchecked": [{"shard_id", "row", "delta"}, ...] (best first)}``, or None when
+        no shard has a deep pick (the caller then reports the search best, as without the step).
     """
-    head = search = None
+    head, unchecked = None, []
     for sid in sorted(shard_rows):
         ok = None if row_ok is None else (lambda r, _s=sid: row_ok(_s, r))
         sb = _search_best(shard_rows[sid], constant, ok)
-        if sb is None:
-            continue
-        sb_d = float(sb["delta"])
-        if search is None or sb_d > search["delta"]:
-            search = {"shard_id": sid, "row": sb, "delta": sb_d}
         dp = deep_pick(results_dir, sid, constant, shard_rows[sid], ok)
-        cand = ({"shard_id": sid, "row": dp["row"], "delta": dp["deep_delta"], "deep": dp} if dp is not None
-                else {"shard_id": sid, "row": sb, "delta": sb_d, "deep": None})
-        if head is None or cand["delta"] > head["delta"]:
-            head = cand
+        if dp is None:
+            if sb is not None:
+                unchecked.append({"shard_id": sid, "row": sb, "delta": float(sb["delta"])})
+            continue
+        if head is None or dp["deep_delta"] > head["delta"]:
+            head = {"shard_id": sid, "row": dp["row"], "delta": dp["deep_delta"], "deep": dp,
+                    "search_best": None if sb is None else {"shard_id": sid, "row": sb, "delta": float(sb["delta"])}}
     if head is None:
         return None
-    head["search_best"] = search
+    unchecked.sort(key=lambda u: -u["delta"])                 # stable: sorted shard order on ties
+    head["unchecked"] = unchecked
     return head
+
+
+#: Shards without a deep pick named in the log line (the rest are counted).
+LOG_UNCHECKED_SHOWN = 5
 
 
 def format_headline_log(constant: str, label: str, h: dict) -> str:
     """
-    The run's "Best δ" log line of one constant from :func:`run_headline`, naming the deep pick (ray, form, depths,
-    δ at the deepest depth) and the search best next to it.
+    The run's "Best δ" log line of one constant from :func:`run_headline`: the deep pick (ray, form, depths, δ at
+    the deepest depth), its shard's search best, and the shards not deep-checked (count, the best
+    ``LOG_UNCHECKED_SHOWN`` with their search δ).
     :param constant: The constant's name.
     :param label: The objective's display label (``"δ"``).
     :param h: The headline.
     :return: The message.
     """
     row, dp = h["row"], h["deep"]
-    how = f" (deep re-walk pick: mean δ over depths {fmt_depths(dp['depths'])})" if dp is not None else ""
-    lines = [f'Best {label} for "{constant}" is {h["delta"]:.6f}{how}',
+    lines = [f'Best {label} for "{constant}" is {h["delta"]:.6f} (deep re-walk pick: mean δ over depths '
+             f'{fmt_depths(dp["depths"])})',
              f'* Trajectory id: {row["trajectory_id"]}',
              f'* Start:         {tuple(row.get("start_point") or ())}',
              f'* Direction:     {tuple(row.get("direction") or ())}']
-    if dp is not None:
-        if row.get("p_vector") and row.get("q_vector"):
-            lines.append(f'* Form:          p = {fmt_vector(row["p_vector"])}, q = {fmt_vector(row["q_vector"])}')
-        if dp["values"]:
-            lines.append(f'* δ at depth {dp["depths"][-1]}: {dp["values"][-1]:.6f}')
+    if row.get("p_vector") and row.get("q_vector"):
+        lines.append(f'* Form:          p = {fmt_vector(row["p_vector"])}, q = {fmt_vector(row["q_vector"])}')
+    if dp["values"]:
+        lines.append(f'* δ at depth {dp["depths"][-1]}: {dp["values"][-1]:.6f}')
     sb = h.get("search_best")
-    if sb is not None and (dp is not None or sb["row"] is not row):
-        lines.append(f'* Search best δ:  {sb["delta"]:.6f} (trajectory {sb["row"]["trajectory_id"]}, '
+    if sb is not None:
+        lines.append(f'* Search best δ of its shard: {sb["delta"]:.6f} (trajectory {sb["row"]["trajectory_id"]}, '
                      f'at the search depth)')
+    un = h.get("unchecked") or []
+    if un:
+        shown = ", ".join(f'{u["shard_id"]} {u["delta"]:.6f} (trajectory {u["row"]["trajectory_id"]})'
+                          for u in un[:LOG_UNCHECKED_SHOWN])
+        more = f", … {len(un) - LOG_UNCHECKED_SHOWN} more" if len(un) > LOG_UNCHECKED_SHOWN else ""
+        lines.append(f'* Not deep-checked: {len(un)} shard(s), search δ: {shown}{more}')
     return "\n".join(lines)
 
 

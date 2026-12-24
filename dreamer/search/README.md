@@ -118,13 +118,18 @@ walked or skipped (`reason`: `clear_winner`, `too_few_finalists`, `budget`,
 `run_cap`, `too_few_walked`, `objective`) and the time used; `summary.md` lists
 the decisions. The settings are checked when each shard starts
 (`validate_deep_rewalk`). With it on (objective δ), the run's headline best δ
-uses the picks (`headline_active`, `deep_pick`, `run_headline`): a shard's pick
-(its mean δ over the deep depths, labelled with them) stands for the shard, the
-search best δ is shown next to it — in the System's "Best δ for …" log line
+is ranked only among the picks (`headline_active`, `deep_pick`, `run_headline`):
+by mean δ over the deep depths (labelled with them), with the pick's shard's
+search best δ next to it; shards without a pick are listed apart as "not
+deep-checked" (their search best), never ranked with the picks — in the System's "Best δ for …" log line
 (`format_headline_log`: ray, form, δ at the deepest depth), the `summary.md`
 overview / per-CMF / per-shard tables and "Overall best δ" block, and a separate
 "deep δ" board per CMF in the run monitor (`monitoring.deep_pick_delta`; the
-search δ board keeps improvements only). Off: all unchanged.
+search δ board keeps improvements only). Off, or no pick: all unchanged.
+Finalists come from fresh rows only (`fresh_rows`: no stale row, no orphan
+patch line); a resumed shard keeps the record's search seconds and reuses an
+earlier decision of the same settings and finalists; earlier picks that are not
+the current one get `deep_rewalk_pick: False` (one pick per constant).
 
 ### Process pools: stage pool vs eval pool
 

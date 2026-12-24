@@ -669,9 +669,10 @@ class System:
                        label: str) -> Optional[str]:
         """
         The run's "Best <objective>" log message of *const* among this run's shards. With ``search.DEEP_REWALK`` on
-        (objective δ), a shard's deep re-walk pick stands for that shard, with the search best next to it
-        (:func:`~dreamer.search.searchers.deep_rewalk.run_headline`, user 2026-12-24: "yes"); otherwise, and when
-        no shard has a deep pick, the message of the search best (:meth:`__best_trajectory_record`).
+        (objective δ), the best is ranked only among the shards' deep re-walk picks, with the pick's shard's search
+        best next to it and the shards without a pick listed as not deep-checked
+        (:func:`~dreamer.search.searchers.deep_rewalk.run_headline`, user 2026-12-24: "yes", "I agree"); otherwise,
+        and when no shard has a deep pick, the message of the search best (:meth:`__best_trajectory_record`).
         :param const: The constant.
         :param shards: ``{shard_id: shard}`` searched for *const* in this run.
         :param objective_name: ``system.OPTIMIZATION_OBJECTIVE``.
@@ -686,7 +687,7 @@ class System:
             head = deep_rewalk.run_headline(
                 sys_config.EXPORT_SEARCH_RESULTS, rows, const.name,
                 row_ok=lambda sid, rec: tier1_row_fresh_in_shard(rec, shards[sid]))
-            if head is not None and (head["deep"] is not None or head["search_best"]["row"] is not head["row"]):
+            if head is not None:
                 return deep_rewalk.format_headline_log(const.name, label, head)
 
         best_record, best_value = System.__best_trajectory_record(const, shards, objective_name)
