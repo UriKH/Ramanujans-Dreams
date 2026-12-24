@@ -157,6 +157,8 @@ def structure_vectors(residues: Sequence[int], M: int, alpha: float) -> Optional
     if k < 3:
         return None
     bar = math.log10(alpha)
+    if chance_log10(k, 0.0, M) >= bar:         # even a vector of norm 1 could be chance: no vector can pass
+        return None
     keep = [v for v in kernel_vectors(residues, M) if chance_log10(k, _log10(sum(x * x for x in v)), M) < bar]
     return keep if 2 <= len(keep) < k else None
 
@@ -215,6 +217,8 @@ def test_block(af: Sequence, M: int, alpha: float) -> Optional[List[List[int]]]:
     :return: :func:`structure_vectors` of the residues.
     """
     from flint import fmpz
+    if len(af) < 3 or chance_log10(len(af), 0.0, M) >= math.log10(alpha):     # cannot pass (structure_vectors)
+        return None
     Mf = fmpz(M)
     return structure_vectors([int(v % Mf) for v in af], M, alpha)
 
@@ -335,14 +339,32 @@ def _top_prime(N: int, cap: float) -> int:
     :return: The top (h when even the first window exceeds the cap).
     """
     h = max(N // 2, 2)
-    top, lo = h, h
-    while True:
-        hi = 2 * lo
-        primes = _primes_upto(max(_bound(hi), hi))
-        digits = sum(math.log10(p) for p in primes if lo < p <= hi)
+    top = h
+    for hi, digits in _dyadic_windows(h, cap):
         if digits > cap:
             return top
-        top, lo = hi, hi
+        top = hi
+    return top
+
+
+def _dyadic_windows(h: int, cap: float):
+    """
+    The dyadic windows' digit counts, extended (and cached per h) until one exceeds ``cap``.
+    :param h: N/2.
+    :param cap: The prime cap's log10.
+    :return: [(hi, log10 of the window's prime product)], in order, the last one above ``cap``.
+    """
+    ws = _WINDOWS.setdefault(h, [])
+    while not ws or ws[-1][1] <= cap:
+        lo = ws[-1][0] if ws else h
+        hi = 2 * lo
+        primes = _primes_upto(_bound(hi))
+        ws.append((hi, sum(math.log10(p) for p in primes if lo < p <= hi)))
+    return ws
+
+
+#: h → [(hi, digits)] of :func:`_dyadic_windows` (a worker sees a few fit depths only).
+_WINDOWS: dict = {}
 
 
 def _bound(n: int) -> int:
@@ -391,9 +413,7 @@ def small_prime_blocks(a: Sequence[int], N: int, cap: float, alpha_count: List[i
     """
     from flint import fmpz
     h = max(N // 2, 2)
-    lcm = int(fmpz(math.lcm(*range(1, h + 1))))
-    primes = [p for p in _primes_upto(_bound(h)) if p <= h]
-    prim = fmpz.primorial_ui(h) if hasattr(fmpz, "primorial_ui") else fmpz(math.prod(primes))
+    lcm, primes, prim = _small_primes(h)
     af = [fmpz(int(x)) for x in a]
     vals = {}
     for x in af:
@@ -406,18 +426,58 @@ def small_prime_blocks(a: Sequence[int], N: int, cap: float, alpha_count: List[i
             if g % p:
                 continue
             E = int(cap / math.log10(p))
-            if E < 1:
-                continue
-            gp = x.gcd(fmpz(p) ** E)
-            e = max(int(round(_log10(int(gp)) / math.log10(p))), 1)
-            while fmpz(p) ** e > gp:
-                e -= 1
-            while e < E and gp % (fmpz(p) ** (e + 1)) == 0:
-                e += 1
-            vals.setdefault(p, set()).add(e)
+            if E >= 1:
+                vals.setdefault(p, set()).add(_valuation(x, p, E))
     powers = [(p, sorted(es, reverse=True)) for p, es in sorted(vals.items())]
     alpha_count[0] += sum(len(es) for _, es in powers)
     return ("lcm(1..N/2)", lcm, 2.0), powers
+
+
+def _valuation(x, p: int, E: int) -> int:
+    """
+    min(v_p(x), E) for x ≠ 0: gcd(x, p^e) for e = 32, 64, … up to E (a gcd with a small power costs one reduction of x,
+    and the valuations of walk columns are mostly small: Meijer-G ζ(3) entries ≤ 2^52 against a cap of 2^130 000).
+    :param x: A non-zero FLINT integer.
+    :param p: A prime dividing x.
+    :param E: The cap.
+    :return: The capped valuation (≥ 1).
+    """
+    from flint import fmpz
+    e = min(32, E)
+    while True:
+        g = x.gcd(fmpz(p) ** e)
+        v = _exponent(g, p)
+        if v < e or e == E:
+            return v
+        e = min(2 * e, E)
+
+
+def _exponent(power, p: int) -> int:
+    """
+    e with p^e = ``power`` (an exact power of p ≥ p): from the bit length (p = 2) or log10, checked exactly.
+    :param power: The power (FLINT integer).
+    :param p: The prime.
+    :return: e ≥ 1.
+    """
+    from flint import fmpz
+    if p == 2:
+        return int(power.bit_length()) - 1
+    e = max(int(round(log10_int(int(power)) / math.log10(p))), 1)
+    for d in (0, -1, 1, -2, 2):
+        if e + d >= 1 and fmpz(p) ** (e + d) == power:
+            return e + d
+    raise AssertionError(f"{p}-power expected")
+
+
+@lru_cache(maxsize=8)
+def _small_primes(h: int):
+    """
+    :param h: N/2.
+    :return: (lcm(1..h), the primes ≤ h, their product as FLINT integer) — cached per h.
+    """
+    from flint import fmpz
+    primes = [p for p in _primes_upto(_bound(h)) if p <= h]
+    return math.lcm(*range(1, h + 1)), primes, fmpz(math.prod(primes))
 
 
 # ------------------------------------------------------------------------------------------------- the row's calls
@@ -435,16 +495,23 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
     from dreamer.utils.identification.constants import worker_cache
     if search.m != 1 or search.settings.engine != "lll" or search.ic.k < 3 or not level:
         return 0
+    from flint import fmpz
     ic = search.ic
-    g = math.gcd(*(int(x) for x in ic.a))
-    a = [int(x) // g for x in ic.a] if g > 1 else [int(x) for x in ic.a]
+    af = [fmpz(int(x)) for x in ic.a]
+    g = fmpz(0)
+    for x in af:
+        g = g.gcd(x)
+    if g > 1:
+        af = [x // g for x in af]
+    a = [int(x) for x in af]
     k = len(a)
     star, best = None, math.inf
-    for c in level:
+    for c in level:                            # c*: the smallest reduced denominator at N (content-free column)
         q, (p,) = c.joint
-        P, Q = sum(int(x) * y for x, y in zip(p, a)), sum(int(x) * y for x, y in zip(q, a))
-        if Q:
-            red = _log10(Q) - _log10(math.gcd(P, Q))
+        P = sum((fmpz(int(x)) * y for x, y in zip(p, af)), fmpz(0))
+        Q = sum((fmpz(int(x)) * y for x, y in zip(q, af)), fmpz(0))
+        if Q != 0:
+            red = _log10(int(abs(Q))) - _log10(int(P.gcd(Q)))
             if red < best:
                 star, best = (P, Q), red
     D = max(c.digits for c in level)
@@ -453,8 +520,6 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
     tests = [len(large) + 1]
     lcm_block, powers = small_prime_blocks(a, depth, cap, tests)
     alpha = search.settings.alpha / tests[0]
-    from flint import fmpz
-    af = [fmpz(x) for x in a]
     tested = [(*lcm_block, test_block(af, lcm_block[1], alpha))]
     for p, es in powers:                       # the largest structured power of each small prime
         for e in es:
@@ -464,8 +529,7 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
                 break
     tested += [(name, M, x, test_block(af, M, alpha)) for name, M, x in large]
     cells = merge_cells(a, tested)
-    P = weight + 1
-    lints = [worker_cache().lint(search.members[0].expr, P)]
+    expr = search.members[0].expr
     calls = 0
     for cell in cells:
         M = cell.modulus
@@ -474,9 +538,56 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
         basis = exact_cell_basis(cell.vecs, a, M)
         if basis is None:
             continue
-        calls += 1
-        search.lattices += 1
-        hint = 2 * weight + 100
-        for p, q in cell_relations(ic, basis, lints, P, weight):
-            search.accept((q, (p,)), hint)
+        for w in cell_weights(weight, len(basis)) if CELL_WEIGHT_LADDER else (weight,):
+            calls += 1
+            search.lattices += 1
+            P = w + 1
+            found = False
+            for p, q in cell_relations(ic, basis, [worker_cache().lint(expr, P)], P, w):
+                joint = (q, (p,))
+                key = _canonical_joint(joint)
+                c = search.seen.get(key) or search.accept(joint, 2 * w + 100)   # an accepted form scores the same
+                found = found or (c is not None and c.digits >= weight)
+            if found:                          # Λ's short level members are visible: a higher weight adds nothing
+                break
     return calls
+
+
+#: Relation weights of a cell call (:func:`cell_weights`): True — a ladder from low weights up to the level's weight,
+#: stopping at the first that returns a form of the level; False — the level's weight only (the investigation's arm).
+CELL_WEIGHT_LADDER = True
+
+
+def cell_weights(weight: int, r: int) -> List[int]:
+    """
+    The weights of one cell call: w_j = 2r·(h_j + 30) for h_j = 20, 80, 320, … (log10 of the largest height a form of
+    Λ's level can have and still be among the short vectors of the 2r-dimensional relation lattice at w_j: a vector of
+    height H is short there when H ≪ 10^{w_j/2r}, the Gaussian heuristic; 30 digits cover LLL's approximation factor
+    and the column's conditioning) while w_j ≤ w/:data:`LADDER_RATIO`, then the level's weight w (always the last).
+    The genuine forms of Λ are short integer vectors, so a low weight already isolates them, and the lattice entries
+    (≈ 10^w) and the chance vectors (≈ 10^{w/2r}) are far smaller: the relation LLL and the scoring of its output cost a
+    fraction of the call at w (thousands to tens of thousands of digits on fast-converging columns).  The rungs stay
+    below w/8, so a ladder that runs to the end (no level form in Λ, the usual case) costs a small fraction more than
+    the single call.
+    :param weight: The level's weight w.
+    :param r: Λ's rank.
+    :return: Ascending weights ending with ``weight``.
+    """
+    out, h = [], 20
+    while 2 * r * (h + 30) * LADDER_RATIO <= weight:
+        out.append(2 * r * (h + 30))
+        h *= 4
+    return out + [weight]
+
+
+#: The rungs of :func:`cell_weights` stay at or below the level's weight / this ratio.
+LADDER_RATIO = 8
+
+
+def _canonical_joint(joint):
+    """
+    :param joint: (q, (p,)).
+    :return: The pipeline's canonical form of it (the key of ``_Search.seen``).
+    """
+    from dreamer.utils.identification.pipeline import _canonical
+    return _canonical(joint)

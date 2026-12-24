@@ -16,6 +16,7 @@ its checks and what each rule rests on are described in `pipeline.py` (module do
 | `eigen.py` | exact Poincaré polynomial, tie test and digit levels (pFq and Meijer-G; any rational step matrix with `force`) |
 | `lirec.py` | the LIReC candidate generator |
 | `constants.py` | per-worker cache of the target constants at high precision |
+| `common_factor.py` | common-factor cells (R95, `COMMON_FACTOR_SEARCH = 'cells'`): same-level forms with a large gcd(P, Q), measured from the column |
 
 ## Extending identification
 
@@ -58,7 +59,7 @@ significance, convergence, held-out check, line rule) and the same choice, whate
 
 The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
 engine, required digits and where they are counted, depth ladder, δ depth factor, α, the lattice bound, ranking,
-line margin, digit margin.
+line margin, digit margin, congruence calls, common-factor search.
 
 ### Where the required digits are counted (R85)
 
@@ -79,3 +80,31 @@ computes). How each use of `required_digits` follows the mode (`required_digits_
 | reason when nothing is identified | `low precision` when the digits are short | the same; a candidate with the digits that fails the held-out check, the line rule, convergence or δ → `held-out check failed` |
 | cached forms (precision hint 2R) | unchanged | unchanged (a precision start, not a bar) |
 | LIReC engine | R at N; the call at R digits | the same: LIReC reads δ at N, so N_δ = N |
+
+### Common-factor cells (R95)
+
+`IdentifySettings.common_factor_search` (`identification.COMMON_FACTOR_SEARCH`, default `'off'`). Some trajectories
+have two genuine forms in one convergence level; the better one has P = p·a and Q = q·a sharing a large factor, so a
+much smaller reduced denominator and a higher δ. The relation lattice returns the *short* members of a level and finds
+it only by chance. With `'cells'` the level choice (`_choose_by_level`, after the congruence calls) runs
+`common_factor.search_cells`:
+
+1. **Blocks** of the content-free fit column a: lcm(1..N/2); per prime ℓ ≤ N/2 dividing an entry, its largest
+   structured power ℓ^e (e from the entries' valuations); consecutive primes > N/2 in blocks of ≈ 200 digits, up to the
+   proved cap log10(k·max|a|) + D/(2k−1) (no larger modulus can divide a significant level form's Q).
+2. **Structure test** per block (Lemma 1): a reduced kernel vector of a mod M is kept when ζ(k−1)·V_k·((1+√k/2)·‖v‖)^k / M
+   < α / tests (the expected number of chance vectors under "a mod M uniform"; union bound over the row's tests, RD's
+   `ALPHA`). 2 ≤ kept < k is structure; k ≤ 2 never is.
+3. **Cells**: blocks with the same rational span of kept vectors merge; M_cell = the lcm of their moduli.
+4. **Gate**: a cell is skipped when c*, the level candidate with the smallest reduced denominator at N, already has
+   M_cell | gcd(P*, Q*).
+5. **Exact Λ** (Lemma 2) = {v in the cell's lattice : v·a ≡ 0 (mod M_cell)} (an r × r kernel LLL), exact column
+   dependences dropped (they would project to zero entries); one relation LLL on the projected column b = Λ·a at the
+   level's weight, lifted back. Every form has content·M_cell | gcd(P, Q).
+
+Every form still goes through `_Search.accept` and the rest of the level choice, so the step only adds candidates; it
+cannot create a false form. CMF-independent (no lcm(1..kN) assumption, unlike `modular_lcm_factors`). `'off'` never
+enters the module, and the knob is left out of the Tier-1 fingerprint at `'off'`
+(`attribute_fingerprints.NEUTRAL_KNOB_VALUES`), so stored rows stay fresh; `'cells'` recomputes them. Study and
+measurements: `context/investigations/search_speed/r95_highgcd_forms/` (arm `lampc`).
+

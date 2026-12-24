@@ -136,6 +136,31 @@ class TestDependenceGuard:
         assert cf.cell_relations(ic, [[5, -3, 0, 0], [0, 3, -2, 0]], [10 ** 21], 21, 20) == []
 
 
+class TestCost:
+    """The cheaper pieces must give the same answers as the plain ones."""
+
+    def test_valuation_by_doubling(self):
+        from flint import fmpz
+        rng = random.Random(5)
+        for p in (2, 3, 7, 397):
+            for v in (1, 31, 32, 33, 100, 4399):
+                x = fmpz(p) ** v * fmpz(rng.randrange(1, 10 ** 50) * p + 1)
+                for E in (5, 32, 64, 10 ** 6):
+                    assert cf._valuation(x, p, E) == min(v, E)
+
+    def test_cell_weights_ascend_to_the_level_weight(self):
+        assert cf.cell_weights(100, 2) == [100]
+        assert cf.cell_weights(1599, 2) == [1599]                  # rungs only up to w / LADDER_RATIO
+        ws = cf.cell_weights(60000, 2)
+        assert ws == sorted(ws) and ws[-1] == 60000 and ws[0] == 200 and len(ws) >= 3
+        assert all(w * cf.LADDER_RATIO <= 60000 for w in ws[:-1])
+
+    def test_too_small_modulus_skipped_without_lll(self, monkeypatch):
+        """A modulus where even a norm-1 vector could be chance cannot pass: no kernel LLL runs."""
+        monkeypatch.setattr(cf, "kernel_vectors", lambda *a: (_ for _ in ()).throw(AssertionError("LLL ran")))
+        assert cf.structure_vectors([1, 2, 3, 4], 2 ** 10, 1e-6) is None
+
+
 def _f3(start, direction, walk_type=2):
     from identification_cases import walk_column
 
@@ -150,7 +175,7 @@ def _f3(start, direction, walk_type=2):
 
 
 #: 3F2(½) log 2, well-poised set row #3 (``r89_parity/samples_k/log2_3f2_wp.jsonl``, walk type 2): plain LLL returns
-#: δ 0.059; the better form of the same level (gcd(P, Q) from primes ≤ 8N) has δ 0.391 (deep-checked to 8000).
+#: δ 0.059 through the usual route; the better form of the same level (gcd(P, Q) from primes ≤ 8N) has δ 0.391.
 ROW3 = ((6, 5, 7, 3, 0), (5, 4, 6, 1, -1))
 
 
@@ -199,23 +224,40 @@ class TestSetting:
         assert TrajectoryAttributesHandler._identify_settings(None).common_factor_search == "cells"
 
 
+def _row3_identification(mode, monkeypatch):
+    """Row #3 through the usual route (handler ``_identification`` with the config defaults: fit 800, δ at 1000, exact
+    eigen data), with ``COMMON_FACTOR_SEARCH`` = ``mode``."""
+    from ramanujantools import Position
+    from ramanujantools.cmf import pFq as rt_pFq
+    from dreamer.configs import config
+    from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+    monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", mode)
+    cmf = rt_pFq(3, 2, sp.Rational(1, 2))
+    syms = list(cmf.matrices.keys())
+    start, direction = ROW3
+    h = TrajectoryAttributesHandler.from_cmf(cmf, Position(dict(zip(syms, map(sp.Integer, direction)))),
+                                             Position(dict(zip(syms, map(sp.Integer, start)))), constant=sp.log(2),
+                                             walk_type=2)
+    return h._identification()
+
+
 class TestKnownCase:
     @pytest.mark.timeout(900)
-    def test_better_form_found_with_cells(self):
-        """Row #3 at fit depth 800: off → δ ≈ 0.06; cells → the δ ≈ 0.39 form (same level; RD's own checks and level
+    def test_better_form_found_with_cells(self, monkeypatch):
+        """Row #3 (usual route): off → δ 0.059; cells → the δ 0.391 form of the same level (RD's own checks and level
         choice still decide)."""
-        src = _f3(*ROW3)
-        off = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(800,)))
-        on = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(800,), common_factor_search="cells"))
+        off = _row3_identification("off", monkeypatch)
+        on = _row3_identification("cells", monkeypatch)
         assert off.reason == on.reason == pl.Reason.IDENTIFIED
-        assert off.delta < 0.1
-        assert on.delta > 0.38
+        assert off.delta == pytest.approx(0.0594, abs=2e-3)
+        assert on.delta == pytest.approx(0.391, abs=2e-3)
         assert on.digits_per_step == pytest.approx(off.digits_per_step, abs=0.01)    # the same convergence level
 
     @pytest.mark.timeout(900)
-    def test_off_rows_identical_to_main(self):
-        """The setting off reproduces main's identification field for field."""
-        src = _f3(*ROW3)
-        a = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(800,)))
-        b = pl.identify(src, sp.log(2), pl.IdentifySettings(depth_ladder=(800,), common_factor_search="off"))
-        assert a == b
+    def test_off_rows_identical_to_main(self, monkeypatch):
+        """With the setting off the identification is main's, field for field (main's form on this row: δ 0.059)."""
+        from dreamer.configs import config
+        default = _row3_identification(config.identification.COMMON_FACTOR_SEARCH, monkeypatch)
+        off = _row3_identification("off", monkeypatch)
+        assert default == off
+        assert off.delta == pytest.approx(0.0594, abs=2e-3)
