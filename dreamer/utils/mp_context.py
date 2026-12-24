@@ -80,24 +80,49 @@ def start_parent_watchdog(interval: float = 1.0) -> None:
     A pool worker or manager whose parent is SIGKILLed (e.g. a shard process killed
     by the out-of-memory killer) is re-parented and would otherwise live on: it keeps
     the ``multiprocessing`` resource tracker's pipe open, so the run's main process
-    waits for it at exit for ever.  A daemon thread polls ``os.getppid()`` every
-    *interval* seconds and calls ``os._exit`` once the parent has changed (the
-    original parent is gone).  Call it at the start of a child process (pool
-    initializer, manager initializer).
+    waits for it at exit for ever.  A daemon thread polls every *interval* seconds and
+    calls ``os._exit`` once the parent is gone.  Call it at the start of a child process
+    (pool initializer, manager initializer).
+
+    "The parent" is the process that started this one (``multiprocessing.parent_process()``),
+    not whatever ``os.getppid()`` says when the watchdog starts: a worker still starting up
+    (importing) when its parent was killed would otherwise take its new parent (init /
+    launchd / a subreaper) for the real one and never exit — seen when a shard process was
+    killed right after its pool had started new workers.  The parent counts as gone when
+    this process was re-parented away from it and its pid no longer exists, or — under
+    ``forkserver``, whose children are the fork server's — when the fork server (the OS parent
+    at start) is gone too.
 
     :param interval: Polling period in seconds.
     """
     import os
     import threading
 
-    parent = os.getppid()
+    start_ppid = os.getppid()
+    pp = mp.parent_process()
+    parent = pp.pid if pp is not None and pp.pid else start_ppid
+
+    def parent_gone() -> bool:
+        """
+        :return: Whether the process that started this one has died.
+        """
+        ppid = os.getppid()
+        if ppid == parent:
+            return False                  # spawn / fork: our direct parent is alive
+        try:
+            os.kill(parent, 0)            # parent pid still exists (forkserver child, or a not yet reaped zombie)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return ppid != start_ppid         # forkserver: the fork server (our OS parent at start) went away
 
     def watch() -> None:
-        """Poll the parent pid; exit the process at once when it changed."""
+        """Poll the parent; exit the process at once when it is gone."""
         import time
         while True:
-            time.sleep(interval)
-            if os.getppid() != parent:
+            if parent_gone():
                 os._exit(1)
+            time.sleep(interval)
 
     threading.Thread(target=watch, name="parent-watchdog", daemon=True).start()

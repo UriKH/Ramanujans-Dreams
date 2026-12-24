@@ -5,7 +5,10 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable, require_choice
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+
+#: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
+REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
 
 #: Allowed values of ``LLL_BACKEND`` (``dreamer.utils.identification.lattice.LLL_BACKENDS`` is this tuple).
 LLL_BACKEND_CHOICES: Tuple[str, ...] = ("flint", "fpylll")
@@ -155,8 +158,13 @@ class IdentificationConfig(Configurable):
     def validate(self) -> None:
         """
         Check the knobs whose bad values would otherwise fail only inside the identification workers.
-        :raises ValueError: For an ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES`.
+        :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
+            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), or an
+            ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89).
         """
+        require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
+        require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
+        require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
         require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
 
 
