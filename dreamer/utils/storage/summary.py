@@ -37,7 +37,7 @@ import math
 import os
 from collections import defaultdict
 from datetime import datetime
-from typing import Dict, List, Mapping, Optional, Set, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from dreamer.utils.multi_processing import SLIM_VALUE_CHARS, load_seen_trajectories
 from dreamer.utils.storage.optimization_objectives import (
@@ -63,7 +63,7 @@ class _ShardStats:
     __slots__ = (
         "shard_id", "cmf_id", "constant", "objective_name", "trajectories",
         "identified", "positive_delta", "best_score", "best_value",
-        "best_trajectory_id", "best_start", "best_direction", "interior_point",
+        "best_trajectory_id", "best_start", "best_direction", "interior_point", "stale",
     )
 
     def __init__(self, shard_id: str, cmf_id: str, constant: str, objective_name: str):
@@ -90,6 +90,8 @@ class _ShardStats:
         # Filled in from ``ShardDTO.interior_point`` by ``build_summary_markdown``
         # when the shard metadata file is found.
         self.interior_point: Optional[Tuple[int, ...]] = None
+        # Rows left out because they do not hold under the current Tier-1 settings (R92 item 9).
+        self.stale = 0
 
     def add(self, record: dict) -> None:
         """
@@ -239,6 +241,7 @@ def _collect_shard_stats(
     search_results_root: str,
     objective_name: str,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
+    row_fresh: Optional[Callable[[str, dict], bool]] = None,
 ) -> Dict[str, Dict[str, List[_ShardStats]]]:
     """
     Walks the flat search-results directory and aggregates per-shard stats.
@@ -255,6 +258,9 @@ def _collect_shard_stats(
     :param search_results_root: Directory of per-shard JSONL files.
     :param objective_name: The active optimisation objective.
     :param this_run_shards: Optional ``{constant_name: shard ids}`` of this run.
+    :param row_fresh: Optional ``(shard_id, row) -> bool``: whether a merged row holds under the current Tier-1
+        settings; rows it rejects are left out of every statistic and counted in ``stale`` (R92 item 9). ``None``:
+        every row counts.
     :return: ``{constant_name: {cmf_id: [shard_stats, ...]}}``.
     """
     out: Dict[str, Dict[str, List[_ShardStats]]] = defaultdict(lambda: defaultdict(list))
@@ -305,8 +311,12 @@ def _collect_shard_stats(
             stats = _ShardStats(shard_id, cmf_id, const_name, objective_name)
             for by_const in merged.values():
                 rec = by_const.get(const_name)
-                if rec is not None:
-                    stats.add(rec)
+                if rec is None:
+                    continue
+                if row_fresh is not None and not row_fresh(shard_id, rec):
+                    stats.stale += 1
+                    continue
+                stats.add(rec)
             out[const_name][cmf_id].append(stats)
 
     # Backfill empty rows for extracted-but-not-yet-searched shards.
@@ -512,6 +522,7 @@ def build_summary_markdown(
     search_results_root: str,
     export_cmfs_root: Optional[str] = None,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
+    row_fresh: Optional[Callable[[str, dict], bool]] = None,
 ) -> str:
     """
     Builds the full ``summary.md`` content for a pipeline run, ranked by ``system.OPTIMIZATION_OBJECTIVE``.
@@ -521,13 +532,15 @@ def build_summary_markdown(
     :param this_run_shards: Optional ``{constant_name: {shard_id, ...}}`` mapping describing which shards the
         *current* pipeline run actually touched. When provided, any JSONL whose shard id is not in the set is treated
         as a stale leftover from a past run and dropped. ``None`` (default) summarises every file on disk.
+    :param row_fresh: Optional freshness rule of a row (see :func:`_collect_shard_stats`); rows of other Tier-1
+        settings are left out and their number is stated in the header.
     :return: The markdown text.
     """
     from dreamer.configs import config
     objective_name = config.system.OPTIMIZATION_OBJECTIVE
     label = objective_display_label(objective_name)
 
-    data = _collect_shard_stats(search_results_root, objective_name, this_run_shards)
+    data = _collect_shard_stats(search_results_root, objective_name, this_run_shards, row_fresh)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     header = [
@@ -547,6 +560,9 @@ def build_summary_markdown(
             f"Scope: this run only ({len(unique_shards)} shard(s) across "
             f"{len(this_run_shards)} constant(s))"
         )
+    n_stale = sum(s.stale for cmf_shards in data.values() for shards in cmf_shards.values() for s in shards)
+    if n_stale:
+        header.append(f"Left out: {n_stale} stored row(s) of other Tier-1 settings (not re-walked in this run)")
     header.append("")
 
     if not data:
@@ -600,6 +616,7 @@ def write_summary(
     export_cmfs_root: Optional[str] = None,
     output_path: Optional[str] = None,
     this_run_shards: Optional[Mapping[str, Set[str]]] = None,
+    row_fresh: Optional[Callable[[str, dict], bool]] = None,
 ) -> Optional[str]:
     """
     Renders and writes ``summary.md`` for a pipeline run.
@@ -607,6 +624,7 @@ def write_summary(
     :param export_cmfs_root: Optional ``EXPORT_CMFS`` root (see :func:`build_summary_markdown`).
     :param output_path: Output file; defaults to ``<search_results_root>/summary.md``.
     :param this_run_shards: Optional this-run filter (see :func:`build_summary_markdown`).
+    :param row_fresh: Optional freshness rule of a row (see :func:`build_summary_markdown`).
     :return: The path written, or ``None`` when ``search_results_root`` itself is missing (nothing to summarise).
     """
     if not os.path.isdir(search_results_root):
@@ -617,6 +635,7 @@ def write_summary(
         search_results_root=search_results_root,
         export_cmfs_root=export_cmfs_root,
         this_run_shards=this_run_shards,
+        row_fresh=row_fresh,
     )
     with open(output_path, "w") as f:
         f.write(content)

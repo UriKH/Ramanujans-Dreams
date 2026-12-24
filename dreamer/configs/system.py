@@ -2,7 +2,7 @@
 System-wide configuration (``config.system``): constants of the run, export directories, the optimisation
 objective, attribute reuse, and the core / memory budget of every process pool.
 """
-from .configurable import Configurable
+from .configurable import Configurable, require_number
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
 
@@ -203,6 +203,22 @@ class SystemConfig(Configurable):
             "trajectories on a large CMF). 0 = start at the full memory cap."
         )},
     )
+    POOL_BORROW_INTERVAL_S: float = field(
+        default=2.0,
+        metadata={"description": (
+            "Elastic cores (search.ANNEAL_ELASTIC_CORES): an eval pool with more queued tasks "
+            "than workers asks the run's spare-core budget for more workers at most once per "
+            "this many seconds. A number >= 0 (0 = no rate limit)."
+        )},
+    )
+    POOL_BORROW_IDLE_S: float = field(
+        default=10.0,
+        metadata={"description": (
+            "Elastic cores: an eval pool that borrowed cores gives them back while still open once "
+            "its unfinished tasks stayed at or below its own worker count for this many seconds "
+            "(serial phases); its extra workers exit after their current task. 0 = only on close. A number >= 0."
+        )},
+    )
     SYMPY_CACHE_CLEAR_AFTER_SECONDS: Optional[float] = field(
         default=1.0,
         metadata={"description": (
@@ -263,6 +279,15 @@ class SystemConfig(Configurable):
             )
         },
     )
+
+
+    def validate(self) -> None:
+        """
+        Check the elastic-core timing knobs (R23) here, not inside a shard's pool.
+        :raises ValueError: For ``POOL_BORROW_INTERVAL_S`` or ``POOL_BORROW_IDLE_S`` not a number >= 0.
+        """
+        require_number("system", "POOL_BORROW_INTERVAL_S", self.POOL_BORROW_INTERVAL_S, minimum=0)
+        require_number("system", "POOL_BORROW_IDLE_S", self.POOL_BORROW_IDLE_S, minimum=0)
 
 
 sys_config: SystemConfig = SystemConfig()

@@ -62,7 +62,7 @@ import sympy as sp
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification import significance as sg
 from dreamer.utils.identification.constants import worker_cache
-from dreamer.utils.identification.scoring import Form, FormScore, IntegerColumn, form_score, log10_int
+from dreamer.utils.identification.scoring import Form, FormScore, IntegerColumn, form_score, log10_int, pow10
 
 ColumnSource = Callable[[Sequence[int]], Dict[int, Optional[List[sp.Rational]]]]
 JointForm = Tuple[Tuple[int, ...], Tuple[Tuple[int, ...], ...]]     # (q, (p_1, …, p_m))
@@ -140,6 +140,16 @@ class IdentifySettings:
     #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off — the default (user 2026-11-28: a
     #: heuristic tested on two shards only; ledger R37 studies the general common factor).
     modular_lcm_factors: Tuple[int, ...] = ()
+    #: Common-factor search of the "level" choice (scalar target, LLL engine; ledger R95): "off" (default) |
+    #: "cells" — one relation LLL inside each common-factor cell measured from the column
+    #: (:func:`~dreamer.utils.identification.common_factor.search_cells`), at the same place and weight as the
+    #: congruence calls: same-level forms with a large gcd(P, Q), so a smaller reduced denominator and a better δ.
+    common_factor_search: str = "off"
+    #: The cells' relation-weight ladder (:func:`~dreamer.utils.identification.common_factor.cell_weights`).
+    common_factor_ladder: bool = False
+    #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
+    #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
+    lll_backend: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -252,7 +262,8 @@ def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
         P *= 2
 
 
-def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> bool:
+def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]],
+                           column: Optional[IntegerColumn] = None, digits: Optional[float] = None) -> bool:
     """
     Whether p·v/q·v tends to a rational number because of the column's dependences: rank[p; q; D] = rank D + 1.
     Basis: needed for rational targets (exact relations of a rational column pass every other check), which are now
@@ -261,16 +272,59 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> 
     it never decided an outcome on 275 trajectories (``context/investigations/identify_lll/rank_safeguard/``).  Its
     verdict depends on the dependence set D being right (see :func:`is_column_dependence`).
 
-    With D the dependences (d·v → 0), p and q spanning one dimension beyond D means p = a·u + D-part,
-    q = b·u + D-part for one vector u, so p·v/q·v → a/b (rational).  Forms with p, q ∈ span D (extra rank 0, "0/0")
-    are kept: they can carry the constant at the next order (3F2 row 27).
+    With D the dependences (d·v → 0), p and q spanning one dimension beyond D means α·p + β·q ∈ span D for one
+    (α, β) ≠ 0, so p·v/q·v → r = −β/α (rational) — PROVIDED the D-part (α·p + β·q)·v is negligible against α·q·v.
+    That fails when D is incomplete: a dependence plane of which the finder found only some vectors, with q (and p)
+    in the plane too (kite job 5031402 at depth 1000, R92 item 3: D = {(2,−1,0,0)} of the plane u₁^⊥, F = ((4,4,6,3),
+    (2,1,2,1)) = 3q − d holds 3061 digits of π and was rejected).  So, given the column and the form's digits, the
+    premise is checked on the column: the form is rational-limit only when its ratio is at least as close to r as to L
+    (|p·v/q·v − r| ≤ 10^−digits); a ratio holding L to ``digits`` digits and further from r converges to L, not to r.
+    When q itself is in span D (α = 0: "q·v → 0, the ratio diverges"), the form is rejected only when it holds no digit
+    of L (digits ≤ 0).
+    Without the column the structural verdict is returned.  Forms with p, q ∈ span D (extra rank 0, "0/0") are kept:
+    they can carry the constant at the next order (3F2 row 27).
     :param form: (p, q).
     :param dependences: Column dependences D.
+    :param column: The column the form is scored on (None: structural verdict only).
+    :param digits: The form's correct digits of L on ``column`` (needed with ``column``).
     :return: True for a rational-limit form (reject).
     """
     deps = tuple(tuple(int(c) for c in d) for d in dependences)
     rows = [[int(c) for c in form[0]], [int(c) for c in form[1]]] + [list(d) for d in deps]
-    return _int_rank(rows) == _deps_rank(deps) + 1
+    if _int_rank(rows) != _deps_rank(deps) + 1:
+        return False
+    if column is None or digits is None:
+        return True
+    ab = _limit_combination(rows)
+    if ab is None:
+        return True
+    alpha, beta = ab
+    if alpha == 0:
+        # q ∈ span D: the structural claim is q·v → 0, a diverging ratio — false when p lies in the same (partly
+        # found) dependence plane (kite shard 60dabb8e: q = 15·d, 17 143 digits of π).  A diverging ratio holds no
+        # digit of L.
+        return digits <= 0
+    off = abs(alpha * column.dot(form[0]) + beta * column.dot(form[1]))      # |α|·|q·v|·|p·v/q·v − r|
+    den = abs(alpha * column.dot(form[1]))
+    if off == 0 or den == 0:
+        return True
+    return log10_int(off) - log10_int(den) <= -digits
+
+
+def _limit_combination(rows: Sequence[Sequence[int]]) -> Optional[Tuple[int, int]]:
+    """
+    (α, β) ≠ (0, 0) with α·p + β·q ∈ span D, from the left kernel of [p; q; D] (exact, FLINT).
+    :param rows: [p, q, d_1, …].
+    :return: (α, β), or None when no kernel vector involves p or q.
+    """
+    import flint
+    kernel, nullity = flint.fmpz_mat([list(r) for r in rows]).transpose().nullspace()
+    for j in range(int(nullity)):
+        alpha, beta = int(kernel[0, j]), int(kernel[1, j])
+        if alpha or beta:
+            g = math.gcd(alpha, beta)
+            return alpha // g, beta // g
+    return None
 
 
 def _int_rank(rows: Sequence[Sequence[int]]) -> int:
@@ -305,9 +359,10 @@ def _frozen(ics: Dict[int, IntegerColumn]) -> bool:
     order = sorted(ics)
     ref = ics[order[-1]]
     j = max(range(ref.k), key=lambda i: abs(ref.a[i]))
+    r = ref.fmpz_entries                    # cross products of numbers with up to ~10^5 digits: FLINT
     for d in order[:-1]:
-        a = ics[d].a
-        if any(a[i] * ref.a[j] != ref.a[i] * a[j] for i in range(ref.k)):
+        a = ics[d].fmpz_entries
+        if any(a[i] * r[j] != r[i] * a[j] for i in range(ref.k)):
             return False
     return True
 
@@ -477,7 +532,8 @@ def _dependences(ic: IntegerColumn, ic_shallow: IntegerColumn, settings: Identif
     :return: The dependences, in the order found.
     """
     out: List[Tuple[int, ...]] = []
-    for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level)):
+    for w, rels in lt.column_relations_ladder(ic, dependence_weights(ic, settings, top_level=top_level),
+                                              backend=settings.lll_backend):
         for d in rels:
             if d not in out and is_column_dependence(ic, ic_shallow, d, settings, weight=w):
                 out.append(d)
@@ -577,15 +633,15 @@ class _Search:
         digits, excess = [], []
         for mem, p in zip(self.members, ps):
             form = (p, q)
-            if lt._parallel(p, q) or is_rational_limit_form(form, self.deps):
+            if lt._parallel(p, q):
                 return None
             s = score(self.ic, form, mem.expr, hint)
-            if s is None:
+            if s is None or is_rational_limit_form(form, self.deps, column=self.ic, digits=s.digits):
                 return None
             e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, mem.value)
             H = max(abs(int(c)) for c in list(p) + list(q))
             P = max(int(s.digits), 0) + 100
-            if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=10 ** P):
+            if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=pow10(P)):
                 return None
             digits.append(s.digits)
             excess.append(e)
@@ -608,8 +664,9 @@ class _Search:
         P = weight + 1
         lints = [worker_cache().lint(mem.expr, P) for mem in self.members]
         if self.m == 1:
-            return [(q, (p,)) for p, q in lt.relations(self.ic, lints, P, weight)]
-        return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight)]
+            return [(q, (p,)) for p, q in lt.relations(self.ic, lints, P, weight, backend=self.settings.lll_backend)]
+        return [(q, tuple(ps)) for q, ps in lt.joint_relations(self.ic, lints, P, weight,
+                                                               backend=self.settings.lll_backend)]
 
     def _pslq_joint(self, weight: int) -> List[JointForm]:
         """
@@ -652,7 +709,7 @@ class _Search:
         self.lattices += 1
         P = weight + 1
         lints = [worker_cache().lint(self.members[0].expr, P)]
-        forms = lt.relations_modular(self.ic, lints, P, weight, modulus)
+        forms = lt.relations_modular(self.ic, lints, P, weight, modulus, backend=self.settings.lll_backend)
         return [c for c in (self.accept((q, (p,)), 2 * weight + 100) for p, q in forms) if c is not None]
 
     def rank_key(self, c: _Candidate) -> float:
@@ -946,20 +1003,20 @@ def walk_correct_digits(ic_shallow: IntegerColumn, ic: IntegerColumn) -> Optiona
     :param ic: The column at N.
     :return: ⌊−log10 (worst relative change)⌋, or None for an unchanged or degenerate column.
     """
-    from fractions import Fraction
-    a, b = ic.a, ic_shallow.a
+    from flint import fmpq                  # exact reduced rationals like Fraction, with FLINT's fast gcd
+    a, b = ic.fmpz_entries, ic_shallow.fmpz_entries
     ref = next((i for i, x in enumerate(a) if x != 0), None)
     if ref is None or b[ref] == 0:
         return None
-    worst = Fraction(0)
+    worst = fmpq(0)
     for i in range(len(a)):
         if i == ref or a[i] == 0:
             continue
-        deep, shallow = Fraction(a[i], a[ref]), Fraction(b[i], b[ref])
+        deep, shallow = fmpq(a[i], a[ref]), fmpq(b[i], b[ref])
         worst = max(worst, abs((shallow - deep) / deep))
     if worst == 0:
         return None
-    return math.floor(log10_int(worst.denominator) - log10_int(worst.numerator))
+    return math.floor(log10_int(int(worst.q)) - log10_int(int(worst.p)))
 
 
 def line_tolerance(settings: "IdentifySettings", form: Form) -> Optional[float]:
@@ -1114,17 +1171,18 @@ def _nearest_points(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[Li
     return out
 
 
-def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]]) -> List[int]:
+def canonical_mod(x: Sequence[int], basis: Sequence[Sequence[int]], backend: Optional[str] = None) -> List[int]:
     """
     The canonical member of the coset x + Λ, Λ = the integer span of ``basis``: the smallest Euclidean norm (exact CVP on
     an LLL-reduced basis), ties broken by the lexicographically smallest vector (every lattice point at the same exact
     distance is enumerated).  A function of the coset only — any member gives the same output (R44 (d)).
     :param x: Integer vector.
     :param basis: Integer vectors spanning Λ (may be dependent or empty).
+    :param backend: LLL backend of the basis reduction (:func:`~dreamer.utils.identification.lattice.lll_reduce`).
     :return: The canonical member.
     """
     x = [int(v) for v in x]
-    rows = lt.reduce_rows(basis) if basis else []
+    rows = lt.reduce_rows(basis, backend) if basis else []
     if not rows:
         return x
     from fpylll import GSO, Enumeration, IntegerMatrix
@@ -1176,7 +1234,8 @@ def _exact_canonical(search: "_Search", win: _Candidate, columns: Sequence[Integ
     joint = win.joint
     for _ in range(4):
         q, (p,) = joint
-        nxt = _canonical((tuple(canonical_mod(q, exact)), (tuple(canonical_mod(p, exact)),)))
+        b = search.settings.lll_backend
+        nxt = _canonical((tuple(canonical_mod(q, exact, b)), (tuple(canonical_mod(p, exact, b)),)))
         if nxt == joint:
             break
         joint = nxt
@@ -1276,7 +1335,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
     rows += [list(d) + [0] * m for d in search.deps] + [[0] * m + list(d) for d in search.deps]
     hint = int(2 * max(c.digits for c in search.seen.values())) + 100
-    for v in lt.reduce_rows(rows):
+    for v in lt.reduce_rows(rows, search.settings.lll_backend):
         for u in (v, [-x for x in v]):
             if search.accept((tuple(u[m:]), (tuple(u[:m]),)), hint) is not None:
                 break
@@ -1316,10 +1375,16 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
         for k in settings.modular_lcm_factors:
             search.lll_modular(w, math.lcm(*range(1, int(k * depth) + 1)))
         level = top_level()
+    # common-factor cells measured from the column (R95; CMF-independent): same-level forms whose P, Q share a cell's
+    # modulus — every form still goes through accept and this level choice
+    if level and settings.common_factor_search == "cells":
+        from dreamer.utils.identification import common_factor
+        if common_factor.search_cells(search, level, int(min(c.digits for c in level) - m_digits), depth):
+            level = top_level()
     # small integer combinations (coefficients −1, 0, 1) of the level's reduced basis: LLL returns a basis of the
     # level, not necessarily its member with the smallest coefficients (4F3(½) shard 4830: three forms of one level,
     # 10^7.49 / 10^7.6 / 10^7.71, the smallest missing at some depths)
-    basis = lt.reduce_rows([_flat(c) for c in level])
+    basis = lt.reduce_rows([_flat(c) for c in level], search.settings.lll_backend)
     if 1 < len(basis) <= 4:
         import itertools
         hint = int(2 * max(c.digits for c in level)) + 100
@@ -1333,7 +1398,7 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     # 5. one fixed representative
     absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
     if absorbed:
-        basis = lt.reduce_rows(absorbed)
+        basis = lt.reduce_rows(absorbed, search.settings.lll_backend)
         reps = [win]
         for p in _nearest_points(win.joint[1][0], basis):
             for q in _nearest_points(win.joint[0], basis):
@@ -1533,7 +1598,7 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
     rows = [list(c.joint[1][0]) + list(c.joint[0]) for c in search.seen.values()]
     rows += [list(d) + [0] * k for d in search.deps] + [[0] * k + list(d) for d in search.deps]
     hint = int(2 * max(c.digits for c in search.seen.values())) + 100
-    for v in lt.reduce_rows(rows):
+    for v in lt.reduce_rows(rows, search.settings.lll_backend):
         for u in (v, [-x for x in v]):
             if search.accept((tuple(u[k:]), (tuple(u[:k]),)), hint) is not None:
                 break
@@ -1560,7 +1625,7 @@ def _choose_at_fit(search: "_Search", ics: Dict[int, IntegerColumn], depth: int,
     # 5. one fixed representative
     absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
     if absorbed:
-        basis = lt.reduce_rows(absorbed)
+        basis = lt.reduce_rows(absorbed, search.settings.lll_backend)
         reps = [win]
         for p in _nearest_points(win.joint[1][0], basis):
             for q in _nearest_points(win.joint[0], basis):
@@ -1672,7 +1737,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :param eigen: Exact Poincaré data when a fast specialised function exists (pFq, Meijer-G): exact tie stop, one LLL
         rung at each digit level (:func:`schedule`), an early stop of the ladder and window search at the top level, and
         the level assignment of :func:`_choose_by_level`.
-    :raises ValueError: For an unknown ``engine`` or ``ranking``.
+    :raises ValueError: For an unknown ``engine``, ``ranking``, ``required_digits_at`` or ``common_factor_search``.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
     if settings.engine not in ("lll", "lirec"):
@@ -1681,6 +1746,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         raise ValueError(f"unknown ranking {settings.ranking!r}")
     if settings.required_digits_at not in REQUIRED_DIGITS_AT:
         raise ValueError(f"unknown required_digits_at {settings.required_digits_at!r} (use 'fit' or 'delta')")
+    from dreamer.utils.identification.common_factor import validate_mode
+    validate_mode(settings.common_factor_search, "common_factor_search")
     members = _members(constant)
     if any(mem.expr.is_rational for mem in members):
         return Identification(Reason.RATIONAL_TARGET)

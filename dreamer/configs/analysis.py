@@ -5,8 +5,8 @@ prioritised for, and analysis logging.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from .configurable import Configurable
-from .identification import identification_config
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+from .identification import identification_config, REQUIRED_DIGITS_AT_CHOICES
 from typing import Callable, Iterator, Optional, Tuple
 
 
@@ -104,6 +104,21 @@ class AnalysisConfig(Configurable):
         default=True,
         metadata={"description": "Identify constants with LIReC. Only read by the deprecated analysis_methods.serial_scan_analyzer.Analyzer (AnalyzerModV1 ignores it; identification is configured in config.identification)."},
     )
+
+    def validate(self) -> None:
+        """
+        Check the analysis depth overrides (R85): each is None (= the identification section's value) or valid.
+        :raises ValueError: For a bad ``IDENTIFICATION_REQUIRED_DIGITS_AT`` / ``IDENTIFICATION_REQUIRED_DIGITS`` /
+            ``IDENTIFICATION_DEPTH_LADDER`` (same rules as ``identification.REQUIRED_DIGITS_AT`` / ``REQUIRED_DIGITS``
+            / ``DEPTH_LADDER``).
+        """
+        if self.IDENTIFICATION_REQUIRED_DIGITS_AT is not None:
+            require_choice("analysis", "IDENTIFICATION_REQUIRED_DIGITS_AT", self.IDENTIFICATION_REQUIRED_DIGITS_AT,
+                           REQUIRED_DIGITS_AT_CHOICES)
+        require_int("analysis", "IDENTIFICATION_REQUIRED_DIGITS", self.IDENTIFICATION_REQUIRED_DIGITS, minimum=1,
+                    allow_none=True)
+        if self.IDENTIFICATION_DEPTH_LADDER is not None:
+            require_increasing_ints("analysis", "IDENTIFICATION_DEPTH_LADDER", self.IDENTIFICATION_DEPTH_LADDER)
 
 
 analysis_config: AnalysisConfig = AnalysisConfig()
