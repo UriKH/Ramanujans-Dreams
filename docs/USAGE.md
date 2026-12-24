@@ -295,6 +295,9 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `system.EXPORT_CMFS` | `None` | Folder to export the CMFs and their shards to (for reloading). |
 | `system.EXPORT_ANALYSIS_PRIORITIES` | `None` | Folder to export the shard ranking to (to skip analysis next time). |
 | `system.TOTAL_CORES` | `None` | Cores to use; `None` = what the machine or batch job gives. |
+| `search.ANNEAL_ELASTIC_CORES` | `True` | Elastic cores: when shards run concurrently and none is queued, a finished shard's cores are lent to the shards still running (never more workers than the shard plan's total). Rows are unchanged. Needs a start method that can add workers (the default `'auto'`); with `system.POOL_START_METHOD='fork'` it does nothing and `System.run` warns. |
+| `system.POOL_BORROW_INTERVAL_S` | `2.0` | Elastic cores: a pool asks for more workers at most once per this many seconds (a number ≥ 0; 0 = no limit). |
+| `system.POOL_BORROW_IDLE_S` | `10.0` | Elastic cores: a pool gives borrowed cores back once its unfinished tasks stayed at or below its own workers this long (a number ≥ 0; 0 = only when the pool closes). |
 | `system.REUSE_POLICY` | `'strict'` | How stored results are reused ([section 8](#8-running-again-reuse-and-resume)). |
 | `extraction.STRATEGY` | `'heuristic'` | Shard extraction method ([section 5](#5-choosing-the-stage-modules)). |
 | `extraction.IGNORE_DUPLICATE_SEARCHABLES` | `False` | Keep one shard per symmetry class of the CMF family. Recommended for pFq and Meijer G. |
@@ -303,16 +306,18 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
 | `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
 | `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
-| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). Each `analysis.IDENTIFICATION_*` override is `None` or follows the rule of its `identification.*` setting. |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
-| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
-| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
-| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
-| `identification.LLL_BACKEND` | `'flint'` | LLL implementation: `'flint'` (python-flint, about 4× faster) or `'fpylll'` (the previous backend). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
+| `search.MICRO_CLIMB_MAX_TIES` | `50` | Micro-climb: at most this many rays tied with a shard's best score are climbed (`0`/`None` = all; a cut is reported as a `micro_climb_ties_capped` event). A negative value is an error. |
+| `search.MICRO_CLIMB_SCHEDULE` | `'async'` | How the tied climbs share the eval pool: `'async'` (each climb steps as soon as its own walks return) or `'rounds'` (every round waits for its slowest walk). Same results, only the wall time differs. Any other value is an error. |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
+| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
+| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
+| `identification.LLL_BACKEND` | `'fpylll'` | LLL implementation: `'fpylll'` (fplll, the default) or `'flint'` (python-flint; faster with python-flint 0.9, slower with 0.8 as on Zeus). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
@@ -459,6 +464,9 @@ memory, and warns before the walltime runs out. You don't need to set `TOTAL_COR
 - Watch a running job from your own machine with `runmon watch <run dir> --ssh <login node>`.
 - Worker memory is managed by RD: it starts fewer workers when memory is short, and restarts a worker that dies
   without losing the rows already written.
+- With several shards at a time (`search.ANNEAL_CONCURRENT_SHARDS`), the cores of finished shards go to the shards
+  still running (`search.ANNEAL_ELASTIC_CORES`, on by default), so the tail of a run keeps the job's cores busy without
+  using more than it was given.
 
 ---
 

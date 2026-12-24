@@ -16,8 +16,9 @@ So building and reducing the lattice costs the same whatever the column's size.
 ``fmpz_lll``) or fpylll's ``LLL.reduction`` (fplll's wrapper), chosen by ``identification.LLL_BACKEND``.  Both use the
 same LLL parameters, δ = :data:`LLL_DELTA` = 0.99 and η = :data:`LLL_ETA` = 0.51 (fpylll's defaults, which RD always
 used), so both return a (0.99, 0.51)-LLL-reduced basis of the same lattice; the bases themselves may differ (an LLL
-basis is not unique).  FLINT is ≈ 4× faster on RD's lattices and ≈ 12× on the largest ones
-(``context/investigations/search_speed/r86_walk_profile``).
+basis is not unique).  The default is fpylll: FLINT's LLL is ≈ 4× faster with python-flint 0.9 (FLINT 3.6), but slower
+with python-flint 0.8 (FLINT 3.3, as on Zeus), and it changed 11 of 24 000 rows in the parity run
+(``context/investigations/search_speed/r89_parity``).
 """
 import math
 from typing import List, Optional, Sequence, Tuple
@@ -35,7 +36,7 @@ JointForm = Tuple[Tuple[int, ...], List[Tuple[int, ...]]]       # (q, [p_1, …,
 #: The LLL backends of :func:`lll_reduce` (the allowed values of ``identification.LLL_BACKEND``).
 LLL_BACKENDS = LLL_BACKEND_CHOICES
 #: Backend used when a caller passes ``backend=None`` (keep equal to ``identification.LLL_BACKEND``'s default).
-DEFAULT_LLL_BACKEND = "flint"
+DEFAULT_LLL_BACKEND = "fpylll"
 #: Lovász parameter δ of every reduction (fpylll's default, and FLINT's).
 LLL_DELTA = 0.99
 #: Size-reduction parameter η of every reduction (fpylll's default, and FLINT's).

@@ -246,3 +246,11 @@ class TestPipelineBackendParity:
         for b in BACKENDS:
             monkeypatch.setattr(config.identification, "LLL_BACKEND", b)
             assert h._identify_settings().lll_backend == b
+
+
+def test_default_backend_is_fpylll():
+    """The default stays fpylll: on Zeus (python-flint 0.8.0) the FLINT LLL is slower and changed 11 of 24 000 rows
+    (r89_parity); fpylll with the FLINT integers gave identical rows and was faster. FLINT LLL is opt-in."""
+    from dreamer.configs.identification import identification_config
+    assert lt.DEFAULT_LLL_BACKEND == "fpylll"
+    assert type(identification_config).__dataclass_fields__["LLL_BACKEND"].default == "fpylll"
