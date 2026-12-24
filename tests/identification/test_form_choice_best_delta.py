@@ -201,3 +201,82 @@ class TestStoredRows:
         monkeypatch.setattr(config.system, "REUSE_POLICY", "recompute")
         monkeypatch.setattr(config.system, "RUN_ID", "rerun-r97", raising=False)
         assert not af.tier1_is_fresh(row, 1000)
+
+
+TOP = ((1, 1, 0, 0), (1, -1, 0, 0))          # (p, q) of the genuine top-level form A
+TUNED = ((1, 1, 10 ** 60 + 7, 1), (1, -1, 0, 0))   # A + a column dependence of height 10^60
+
+
+def tuned_copy_source(L, kappa=7, s_fast=5, extra=15, gcd_mod=7 ** 5, fit=100, held=125, seed=1):
+    """
+    Exact columns a(d) = (a1, a2, a3, a4) where the tuned copy T = A + d_c of the genuine form A holds ``extra`` more
+    digits than A at the fit depth only (kite cache …ffbd3e5f: the 10^3.1 form plus a multiple of a column dependence,
+    10.8 extra digits at N, the same digits from 1.25N on, +0.0001 δ from a chance gcd).
+    A: P = a1 + a2, Q = a1 − a2, holding ≈ s_fast·d digits.  The dependence d_c = (0, 0, c, 1), c = 10^60 + 7:
+    d_c·a = t with t ≈ −(P − LQ)(1 − 10^−extra) at the fit depth (T's error shrinks by 10^extra there) and
+    |t| ≈ |P − LQ|·10^−15 elsewhere (T holds A's digits).  At the held-out depth Q is divisible by ``gcd_mod`` and so is
+    P + t: T's reduced denominator is smaller, so its δ is higher there — the "gcd noise" of the real row.
+    :param L: The target constant.
+    :param kappa: Digits per step of the entries.
+    :param s_fast: Digits per step of A.
+    :param extra: Extra digits of T at the fit depth.
+    :param gcd_mod: Common factor planted in T's P, Q at the held-out depth.
+    :param fit: The fit depth.
+    :param held: The held-out depth.
+    :param seed: Seed of the random parts (one stream per depth).
+    :return: The column source (depths → columns).
+    """
+    c = TUNED[0][2]
+
+    def source(depths):
+        out = {}
+        for d in depths:
+            size, fast = kappa * d, s_fast * d
+            with mp.workdps(size + 80):
+                lv = mp.mpf(sp.N(L, size + 80))
+                phi = (lv - 1) / (lv + 1)
+                rnd = random.Random(seed * 100003 + d)
+                a1 = rnd.randrange(10 ** (size - 1), 10 ** size)
+                a2 = int(mp.nint(phi * a1)) + rnd.randrange(10 ** (size - fast - 1), 10 ** (size - fast))
+                if d == held:
+                    a2 += (a1 - a2) % gcd_mod
+                p, q = a1 + a2, a1 - a2
+                err = mp.mpf(p) - lv * q
+                if d == fit:
+                    t = int(mp.nint(-err * (1 - mp.mpf(10) ** -extra)))
+                else:
+                    t = int(mp.nint(err * mp.mpf(10) ** -15 * rnd.choice((1, -1))))
+                    if d == held:
+                        t += (-(p + t)) % gcd_mod
+                a3 = rnd.randrange(10 ** (size - 61), 10 ** (size - 60))
+                out[d] = [sp.Integer(x) for x in (a1, a2, a3, -c * a3 + t)]
+        return out
+    return source
+
+
+@pytest.fixture(scope="module")
+def tuned():
+    return tuned_copy_source(sp.log(2))
+
+
+class TestTunedCopy:
+    """A candidate that holds the top level's digits on the held-out column is the top level's form, tuned at N: its
+    gain N → 1.25N is low only because its digits at N are inflated.  It is not a slower level, so it never replaces
+    the top level's form by δ (``context/investigations/search_speed/r97_form_choice/big_coeff/README.md``)."""
+
+    def test_premise(self, tuned):
+        """T passes every check, holds 15 more digits than A at N and has the higher δ at 1.25N."""
+        cols = {d: pl.IntegerColumn.from_rationals(c) for d, c in tuned([90, 95, 99, 100, 125]).items()}
+        a = pl.choose_best_delta(cols, [TOP], sp.log(2), _settings(), 100)
+        t = pl.choose_best_delta(cols, [TUNED], sp.log(2), _settings(), 100)
+        assert a.reason == t.reason == pl.Reason.IDENTIFIED
+        assert 14 < t.digits_fit - a.digits_fit < 16
+        assert t.delta > a.delta
+
+    def test_the_top_level_form_is_stored(self, tuned):
+        r = pl.identify(tuned, sp.log(2), _settings())
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == TOP
+
+    def test_also_when_the_cache_offers_the_tuned_copy(self, tuned):
+        r = pl.identify(tuned, sp.log(2), _settings(), cached_forms=[TUNED])
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == TOP
