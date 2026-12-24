@@ -733,3 +733,92 @@ class TestBlameOnlyTheDeadWorker:
         procs = [self._P(1, -signal.SIGKILL), self._P(2, -signal.SIGTERM), self._P(3, 1), self._P(4, -signal.SIGKILL),
                  self._P(5, None)]
         assert rp._died_by_itself(procs, killed={4}) == {1, 3, 5}
+
+
+# ---------------------------------------------------------------------------
+# Audit 2026-12-24 finding #13 (A1), ledger R102: a handle dropped without get() (speculation the search never
+# claims) stayed in ``_outstanding`` with its result for the pool's whole life, and every idle_slots() scanned it.
+# ---------------------------------------------------------------------------
+
+def _payload(i):
+    """A walk-payload stand-in (200 KB)."""
+    return b"x" * 200_000
+
+
+def _touch_after(args):
+    """Sleep, then create a file (proof that the task ran)."""
+    import time
+    seconds, path = args
+    time.sleep(seconds)
+    open(path, "w").close()
+    return path
+
+
+def _wait_ready(handles, timeout=20.0):
+    """Wait until every handle is ready, through ``ready()`` only (no ``get()``: the handles stay unclaimed)."""
+    import time
+    deadline = time.monotonic() + timeout
+    while not all(h.ready() for h in handles):
+        assert time.monotonic() < deadline, "tasks did not finish"
+        time.sleep(0.005)
+
+
+class TestDiscard:
+    def test_discarded_results_leave_the_pool(self):
+        """Finished, discarded handles are no longer held by the pool (reproducer ``repro_outstanding_leak.py``:
+        60 of 60 kept, 12 MB); the tasks that were claimed still return their results."""
+        with ResilientPool(2, name="t") as pool:
+            handles = [pool.apply_async(_payload, (i,)) for i in range(20)]
+            for h in handles:
+                h.get()                                # finished (get() is what the caller of a claimed one does)
+            assert pool._outstanding == {}
+            handles = [pool.apply_async(_payload, (i,)) for i in range(20)]
+            _wait_ready(handles)
+            assert len(pool._outstanding) == 20
+            for h in handles[:-1]:
+                h.discard()
+            assert list(pool._outstanding) == [handles[-1]._task.seq]
+            assert len(handles[-1].get()) == 200_000
+            assert pool._outstanding == {} and pool.in_flight() == 0 and pool.idle_slots() == pool._processes
+
+    def test_a_queued_discarded_task_never_runs(self, tmp_path):
+        """A discarded task the executor has not started is taken out of the queue: it never runs, and the others
+        still do."""
+        with ResilientPool(1, name="t") as pool:
+            busy = pool.apply_async(_touch_after, ((1.0, str(tmp_path / "busy")),))
+            queued = [pool.apply_async(_touch_after, ((0.0, str(tmp_path / f"q{i}")),)) for i in range(4)]
+            for h in queued[1:]:
+                h.discard()
+            busy.get()
+            queued[0].get()
+            assert pool._outstanding == {}
+        assert sorted(os.listdir(tmp_path)) == ["busy", "q0"]
+
+    def test_discard_twice_and_after_get_is_harmless(self):
+        """discard() is idempotent and a no-op on a handle already resolved."""
+        with ResilientPool(1, name="t") as pool:
+            h = pool.apply_async(_square, (3,))
+            assert h.get() == 9
+            h.discard()
+            h.discard()
+            assert pool._outstanding == {}
+
+    def test_a_discarded_running_task_still_holds_its_worker(self, tmp_path):
+        """A discarded task that is already running keeps its worker busy until it finishes: ``in_flight`` /
+        ``idle_slots`` count it, so speculation sized by ``idle_slots`` cannot queue ahead of a step's own walks behind
+        it; once it finishes the slot is free again."""
+        import time
+        with ResilientPool(2, name="t") as pool:
+            h = pool.apply_async(_touch_after, ((1.5, str(tmp_path / "slow")),))
+            deadline = time.monotonic() + 20
+            while not (h._task.future is not None and h._task.future.running()):
+                assert time.monotonic() < deadline, "task never started"
+                time.sleep(0.005)
+            h.discard()
+            assert pool._outstanding == {}
+            assert pool.in_flight() == 1 and pool.idle_slots() == 1
+            while pool.idle_slots() != 2:
+                assert time.monotonic() < deadline, "the discarded task's slot was never freed"
+                time.sleep(0.01)
+            assert os.path.exists(tmp_path / "slow")
+
