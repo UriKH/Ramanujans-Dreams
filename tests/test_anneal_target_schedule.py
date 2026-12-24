@@ -157,6 +157,25 @@ class TestWalkBudget:
         assert 30 <= len(rays) <= 30 + 4          # at most one neighbourhood (2·d_flat) past the budget
 
 
+class TestAutoWalkBudget:
+    def test_budget_scales_with_the_neighbourhood(self, whole_space_shard, monkeypatch):
+        """ANNEAL_WALK_BUDGET = 0: the budget is ANNEAL_BUDGET_STEPS full neighbourhoods, 2·d_flat walks each
+        (kite d_flat 6, 100 steps: 1200), so it scales with the dimension instead of being one number for all CMFs."""
+        monkeypatch.setattr(ann, "evaluate_in_flatland", lambda z, **kw: (0.0, True))
+        _reservoir(monkeypatch, whole_space_shard, (1, 0))
+        _configure(monkeypatch, ANNEAL_SCHEDULE="target", ANNEAL_WALK_BUDGET=0, ANNEAL_BUDGET_STEPS=5,
+                   ANNEAL_MAX_TOTAL_STEPS=5)
+        method = _run(whole_space_shard)
+        assert method.walk_budget == 5 * 2 * FlatlandGeometry(whole_space_shard).d_flat
+
+    def test_explicit_budget_wins(self, whole_space_shard, monkeypatch):
+        monkeypatch.setattr(ann, "evaluate_in_flatland", lambda z, **kw: (0.0, True))
+        _reservoir(monkeypatch, whole_space_shard, (1, 0))
+        _configure(monkeypatch, ANNEAL_SCHEDULE="target", ANNEAL_WALK_BUDGET=77, ANNEAL_BUDGET_STEPS=5,
+                   ANNEAL_MAX_TOTAL_STEPS=5)
+        assert _run(whole_space_shard).walk_budget == 77
+
+
 class TestKicks:
     def _stuck_eval(self, evaluated):
         """(2, 1) is a strict local maximum: every other ray is much worse, the more so the further its angle
