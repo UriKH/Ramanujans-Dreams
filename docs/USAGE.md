@@ -312,7 +312,7 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
 | `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
-| `identification.LLL_BACKEND` | `'flint'` | LLL implementation: `'flint'` (python-flint, about 4× faster) or `'fpylll'` (the previous backend). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
+| `identification.LLL_BACKEND` | `'fpylll'` | LLL implementation: `'fpylll'` (fplll, the default) or `'flint'` (python-flint; faster with python-flint 0.9, slower with 0.8 as on Zeus). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |

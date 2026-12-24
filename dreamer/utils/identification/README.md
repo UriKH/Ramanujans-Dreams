@@ -83,8 +83,8 @@ computes). How each use of `required_digits` follows the mode (`required_digits_
 
 ## Arithmetic and LLL backend (R89)
 
-- **LLL.** Every lattice reduction goes through `lattice.lll_reduce`: python-flint `fmpz_mat.lll()` (default) or
-  fpylll, chosen by `identification.LLL_BACKEND`, both with δ = 0.99, η = 0.51 (fpylll's defaults). Both return an
+- **LLL.** Every lattice reduction goes through `lattice.lll_reduce`: fpylll (default) or python-flint
+  `fmpz_mat.lll()` (slower than fpylll with python-flint 0.8 as on Zeus, faster with 0.9), chosen by `identification.LLL_BACKEND`, both with δ = 0.99, η = 0.51 (fpylll's defaults). Both return an
   LLL-reduced basis of the same lattice; the bases can differ, so the backend is a switch and the parity runs are in
   `context/investigations/search_speed/r89_parity` (main checkout).
 - **Big integers.** `IntegerColumn` keeps its entries as Python ints and mirrors them as FLINT `fmpz`

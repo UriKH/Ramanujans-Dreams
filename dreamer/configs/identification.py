@@ -144,10 +144,10 @@ class IdentificationConfig(Configurable):
     )
 
     LLL_BACKEND: str = field(
-        default="flint",
-        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'flint' "
-                  "(python-flint fmpz_mat.lll, about 4x faster, 12x on the largest lattices) or 'fpylll' (fplll, the "
-                  "previous backend). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
+        default="fpylll",
+        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'fpylll' "
+                  "(fplll, the default) or 'flint' (python-flint fmpz_mat.lll; faster with python-flint 0.9 / "
+                  "FLINT 3.6, slower with 0.8 / FLINT 3.3 as on Zeus). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
                   "lattice; the bases may differ, so a form can change in rare cases (parity: "
                   "context/investigations/search_speed/r89_parity)."},
     )
