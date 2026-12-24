@@ -202,6 +202,25 @@ def _break_reason(exc: BaseException, executor) -> str:
     return "; ".join(parts)
 
 
+def _interrupt_reason(exc: BaseException) -> str:
+    """
+    The cause of a shard attempt that ended with a non-``Exception`` (its process was told to stop, alone).
+    :param exc: The shard's exception: ``SystemExit`` (e.g. 143 from :func:`_sigterm_to_system_exit`),
+        ``KeyboardInterrupt``, or another ``BaseException``.
+    :return: E.g. ``"SystemExit(143) = SIGTERM to the shard process"``.
+    """
+    import signal
+    if isinstance(exc, SystemExit):
+        code = exc.code
+        if isinstance(code, int) and code > 128:
+            try:
+                return f"SystemExit({code}) = {signal.Signals(code - 128).name} to the shard process"
+            except ValueError:
+                pass
+        return f"SystemExit({code!r}) in the shard process"
+    return f"{type(exc).__name__} in the shard process"
+
+
 def _sigterm_to_system_exit() -> None:
     """
     In a shard process, turn SIGTERM into ``SystemExit(143)`` in its main thread, so ``finally`` blocks run (the
@@ -281,7 +300,9 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
     one worker (``POOL_SLOW_START = 1``; it grows as memory allows).  After
     :data:`MAX_SHARD_ATTEMPTS` deaths it is reported as failed, with the cause
     (executor message, exit code / signal).  A shard whose search *raises* is
-    reported at once (a bug, not a resource problem).  Other shards are never re-run.
+    reported at once (a bug, not a resource problem).  Other shards are never re-run.  A shard whose process was
+    stopped alone (``SystemExit`` / ``KeyboardInterrupt`` there, e.g. a SIGTERM to that process) counts as a death
+    too; only a ``SystemExit`` / ``KeyboardInterrupt`` of the main process ends the whole run (R102 #14).
 
     With elastic cores, once no shard is queued the cores of finished shards are lent to the running shards' eval
     pools (see the module docstring and :mod:`dreamer.utils.elastic_cores`); the budget's final state is left in
@@ -359,10 +380,19 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
             for fut in done:
                 sid, ex = inflight.pop(fut)
                 try:
-                    fut.result()
-                    finish(sid, "ok")
-                except BrokenProcessPool as exc:
-                    why = _break_reason(exc, ex)
+                    # The shard's own exception is *returned* (any BaseException, also the SystemExit of a SIGTERM
+                    # sent to that shard process alone); a SystemExit / KeyboardInterrupt of this main process is
+                    # *raised* wherever it lands and ends the run as before (R102 #14).
+                    exc = fut.exception()
+                    if exc is None:
+                        finish(sid, "ok")
+                        continue
+                    if not isinstance(exc, BrokenProcessPool) and isinstance(exc, Exception):
+                        Logger(f"{label}: shard {sid} failed: {exc!r}", Logger.Levels.exception).log()
+                        finish(sid, f"failed: {exc!r}")    # the search itself raised — report, go on
+                        continue
+                    why = (_break_reason(exc, ex) if isinstance(exc, BrokenProcessPool)
+                           else _interrupt_reason(exc))
                     deaths[sid].append(why)
                     if attempts[sid] < MAX_SHARD_ATTEMPTS:
                         Logger(
@@ -376,9 +406,6 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
                         Logger(f"{label}: shard {sid} killed its process {attempts[sid]} times ({why}) — "
                                f"giving up on it.", Logger.Levels.exception).log()
                         finish(sid, f"failed: process died {attempts[sid]} times ({why})")
-                except Exception as exc:         # the search itself raised — report, go on
-                    Logger(f"{label}: shard {sid} failed: {exc!r}", Logger.Levels.exception).log()
-                    finish(sid, f"failed: {exc!r}")
                 finally:
                     ex.shutdown(wait=True, cancel_futures=True)
                     key = keys.pop(fut)
