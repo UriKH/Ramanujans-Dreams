@@ -247,6 +247,28 @@ How RD treats a seed:
 Every searcher ends with the **shard consolidation pass**: each identified trajectory is offered the formulas its
 shard's other trajectories found, and takes one only when it passes every identification check and raises δ.
 
+**Deep re-walk of the finalists** (off by default; `config.search.DEEP_REWALK = True` turns it on): after the
+consolidation pass, the shard's top 5 distinct finalists are walked deeper (depths 1000 … 4000) with the formula they
+already have, and the shard best is chosen by the mean δ over the depths walked. One δ read is noisy, so the search's
+pick is often slightly too high or the wrong ray; the mean of several depths is steadier. It is skipped when the
+winner is clear (fewer than 2 finalists within 0.005 of the best). It costs at most 1 % of the shard's own search time,
+and at most 1 % of the run's search time overall; a ray stops at the deepest depth its share of that budget allows.
+The search rows are not changed: each walked finalist gets `deep_delta` (the mean), `deep_delta_depths`,
+`deep_delta_values`, `deep_delta_ladder` and `deep_rewalk_pick`. A `deep_rewalk` event per shard and constant says
+what was walked or skipped and the time used, and `summary.md` gets a "Deep re-walk of the finalists" section.
+
+```python
+config.configure(search={"DEEP_REWALK": True})                 # the approved rule (R96)
+config.configure(search={"DEEP_REWALK": True,                  # every part is a setting
+                         "DEEP_REWALK_FINALISTS": 5,           # K distinct finalists
+                         "DEEP_REWALK_GATE_BAND": 0.005,       # skip unless 2 are within this of the best
+                         "DEEP_REWALK_DEPTHS": (1000, 1250, 1600, 2000, 2500, 3200, 4000),
+                         "DEEP_REWALK_SHARD_BUDGET": 0.01,     # share of the shard's search time
+                         "DEEP_REWALK_RUN_BUDGET": 0.01,       # share of the run's search time
+                         "DEEP_REWALK_COST_EXPONENT": 1.4,     # cost to depth D grows as D^1.4
+                         "DEEP_REWALK_DUPLICATE_TOL": 1e-12})  # same form and δ within this: one finalist
+```
+
 **Extraction strategy** (`config.extraction.STRATEGY`):
 
 | Value | Method | Notes |
