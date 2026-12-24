@@ -270,6 +270,9 @@ these are exactly as before.
 Finalists come only from rows that hold under the current settings (no stale row, no patch line without its base
 row). A resumed shard keeps its earlier search time for the budget, and keeps an earlier result (same settings, same
 finalists and search δ) instead of re-walking shallower; at most one row per constant carries `deep_rewalk_pick`.
+The deep fields of a row count only for the row as it was walked (`deep_base`: its fingerprint, δ and form; a later
+recompute or new form invalidates them) and only from this run (`deep_run_id`; the summary section and the headline
+read only this run's records).
 
 ```python
 config.configure(search={"DEEP_REWALK": True})                 # the approved rule (R96)

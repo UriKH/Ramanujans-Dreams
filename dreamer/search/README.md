@@ -129,7 +129,10 @@ search δ board keeps improvements only). Off, or no pick: all unchanged.
 Finalists come from fresh rows only (`fresh_rows`: no stale row, no orphan
 patch line); a resumed shard keeps the record's search seconds and reuses an
 earlier decision of the same settings and finalists; earlier picks that are not
-the current one get `deep_rewalk_pick: False` (one pick per constant).
+the current one get `deep_rewalk_pick: False` (one pick per constant). Patches
+carry `deep_run_id` and `deep_base` (`deep_stamp`: fingerprint, δ, form);
+readers use deep fields only while `deep_fields_valid` and only from this run's
+record (`system.RUN_ID`).
 
 ### Process pools: stage pool vs eval pool
 

@@ -42,7 +42,12 @@ listed apart as "not deep-checked" (:func:`run_headline`, :func:`format_headline
 State across attempts (audit finding 7): finalists come from fresh rows only (``fresh_rows``: no stale row, no
 orphan patch line without a base row); the shard's search time is the longest recorded for it (a resume is mostly
 cached, ≈ 0 s); an earlier ``rewalked`` decision of the same settings and the same finalists is kept (no shallower
-re-walk); earlier picks that are not the current pick get ``deep_rewalk_pick: False``.
+re-walk); earlier picks that are not the current pick get ``deep_rewalk_pick: False``. Each deep patch carries
+``deep_run_id`` (``system.RUN_ID``) and ``deep_base`` (:func:`deep_stamp`: the row's fingerprint, δ and form when it
+was walked). Readers use a row's deep fields only when ``deep_base`` still matches the row (:func:`deep_fields_valid`:
+a later Tier-1 recompute or form patch invalidates them) and only from this run's record and patches (records of
+another run or attempt are never mixed in). Both are needed: the stamp ties the fields to the measured row, the run
+id ties the decision to this run (a stamp alone cannot tell an old run's decision on an unchanged row).
 
 With the setting OFF nothing is read, walked or written. With it ON the rows' deep fields depend on timing (how deep
 the budget reached), unlike the search rows.
@@ -399,12 +404,14 @@ def _rewalk_constant(shard, const, seen: dict, budget_s: float, search_s: float,
         f.update(deep_delta=m, depths_walked=[d for d, _ in r.get("ladder", ())], stop=r.get("stop", "error"))
     if pick is None:
         return dict(info, status="skipped", reason="too_few_walked")
+    run_id = getattr(config.system, "RUN_ID", None)
     patches = []
     for i, (row, r, m) in enumerate(zip(finalists, results, means)):
         if m is None:
             continue
         ladder = dict(r["ladder"])
-        patches.append({"trajectory_id": row["trajectory_id"], "constant": name, "deep_delta": m,
+        patches.append({"trajectory_id": row["trajectory_id"], "constant": name, "deep_run_id": run_id,
+                        "deep_base": deep_stamp(row), "deep_delta": m,
                         "deep_delta_depths": common, "deep_delta_values": [ladder[d] for d in common],
                         "deep_delta_ladder": [[d, v] for d, v in r["ladder"]], "deep_rewalk_pick": i == pick})
     return dict(info, status="rewalked", reason=None, pick=finalists[pick].get("trajectory_id"),
@@ -462,8 +469,12 @@ def deep_rewalk_shard(shard, identified_consts: Sequence, output_path: str, *, s
                 name = getattr(const, "name", str(const))
                 finalists = select_finalists(seen, name, cfg.DEEP_REWALK_FINALISTS, cfg.DEEP_REWALK_DUPLICATE_TOL)
                 prev = previous.get(name)
-                if _same_finalists(prev, finalists):
-                    d = dict(prev, reused=True)          # a resume: keep the earlier (possibly deeper) result
+                if _same_finalists(prev, finalists) and all(deep_fields_valid(r) for r in finalists
+                                                            if r.get("deep_delta") is not None):
+                    # a resume: keep the earlier (possibly deeper) result, now of this run
+                    d = dict(prev, reused=True,
+                             patches=[{"trajectory_id": r["trajectory_id"], "constant": name, "deep_run_id": run_id}
+                                      for r in finalists if r.get("deep_delta") is not None])
                 else:
                     d = _rewalk_constant(shard, const, seen, left, search_s, pool, finalists=finalists)
                     if d["status"] == "skipped" and d["reason"] == "budget" and run_bound:
@@ -635,12 +646,36 @@ def _finite(v) -> Optional[float]:
     return float(v)
 
 
+def deep_stamp(row: Mapping) -> dict:
+    """
+    What a row's deep fields were measured on: its Tier-1 fingerprint, search δ and form (JSON-normalised). Written
+    into each deep patch as ``deep_base``; a later recompute or form patch of the row changes it.
+    :param row: A stored (merged) row.
+    :return: ``{"config_fingerprint", "delta", "p_vector", "q_vector"}``.
+    """
+    keys = ("config_fingerprint", "delta", "p_vector", "q_vector")
+    return json.loads(json.dumps({k: row.get(k) for k in keys}, default=str))
+
+
+def deep_fields_valid(row: Mapping) -> bool:
+    """
+    Whether a row's deep fields (``deep_delta``, ``deep_rewalk_pick``, …) belong to the row as it is now: its
+    ``deep_base`` equals :func:`deep_stamp` of the row. After a Tier-1 recompute (new fingerprint, δ) or a new form
+    the deep fields are of another measurement and are ignored (audit finding 7).
+    :param row: A stored (merged) row.
+    :return: True when valid; False without deep fields or a stamp.
+    """
+    base = row.get("deep_base")
+    return isinstance(base, dict) and base == deep_stamp(row)
+
+
 def deep_pick(results_dir: str, shard_id: str, constant: str, seen: Mapping[str, Mapping[str, dict]],
               row_ok: Optional[Callable[[dict], bool]] = None) -> Optional[dict]:
     """
     The shard's deep re-walk pick for one constant, for the headline (none unless :func:`headline_active`).
-    The pick is the ``pick`` of the shard's ``rewalked`` decision in its budget record; its merged row must carry
-    ``deep_rewalk_pick`` True, be identified, pass *row_ok* and have a finite ``deep_delta``.
+    The pick is the ``pick`` of the shard's ``rewalked`` decision in its budget record, which must be of this run
+    (``system.RUN_ID``); its merged row must carry ``deep_rewalk_pick`` True from that run (``deep_run_id``), have
+    valid deep fields (:func:`deep_fields_valid`), be identified, pass *row_ok* and have a finite ``deep_delta``.
     :param results_dir: ``EXPORT_SEARCH_RESULTS``.
     :param shard_id: The shard.
     :param constant: The constant's name.
@@ -651,7 +686,7 @@ def deep_pick(results_dir: str, shard_id: str, constant: str, seen: Mapping[str,
     if not headline_active():
         return None
     rec = _read_record(results_dir, shard_id)
-    if rec is None:
+    if rec is None or rec.get("run_id") != getattr(config.system, "RUN_ID", None):
         return None
     d = next((d for d in rec.get("decisions") or () if d.get("constant") == constant
               and d.get("status") == "rewalked" and d.get("pick")), None)
@@ -659,6 +694,8 @@ def deep_pick(results_dir: str, shard_id: str, constant: str, seen: Mapping[str,
         return None
     row = (seen.get(d["pick"]) or {}).get(constant)
     if row is None or row.get("deep_rewalk_pick") is not True or not row.get("identified"):
+        return None
+    if row.get("deep_run_id") != rec.get("run_id") or not deep_fields_valid(row):
         return None
     if row_ok is not None and not row_ok(row):
         return None
@@ -766,7 +803,8 @@ def format_headline_log(constant: str, label: str, h: dict) -> str:
 def render_deep_rewalk_section(search_results_root: str,
                                this_run_shards: Optional[Mapping[str, Set[str]]] = None) -> str:
     """
-    The summary's "Deep re-walk of the finalists" section, from the shards' budget records.
+    The summary's "Deep re-walk of the finalists" section, from the shards' budget records of this run
+    (``system.RUN_ID``; records of other runs are left out, audit D4).
     :param search_results_root: ``EXPORT_SEARCH_RESULTS``.
     :param this_run_shards: Optional ``{constant: {shard_id}}`` filter (see the summary).
     :return: Markdown, or ``""`` when no shard has a record.
@@ -775,6 +813,7 @@ def render_deep_rewalk_section(search_results_root: str,
     if not os.path.isdir(folder):
         return ""
     allowed = None if this_run_shards is None else {s for ids in this_run_shards.values() for s in ids}
+    run_id = getattr(config.system, "RUN_ID", None)
     rows, search, used = [], 0.0, 0.0
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".json"):
@@ -787,6 +826,8 @@ def render_deep_rewalk_section(search_results_root: str,
         sid = rec.get("shard_id", name[:-len(".json")])
         if allowed is not None and sid not in allowed:
             continue
+        if not isinstance(rec, dict) or rec.get("run_id") != run_id:
+            continue                                  # another run's (or attempt's) decisions: not this run's
         search += float(rec.get("search_seconds") or 0.0)
         used += float(rec.get("used_seconds") or 0.0)
         for d in rec.get("decisions", ()):
