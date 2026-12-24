@@ -117,7 +117,14 @@ rows stay unchanged; the walked finalists get patch lines with `deep_delta`,
 walked or skipped (`reason`: `clear_winner`, `too_few_finalists`, `budget`,
 `run_cap`, `too_few_walked`, `objective`) and the time used; `summary.md` lists
 the decisions. The settings are checked when each shard starts
-(`validate_deep_rewalk`).
+(`validate_deep_rewalk`). With it on (objective δ), the run's headline best δ
+uses the picks (`headline_active`, `deep_pick`, `run_headline`): a shard's pick
+(its mean δ over the deep depths, labelled with them) stands for the shard, the
+search best δ is shown next to it — in the System's "Best δ for …" log line
+(`format_headline_log`: ray, form, δ at the deepest depth), the `summary.md`
+overview / per-CMF / per-shard tables and "Overall best δ" block, and a separate
+"deep δ" board per CMF in the run monitor (`monitoring.deep_pick_delta`; the
+search δ board keeps improvements only). Off: all unchanged.
 
 ### Process pools: stage pool vs eval pool
 

@@ -257,6 +257,15 @@ The search rows are not changed: each walked finalist gets `deep_delta` (the mea
 `deep_delta_values`, `deep_delta_ladder` and `deep_rewalk_pick`. A `deep_rewalk` event per shard and constant says
 what was walked or skipped and the time used, and `summary.md` gets a "Deep re-walk of the finalists" section.
 
+With the deep re-walk on, the run's headline **Best δ** uses the deep pick: for a shard with a pick, the pick stands
+for that shard with its mean δ over the deep depths (labelled, e.g. "deep re-walk pick, mean δ over depths
+1000…4000"); shards without a pick keep their search best; the best of these is the headline. The search best δ is
+shown next to it. This holds for the "Best δ for …" log line at the end of the search (with the pick's ray, form and
+δ at the deepest depth), the `summary.md` overview, per-CMF and per-shard tables and "Overall best δ" block, and the
+run monitor, where the picks go to their own "deep δ" board per CMF (`<cmf> · deep re-walk`, the item names the
+depths and the search best δ) next to the search δ board. Stored rows are unchanged; with the deep re-walk off, all of
+these are exactly as before.
+
 ```python
 config.configure(search={"DEEP_REWALK": True})                 # the approved rule (R96)
 config.configure(search={"DEEP_REWALK": True,                  # every part is a setting

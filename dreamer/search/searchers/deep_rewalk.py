@@ -31,7 +31,12 @@ Output: the search rows stay unchanged. Each walked finalist gets a patch line i
 ``deep_rewalk_pick`` (True for the chosen one only). The shard's budget record goes to
 ``EXPORT_SEARCH_RESULTS/deep_rewalk/<shard>.json`` (run id, search and used seconds, the decisions); the run cap and
 the summary's "Deep re-walk" section read it. A ``deep_rewalk`` event per (shard, constant) says what was re-walked
-or skipped (``reason``) and the budget used.
+or skipped (``reason``) and the budget used; a re-walked one also goes to the run monitor's "deep δ" board.
+
+Headline (user 2026-12-24, "should the run's headline 'Best δ' show the deep re-walk's pick?": "yes"): with the step
+on, the run's headline best δ — the System's "Best δ" log line, ``summary.md``'s tables and "Overall best" block —
+takes a shard's pick (:func:`deep_pick`: the record's pick, its row's mean deep δ) in place of the shard's search
+best, with the search best next to it (:func:`run_headline`, :func:`format_headline_log`).
 
 With the setting OFF nothing is read, walked or written. With it ON the rows' deep fields depend on timing (how deep
 the budget reached), unlike the search rows.
@@ -478,6 +483,13 @@ def _report(shard_id: str, d: dict, search_s: float) -> None:
         changed=d.get("changed", False), depths=d.get("depths", []), budget_s=d["budget_s"], used_s=d["used_s"],
         search_s=search_s, share=share,
     )
+    if d["status"] == "rewalked":
+        picked = next((f for f in d["finalists"] if f.get("trajectory_id") == d.get("pick")), None)
+        if picked is not None and picked.get("deep_delta") is not None and d["finalists"]:
+            from dreamer.utils import monitoring
+            monitoring.deep_pick_delta(picked["deep_delta"], shard_id.rsplit("__", 1)[0], shard_id, d["constant"],
+                                       depths=list(d.get("depths") or ()),
+                                       search_delta=d["finalists"][0]["search_delta"])
 
 
 def _write_record(results_dir: str, shard_id: str, record: dict) -> str:
@@ -496,6 +508,173 @@ def _write_record(results_dir: str, shard_id: str, record: dict) -> str:
         json.dump(record, fh, default=str)
     os.replace(tmp, path)
     return path
+
+
+# --------------------------------------------------------------------------------------------- headline best δ
+
+
+def headline_active() -> bool:
+    """
+    Whether the run's headline "Best δ" uses the deep picks (user 2026-12-24: "yes"): ``search.DEEP_REWALK`` is on
+    and the objective is δ (the re-walk skips other objectives). OFF: every headline is the search best, as before.
+    :return: True when on.
+    """
+    return bool(getattr(config.search, "DEEP_REWALK", False)) and \
+        getattr(config.system, "OPTIMIZATION_OBJECTIVE", "delta") == "delta"
+
+
+def fmt_depths(depths: Sequence[int]) -> str:
+    """
+    :param depths: Ascending depths.
+    :return: ``"1000…4000"`` (``"1000"`` for one depth).
+    """
+    return str(depths[0]) if len(depths) == 1 else f"{depths[0]}…{depths[-1]}"
+
+
+def fmt_vector(v) -> str:
+    """
+    :param v: A stored p or q vector (ints or exact strings).
+    :return: ``"[5, 6]"``.
+    """
+    return "[" + ", ".join(str(x) for x in (v or ())) + "]"
+
+
+def _read_record(results_dir: str, shard_id: str) -> Optional[dict]:
+    """
+    :param results_dir: ``EXPORT_SEARCH_RESULTS``.
+    :param shard_id: The shard.
+    :return: The shard's budget record, or None when missing or torn.
+    """
+    try:
+        with open(os.path.join(results_dir, DEEP_REWALK_DIR, f"{shard_id}.json")) as fh:
+            rec = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _finite(v) -> Optional[float]:
+    """
+    :param v: A value.
+    :return: It as a finite float, or None.
+    """
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def deep_pick(results_dir: str, shard_id: str, constant: str, seen: Mapping[str, Mapping[str, dict]],
+              row_ok: Optional[Callable[[dict], bool]] = None) -> Optional[dict]:
+    """
+    The shard's deep re-walk pick for one constant, for the headline (none unless :func:`headline_active`).
+    The pick is the ``pick`` of the shard's ``rewalked`` decision in its budget record; its merged row must carry
+    ``deep_rewalk_pick`` True, be identified, pass *row_ok* and have a finite ``deep_delta``.
+    :param results_dir: ``EXPORT_SEARCH_RESULTS``.
+    :param shard_id: The shard.
+    :param constant: The constant's name.
+    :param seen: The shard's merged rows ``{trajectory_id: {constant: row}}``.
+    :param row_ok: Optional row filter (e.g. Tier-1 freshness).
+    :return: ``{"row", "deep_delta" (the mean), "depths", "values" (δ per depth; may be empty)}``, or None.
+    """
+    if not headline_active():
+        return None
+    rec = _read_record(results_dir, shard_id)
+    if rec is None:
+        return None
+    d = next((d for d in rec.get("decisions") or () if d.get("constant") == constant
+              and d.get("status") == "rewalked" and d.get("pick")), None)
+    if d is None:
+        return None
+    row = (seen.get(d["pick"]) or {}).get(constant)
+    if row is None or row.get("deep_rewalk_pick") is not True or not row.get("identified"):
+        return None
+    if row_ok is not None and not row_ok(row):
+        return None
+    deep = _finite(row.get("deep_delta"))
+    depths = [int(x) for x in (row.get("deep_delta_depths") or d.get("depths") or ())]
+    if deep is None or not depths:
+        return None
+    values = [float(x) for x in (row.get("deep_delta_values") or ())]
+    return {"row": row, "deep_delta": deep, "depths": depths, "values": values if len(values) == len(depths) else []}
+
+
+def _search_best(seen: Mapping[str, Mapping[str, dict]], constant: str,
+                 row_ok: Optional[Callable[[dict], bool]]) -> Optional[dict]:
+    """
+    :param seen: A shard's merged rows.
+    :param constant: The constant's name.
+    :param row_ok: Optional row filter.
+    :return: The identified row with the highest finite search δ (first in file order on ties), or None.
+    """
+    best, best_d = None, None
+    for by_const in seen.values():
+        row = by_const.get(constant)
+        if row is None or not row.get("identified") or (row_ok is not None and not row_ok(row)):
+            continue
+        d = _finite(row.get("delta"))
+        if d is not None and (best_d is None or d > best_d):
+            best, best_d = row, d
+    return best
+
+
+def run_headline(results_dir: str, shard_rows: Mapping[str, Mapping[str, Mapping[str, dict]]], constant: str,
+                 row_ok: Optional[Callable[[str, dict], bool]] = None) -> Optional[dict]:
+    """
+    The run's headline best δ of one constant: per shard its deep pick (:func:`deep_pick`) when it has one, else its
+    search best; the highest of these over the shards (ties: the first shard in sorted order). A shard's deep pick
+    is its mean δ over the deep depths, so it replaces the shard's search best rather than competing with it.
+    :param results_dir: ``EXPORT_SEARCH_RESULTS``.
+    :param shard_rows: ``{shard_id: merged rows}`` of the run's shards.
+    :param constant: The constant's name.
+    :param row_ok: Optional ``(shard_id, row) -> bool`` filter.
+    :return: ``{"shard_id", "row", "delta", "deep" (the :func:`deep_pick` or None), "search_best": {"shard_id",
+        "row", "delta"}}`` (search best over all shards), or None when no shard has an identified finite row.
+    """
+    head = search = None
+    for sid in sorted(shard_rows):
+        ok = None if row_ok is None else (lambda r, _s=sid: row_ok(_s, r))
+        sb = _search_best(shard_rows[sid], constant, ok)
+        if sb is None:
+            continue
+        sb_d = float(sb["delta"])
+        if search is None or sb_d > search["delta"]:
+            search = {"shard_id": sid, "row": sb, "delta": sb_d}
+        dp = deep_pick(results_dir, sid, constant, shard_rows[sid], ok)
+        cand = ({"shard_id": sid, "row": dp["row"], "delta": dp["deep_delta"], "deep": dp} if dp is not None
+                else {"shard_id": sid, "row": sb, "delta": sb_d, "deep": None})
+        if head is None or cand["delta"] > head["delta"]:
+            head = cand
+    if head is None:
+        return None
+    head["search_best"] = search
+    return head
+
+
+def format_headline_log(constant: str, label: str, h: dict) -> str:
+    """
+    The run's "Best δ" log line of one constant from :func:`run_headline`, naming the deep pick (ray, form, depths,
+    δ at the deepest depth) and the search best next to it.
+    :param constant: The constant's name.
+    :param label: The objective's display label (``"δ"``).
+    :param h: The headline.
+    :return: The message.
+    """
+    row, dp = h["row"], h["deep"]
+    how = f" (deep re-walk pick: mean δ over depths {fmt_depths(dp['depths'])})" if dp is not None else ""
+    lines = [f'Best {label} for "{constant}" is {h["delta"]:.6f}{how}',
+             f'* Trajectory id: {row["trajectory_id"]}',
+             f'* Start:         {tuple(row.get("start_point") or ())}',
+             f'* Direction:     {tuple(row.get("direction") or ())}']
+    if dp is not None:
+        if row.get("p_vector") and row.get("q_vector"):
+            lines.append(f'* Form:          p = {fmt_vector(row["p_vector"])}, q = {fmt_vector(row["q_vector"])}')
+        if dp["values"]:
+            lines.append(f'* δ at depth {dp["depths"][-1]}: {dp["values"][-1]:.6f}')
+    sb = h.get("search_best")
+    if sb is not None and (dp is not None or sb["row"] is not row):
+        lines.append(f'* Search best δ:  {sb["delta"]:.6f} (trajectory {sb["row"]["trajectory_id"]}, '
+                     f'at the search depth)')
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------------------------- summary

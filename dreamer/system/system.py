@@ -647,34 +647,14 @@ class System:
             run_shards: Dict[str, Searchable] = {
                 derive_cmf_and_shard_ids(s)[1]: s for s in priorities.get(const, [])
             }
-            best_record, best_value = self.__best_trajectory_record(
-                const, run_shards, objective_name
-            )
-            if best_record is None:
+            message = self.__best_message(const, run_shards, objective_name, label)
+            if message is None:
                 Logger(
                     f'No trajectory results found for "{const.name}"',
                     Logger.Levels.warning,
                 ).log()
                 continue
-
-            # δ is always meaningful (the irrationality measure); when optimising a
-            # different objective, report both the objective value and δ.
-            extra = ""
-            if objective_name != "delta":
-                # Records are flat per-(trajectory, constant): δ is the scalar
-                # ``delta`` column on this constant's row (not a nested dict).
-                # A joint target has no scalar δ (stored as -inf): skip the line.
-                delta_val = best_record.get("delta")
-                if delta_val is not None and math.isfinite(float(delta_val)):
-                    extra = f"\n* δ:             {float(delta_val):.6f}"
-            Logger(
-                f'Best {label} for "{const.name}" is {best_value:.6f}\n'
-                f'* Trajectory id: {best_record["trajectory_id"]}\n'
-                f'* Start:         {tuple(best_record["start_point"])}\n'
-                f'* Direction:     {tuple(best_record["direction"])}'
-                f'{extra}',
-                Logger.Levels.info,
-            ).log()
+            Logger(message, Logger.Levels.info).log()
 
         # delete temp directory
         if sys_config.EXPORT_SEARCH_RESULTS.split('.')[-1] == sys_config.DEFAULT_DIR_SUFFIX:
@@ -683,6 +663,50 @@ class System:
                     os.rmdir(sys_config.EXPORT_SEARCH_RESULTS)
                 except OSError:
                     pass
+
+    @staticmethod
+    def __best_message(const: Constant, shards: Dict[str, Searchable], objective_name: str,
+                       label: str) -> Optional[str]:
+        """
+        The run's "Best <objective>" log message of *const* among this run's shards. With ``search.DEEP_REWALK`` on
+        (objective δ), a shard's deep re-walk pick stands for that shard, with the search best next to it
+        (:func:`~dreamer.search.searchers.deep_rewalk.run_headline`, user 2026-12-24: "yes"); otherwise, and when
+        no shard has a deep pick, the message of the search best (:meth:`__best_trajectory_record`).
+        :param const: The constant.
+        :param shards: ``{shard_id: shard}`` searched for *const* in this run.
+        :param objective_name: ``system.OPTIMIZATION_OBJECTIVE``.
+        :param label: Its display label.
+        :return: The message, or None when no result was found.
+        """
+        from dreamer.search.searchers import deep_rewalk
+        if deep_rewalk.headline_active() and os.path.isdir(sys_config.EXPORT_SEARCH_RESULTS):
+            jsonl_ext = '.' + Formats.JSONL.value
+            rows = {sid: load_seen_trajectories(os.path.join(sys_config.EXPORT_SEARCH_RESULTS, sid + jsonl_ext),
+                                                omit_values_over=SLIM_VALUE_CHARS) for sid in sorted(shards)}
+            head = deep_rewalk.run_headline(
+                sys_config.EXPORT_SEARCH_RESULTS, rows, const.name,
+                row_ok=lambda sid, rec: tier1_row_fresh_in_shard(rec, shards[sid]))
+            if head is not None and (head["deep"] is not None or head["search_best"]["row"] is not head["row"]):
+                return deep_rewalk.format_headline_log(const.name, label, head)
+
+        best_record, best_value = System.__best_trajectory_record(const, shards, objective_name)
+        if best_record is None:
+            return None
+        # δ is always meaningful (the irrationality measure); when optimising a
+        # different objective, report both the objective value and δ.
+        extra = ""
+        if objective_name != "delta":
+            # Records are flat per-(trajectory, constant): δ is the scalar
+            # ``delta`` column on this constant's row (not a nested dict).
+            # A joint target has no scalar δ (stored as -inf): skip the line.
+            delta_val = best_record.get("delta")
+            if delta_val is not None and math.isfinite(float(delta_val)):
+                extra = f"\n* δ:             {float(delta_val):.6f}"
+        return (f'Best {label} for "{const.name}" is {best_value:.6f}\n'
+                f'* Trajectory id: {best_record["trajectory_id"]}\n'
+                f'* Start:         {tuple(best_record["start_point"])}\n'
+                f'* Direction:     {tuple(best_record["direction"])}'
+                f'{extra}')
 
     @staticmethod
     def __best_trajectory_record(const: Constant, shards: Dict[str, Searchable], objective_name: str):
