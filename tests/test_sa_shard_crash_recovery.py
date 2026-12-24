@@ -197,7 +197,10 @@ def test_consolidation_repairs_before_append(tmp_path, monkeypatch):
     """The shard consolidation pass does not glue its patch lines onto a torn last line."""
     from dreamer.search.searchers import shard_consolidation as sc
     monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
-    p = _torn(tmp_path)
+    import json
+    p = tmp_path / "s.jsonl"            # a base row for t1 (consolidation patches only rows with one), then a torn line
+    p.write_text(json.dumps({"trajectory_id": "t1", "constant": "c", "delta": 1.0, "direction": [1, 0],
+                             "start_point": [0, 0], "config_fingerprint": "f"}) + "\n" + _row(2)[:15])
     sc.start_consolidation(str(p))
     (tmp_path / "s.jsonl.consolidate" / "t1__c.pkl").write_bytes(b"")
     monkeypatch.setattr(sc, "shard_forms", lambda _path: {"c": [((1,), (2,)), ((3,), (4,))]})
