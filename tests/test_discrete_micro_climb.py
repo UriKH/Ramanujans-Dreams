@@ -418,7 +418,8 @@ class TestNoDoubleWalks:
     """All climbs of a shard share one walk cache (``seen_trajectories`` + ``handler_cache``) and a batch walks a
     ray shared by several climbs once, so a ray is walked at most once however many climbs reach it."""
 
-    def test_each_trajectory_walked_once(self, whole_space_shard, monkeypatch):
+    @pytest.mark.parametrize("schedule", ["rounds", "async"])
+    def test_each_trajectory_walked_once(self, whole_space_shard, monkeypatch, schedule):
         """Many overlapping climbs through the real batch evaluator (in-process pool, stubbed walk): every
         trajectory id is walked exactly once, although the climbs request many rays repeatedly."""
         from dreamer.search.methods.flatland import parallel_eval as pe
@@ -440,27 +441,34 @@ class TestNoDoubleWalks:
             )
             return idx, ("MATRIX", constant.value_sympy, dto)
 
+        class _Done:
+            def __init__(self, value):
+                self.value = value
+
+            def ready(self):
+                return True
+
+            def get(self, timeout=None):
+                return self.value
+
         class _DummyPool:
             def imap_unordered(self, fn, args, chunksize=1):
                 return [fn(a) for a in args]
 
+            def apply_async(self, fn, args):
+                return _Done(fn(*args))
+
         monkeypatch.setattr(pe, "_pool_walk", fake_pool_walk)
         ctx = _ctx(whole_space_shard, geom)
-        requested = {"n": 0}
-        real_eval = dlm.evaluate_neighbours
-
-        def counting_eval(zs, c, pool=None):
-            requested["n"] += len(zs)
-            return real_eval(zs, c, pool)
-        monkeypatch.setattr(dlm, "evaluate_neighbours", counting_eval)
         anchors = [(np.array(z, dtype=np.int64), delta(z)) for z in [(3, 1), (3, -1), (4, 1), (2, 1), (5, 2)]]
         for merge in (False, True):
             walks.clear()
             ctx["seen_trajectories"].clear()
-            requested["n"] = 0
+            report = {}
             dlm.parallel_micro_climb(
                 anchors, geom=geom, eval_ctx=ctx, max_norm=30.0, traj_norm="l2",
-                improve_threshold=1e-9, pool=_DummyPool(), merge_converged=merge,
+                improve_threshold=1e-9, pool=_DummyPool(), merge_converged=merge, schedule=schedule, report=report,
             )
+            assert report["schedule"] == schedule
             assert walks and max(walks.values()) == 1
-            assert requested["n"] > len(walks)       # rays were requested repeatedly, walked once
+            assert report["evaluations"] > len(walks)       # rays were requested repeatedly, walked once

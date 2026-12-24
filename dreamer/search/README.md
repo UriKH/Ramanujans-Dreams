@@ -43,7 +43,7 @@ point and δ is the landscape:
 |-----------------|--------|------|
 | `SmallAngleSearchMod` | small-angle hill-climb | nudge the direction by the smallest resolvable angle. **Deprecated** (oscillates, ignores the length cap). |
 | `GeneticSearchModV2` | genetic algorithm | evolve a population of directions. |
-| `SimulatedAnnealingMod` | simulated annealing | temperature-controlled random walk over directions; idle eval workers pre-walk the next step's candidates (`ANNEAL_LOOKAHEAD`) without changing the search path. Independent shards run concurrently, each in its own process with its own eval pool of max(D + 1, cores // #shards) workers (`ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE`, `searchers/shard_concurrency.py`) — every shard's rows match a one-after-another run — also after a shard process is killed (only that shard restarts, at once, from the rows it had before, with a pool that starts at one worker and grows with memory; its old workers exit with it), except where a trajectory's identification depends on which (p, q) forms its shard had cached by then (a known, rare order effect). |
+| `SimulatedAnnealingMod` | simulated annealing | temperature-controlled random walk over directions; idle eval workers pre-walk the next step's candidates (`ANNEAL_LOOKAHEAD`) without changing the search path. Independent shards run concurrently, each in its own process with its own eval pool of max(D + 1, cores // #shards) workers (`ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE`, `searchers/shard_concurrency.py`); once no shard is queued, the cores of finished shards are lent to the running shards' eval pools when they have queued walks, e.g. the micro-climb's wide batches (`ANNEAL_ELASTIC_CORES`, `dreamer/utils/elastic_cores.py`; never more than K × W workers in total; an idle pool gives them back after `POOL_BORROW_IDLE_S`) — every shard's rows match a one-after-another run — also after a shard process is killed (only that shard restarts, at once, from the rows it had before, with a pool that starts at one worker and grows with memory; its old workers exit with it), except where a trajectory's identification depends on which (p, q) forms its shard had cached by then (a known, rare order effect). |
 | `GradientAscentMod` | gradient ascent (Adam) | follow a finite-difference δ-gradient. **Deprecated** (mis-scaled differences; use SPSA). |
 | `HybridSPSAMod` | SPSA + Adam + discrete fallback | 2-evaluation stochastic gradient, good at high dimension. |
 
@@ -53,15 +53,36 @@ endgame, `config.search.ENABLE_MICRO_HILL_CLIMB`) that certifies the reported
 best trajectory is a true lattice local maximum. They are reproducible from
 `config.search.GLOBAL_SEED`.
 
-The micro-climb refines the shard's best trajectory and those tied with it to
-2 decimal places, at most `config.search.MICRO_CLIMB_MAX_TIES` of them (default
-50; 0 = all): the top ones by exact score, then shorter direction, then
-trajectory id. When the cap cuts a tie set, a `micro_climb_ties_capped` event
+The micro-climb refines the shard's best trajectory and those tied with it —
+score ≥ best − `config.search.MICRO_CLIMB_TIE_BAND` (default 0.01) — at most
+`config.search.MICRO_CLIMB_MAX_TIES` of them (default 50; 0 = all): the top ones
+by exact score, then shorter direction, then trajectory id. The band replaced
+rounding to 2 decimals (R94): rounding has boundaries (0.3451 and 0.3449 were not
+tied, 0.3449 and 0.3351 were), and a ray's δ moves by ±0.002 with the read depth,
+so the tie set jumped. Band 0.01 keeps every 2-dp tie. The old rule stays
+available: `MICRO_CLIMB_TIE_BAND = None` rounds to `MICRO_CLIMB_TIE_DECIMALS`
+decimals (default 2). When the cap cuts a tie set, a `micro_climb_ties_capped` event
 (run log and run-monitor events) gives the number of ties, kept and cut, the
-kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
-walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
-maximum are merged and run the resolution-doubling probes (Phase B) once; the
-result is the same as climbing each tie on its own.
+kept score range and the best score among the cut ties. The tied climbs run together on the shard's eval pool and
+share one walk cache, so no ray is walked twice. `config.search.MICRO_CLIMB_SCHEDULE` chooses how they share the
+pool: `'async'` (default) lets each climb take its next step as soon as its own walks are back, and a ray that
+another climb is already walking is joined, not walked again; `'rounds'` batches the candidates of all climbs per
+round and waits for the slowest walk of the round. Both give the same moves, results and rows, and **the same
+bytes in the shard JSONL**: the micro-climb's rows are held in a small buffer and written during the climb in
+chunks, chunk *r* being the rows the round schedule walks in round *r*, sorted by trajectory id. Under `'async'` a
+chunk is written as soon as no climb and no running walk can still add to it (`parallel_micro_climb` docstring:
+definition and proof), so the file is byte-identical from run to run and between the schedules, as far as every
+walk has the same outcome: the shard's shared (p, q) form cache and failed walks (not cached, walked again; a
+successful re-walk's row lands in the next flush) can depend on timing. The async evaluator keeps at most
+2 × workers walks on the pool (borrowed cores included) and the rest in a local FIFO, in request order, so a
+worker death exposes only that window. The buffer holds
+only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
+replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
+of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill
+(also a PBS walltime kill: RD sets no SIGTERM handler) loses the buffered rows, which the next run walks again; an
+exception writes them before it propagates. Climbs that reach the same
+±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
+climbing each tie on its own, whichever climb got there first.
 
 Every searcher (also the hedgehog scan) then runs the **shard consolidation
 pass** (`searchers/shard_consolidation.py`; on by default, off with
