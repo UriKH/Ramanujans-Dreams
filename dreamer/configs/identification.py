@@ -12,6 +12,8 @@ REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
 
 #: Allowed values of ``COMMON_FACTOR_SEARCH`` (R95; ``dreamer.utils.identification.common_factor.MODES`` is this tuple).
 COMMON_FACTOR_SEARCH_CHOICES: Tuple[str, ...] = ("off", "cells")
+#: Allowed values of ``LLL_BACKEND`` (``dreamer.utils.identification.lattice.LLL_BACKENDS`` is this tuple).
+LLL_BACKEND_CHOICES: Tuple[str, ...] = ("flint", "fpylll")
 
 
 @dataclass
@@ -169,18 +171,29 @@ class IdentificationConfig(Configurable):
                   "Not part of the stored rows' fingerprint."},
     )
 
+    LLL_BACKEND: str = field(
+        default="fpylll",
+        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'fpylll' "
+                  "(fplll, the default) or 'flint' (python-flint fmpz_mat.lll; faster with python-flint 0.9 / "
+                  "FLINT 3.6, slower with 0.8 / FLINT 3.3 as on Zeus). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
+                  "lattice; the bases may differ, so a form can change in rare cases (parity: "
+                  "context/investigations/search_speed/r89_parity)."},
+    )
+
     def validate(self) -> None:
         """
-        Check the depth knobs (R85), whose bad values would otherwise fail only inside the identification workers.
+        Check the knobs whose bad values would otherwise fail only inside the identification workers.
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
-            not an int > 0, or ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints, or ``COMMON_FACTOR_SEARCH`` outside
-            :data:`COMMON_FACTOR_SEARCH_CHOICES`.
+            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
+            ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), ``COMMON_FACTOR_SEARCH`` outside
+            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95).
         """
         require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
         require_choice("identification", "COMMON_FACTOR_SEARCH", self.COMMON_FACTOR_SEARCH, COMMON_FACTOR_SEARCH_CHOICES)
         require_choice("identification", "COMMON_FACTOR_LADDER", self.COMMON_FACTOR_LADDER, (True, False))
+        require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
 
 
 identification_config: IdentificationConfig = IdentificationConfig()

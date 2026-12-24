@@ -292,12 +292,13 @@ def gated(star: Optional[Tuple[int, int]], M: int) -> bool:
 
 
 def cell_relations(ic: IntegerColumn, basis: Sequence[Sequence[int]], lints: Sequence[int], precision: int,
-                   weight: int) -> List[Tuple[Tuple[int, ...], Tuple[int, ...]]]:
+                   weight: int, backend: Optional[str] = None) -> List[Tuple[Tuple[int, ...], Tuple[int, ...]]]:
     """
     One relation LLL inside Λ: on the projected column b_i = basis_i·a, lifted back (p = Σ p'_i·basis_i).
     :param ic: The fit column.
     :param basis: Λ's basis (exact dependences are dropped here too: they would project to zero entries).
     :param lints: [round(L·10^P)].
+    :param backend: LLL backend of the relation LLL (R89, :func:`~dreamer.utils.identification.lattice.relations`).
     :param precision: P.
     :param weight: w.
     :return: Candidate forms (p, q) on the original column (not yet checked); [] when fewer than 2 vectors remain.
@@ -310,7 +311,7 @@ def cell_relations(ic: IntegerColumn, basis: Sequence[Sequence[int]], lints: Seq
 
     def lift(coeffs):
         return tuple(sum(int(c) * int(basis[i][j]) for i, c in enumerate(coeffs)) for j in range(k))
-    return [(lift(p), lift(q)) for p, q in lt.relations(proj, lints, precision, weight)]
+    return [(lift(p), lift(q)) for p, q in lt.relations(proj, lints, precision, weight, backend=backend)]
 
 
 # ------------------------------------------------------------------------------------------------- blocks of a row
@@ -544,7 +545,8 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
             search.lattices += 1
             P = w + 1
             found = False
-            for p, q in cell_relations(ic, basis, [worker_cache().lint(expr, P)], P, w):
+            for p, q in cell_relations(ic, basis, [worker_cache().lint(expr, P)], P, w,
+                                          backend=search.settings.lll_backend):
                 joint = (q, (p,))
                 key = _canonical_joint(joint)
                 c = search.seen.get(key) or search.accept(joint, 2 * w + 100)   # an accepted form scores the same

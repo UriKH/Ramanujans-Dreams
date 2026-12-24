@@ -53,6 +53,45 @@ def _dto_record(dto) -> dict:
     return json.loads(dto.to_json_line())
 
 
+def emit_row(sink: Callable, trajectory_id: str, item) -> None:
+    """
+    Hand one new row to *sink*, with its trajectory id when the sink takes it.
+
+    A sink with a ``keyed(trajectory_id, item)`` method (the micro-climb's
+    :class:`~dreamer.search.methods.flatland.row_chunks.ChunkedRowSink`, which orders rows by trajectory) gets the
+    id; any other sink is called as ``sink(item)``.
+
+    :param sink: The row sink of the evaluation context.
+    :param trajectory_id: Trajectory id of the row.
+    :param item: The sink tuple ``(matrix or None, constant sympy, dto)``.
+    """
+    keyed = getattr(sink, "keyed", None)
+    if keyed is not None:
+        keyed(trajectory_id, item)
+    else:
+        sink(item)
+
+
+def flatland_trajectory_id(z, *, geom: FlatlandGeometry, shard: Shard, start, shard_id: str,
+                           shard_encoding_str: str) -> str:
+    """
+    The trajectory id of flatland direction *z* (the id part of :func:`flatland_trajectory_key`, without the
+    fingerprint).
+
+    :param z: Flatland integer vector (any scaling).
+    :param geom: Flatland geometry of the shard.
+    :param shard: The shard.
+    :param start: Start point of the trajectory.
+    :param shard_id: Shard identifier.
+    :param shard_encoding_str: Shard encoding string.
+    :return: The (constant-independent) trajectory id.
+    """
+    direction = geom.to_real_primitive(z)
+    return derive_trajectory_id(
+        shard_id, shard.cmf_name, shard_encoding_str, _position_to_tuple(start), _position_to_tuple(direction)
+    )
+
+
 def flatland_trajectory_key(
     z,
     *,
@@ -352,7 +391,7 @@ def evaluate_in_flatland(
     if stats is not None:
         stats.walked(trajectory_id, cached_walk=cached_handler is not None, ok=True)
 
-    sink((None, constant.value_sympy, dto))
+    emit_row(sink, trajectory_id, (None, constant.value_sympy, dto))
     # Keep the handler's computed values, not its walk products (megabytes per
     # long trajectory, x HANDLER_CACHE_SIZE); a later constant re-walks.
     handler.release_walks()

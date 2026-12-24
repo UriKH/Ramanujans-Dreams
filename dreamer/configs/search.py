@@ -5,9 +5,12 @@ numerical tolerances of δ / identification, and the shared seed.
 """
 from dataclasses import dataclass, field
 from typing import Callable, Optional
-from .configurable import Configurable, require_int
+from .configurable import Configurable, require_choice, require_int
 from typing import Tuple
 import math
+
+#: Allowed values of ``MICRO_CLIMB_SCHEDULE`` (``discrete_local_max.MICRO_CLIMB_SCHEDULES`` is this tuple).
+MICRO_CLIMB_SCHEDULE_CHOICES: Tuple[str, ...] = ("rounds", "async")
 
 
 def traj_from_dim(dim: int) -> int:
@@ -355,6 +358,21 @@ class SearchConfig(Configurable):
                   "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
                   "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
     )
+    MICRO_CLIMB_SCHEDULE: str = field(
+        default="async",
+        metadata={"description": "How the tied climbs of a shard share the eval pool during the micro-climb (R91). "
+                  "'rounds': every round batches the candidates of all active climbs and waits for the slowest "
+                  "walk of the round. 'async': each climb takes its next step as soon as its own candidates are "
+                  "scored, so no climb waits for another climb's walks. Both give the same moves and results "
+                  "(merged climbs included), walk each ray once and write byte-identical shard JSONLs (the micro-climb's "
+                  "rows are written during the climb in deterministic chunks, one per virtual round, sorted by "
+                  "trajectory id); only the wall time differs — as far as every walk has the same outcome: the shared (p, q) "
+                  "form cache and failed walks (not cached, walked again; WalkError, worker death, matrix timeout) "
+                  "can depend on timing, see the parallel_micro_climb docstring. Default 'async': "
+                  "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
+                  "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
+                  "end of each round), and was never slower in total."},
+    )
     MICRO_CLIMB_TIE_BAND: Optional[float] = field(
         default=0.01,
         metadata={"description": "Micro-hill-climb finalization: a trajectory is tied with the shard's best when its "
@@ -601,14 +619,17 @@ class SearchConfig(Configurable):
                     "cannot add workers mid-run); use 'auto', 'forkserver' or 'spawn' for elastic cores, or set "
                     "ANNEAL_ELASTIC_CORES=False"]
         return []
-    
+
     def validate(self) -> None:
         """
-        Check the micro-climb knobs, whose bad values would otherwise silently climb every tie (a negative cap, R84)
-        or show only at the first micro-climb (the tie rule, R94).
-        :raises ValueError: For ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule
-            (``MICRO_CLIMB_TIE_BAND`` / ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
+        Check the micro-climb knobs, whose bad values would otherwise show only after every shard's SA (the
+        schedule, R91), silently climb every tie (a negative cap, R84) or show only at the first micro-climb (the
+        tie rule, R94).
+        :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
+            ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
+            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
         """
+        require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
         validate_micro_climb_ties(self)
 

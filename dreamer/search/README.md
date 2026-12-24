@@ -63,10 +63,26 @@ so the tie set jumped. Band 0.01 keeps every 2-dp tie. The old rule stays
 available: `MICRO_CLIMB_TIE_BAND = None` rounds to `MICRO_CLIMB_TIE_DECIMALS`
 decimals (default 2). When the cap cuts a tie set, a `micro_climb_ties_capped` event
 (run log and run-monitor events) gives the number of ties, kept and cut, the
-kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
-walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
-maximum are merged and run the resolution-doubling probes (Phase B) once; the
-result is the same as climbing each tie on its own.
+kept score range and the best score among the cut ties. The tied climbs run together on the shard's eval pool and
+share one walk cache, so no ray is walked twice. `config.search.MICRO_CLIMB_SCHEDULE` chooses how they share the
+pool: `'async'` (default) lets each climb take its next step as soon as its own walks are back, and a ray that
+another climb is already walking is joined, not walked again; `'rounds'` batches the candidates of all climbs per
+round and waits for the slowest walk of the round. Both give the same moves, results and rows, and **the same
+bytes in the shard JSONL**: the micro-climb's rows are held in a small buffer and written during the climb in
+chunks, chunk *r* being the rows the round schedule walks in round *r*, sorted by trajectory id. Under `'async'` a
+chunk is written as soon as no climb and no running walk can still add to it (`parallel_micro_climb` docstring:
+definition and proof), so the file is byte-identical from run to run and between the schedules, as far as every
+walk has the same outcome: the shard's shared (p, q) form cache and failed walks (not cached, walked again; a
+successful re-walk's row lands in the next flush) can depend on timing. The async evaluator keeps at most
+2 × workers walks on the pool (borrowed cores included) and the rest in a local FIFO, in request order, so a
+worker death exposes only that window. The buffer holds
+only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
+replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
+of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill
+(also a PBS walltime kill: RD sets no SIGTERM handler) loses the buffered rows, which the next run walks again; an
+exception writes them before it propagates. Climbs that reach the same
+±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
+climbing each tie on its own, whichever climb got there first.
 
 Every searcher (also the hedgehog scan) then runs the **shard consolidation
 pass** (`searchers/shard_consolidation.py`; on by default, off with

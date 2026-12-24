@@ -135,6 +135,19 @@ class TestDependenceGuard:
         ic = IntegerColumn([6, 10, 15, 7], 1)
         assert cf.cell_relations(ic, [[5, -3, 0, 0], [0, 3, -2, 0]], [10 ** 21], 21, 20) == []
 
+    def test_cell_relations_use_the_configured_lll_backend(self, monkeypatch):
+        """The cell's relation LLL follows ``LLL_BACKEND`` (R89) like every other identification reduction."""
+        seen = []
+
+        def fake(column, lints, precision, weight, backend=None):
+            seen.append(backend)
+            return []
+
+        monkeypatch.setattr(lt, "relations", fake)
+        ic = IntegerColumn([6, 10, 15, 7], 1)
+        cf.cell_relations(ic, [[1, 0, 0, 0], [0, 1, 0, 0]], [10 ** 21], 21, 20, backend="flint")
+        assert seen == ["flint"]
+
 
 class TestCost:
     """The cheaper pieces must give the same answers as the plain ones."""
