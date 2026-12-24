@@ -306,7 +306,7 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
 | `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
 | `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
-| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). Each `analysis.IDENTIFICATION_*` override is `None` or follows the rule of its `identification.*` setting. |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
@@ -314,9 +314,9 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
 | `search.MICRO_CLIMB_MAX_TIES` | `50` | Micro-climb: at most this many rays tied with a shard's best score are climbed (`0`/`None` = all; a cut is reported as a `micro_climb_ties_capped` event). A negative value is an error. |
 | `search.MICRO_CLIMB_SCHEDULE` | `'async'` | How the tied climbs share the eval pool: `'async'` (each climb steps as soon as its own walks return) or `'rounds'` (every round waits for its slowest walk). Same results, only the wall time differs. Any other value is an error. |
-| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
-| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
-| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
+| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
+| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
 | `identification.LLL_BACKEND` | `'flint'` | LLL implementation: `'flint'` (python-flint, about 4× faster) or `'fpylll'` (the previous backend). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
