@@ -688,7 +688,8 @@ class System:
 
         Rows are merged by ``(trajectory_id, constant)`` (later lines win: a re-walked ray's old line never counts)
         and only rows fresh under the current Tier-1 settings count (:func:`tier1_row_fresh_in_shard`): a stored row
-        of older settings that this run did not re-walk is not a result of this run (R92 item 9).
+        of older settings that this run did not re-walk is not a result of this run (R92 item 9). Only identified rows
+        count, as in the micro-climb.
 
         "Best" is the maximum **signed** objective score (via ``score_record``),
         so it is correct for both "larger is better" and "smaller is better"
@@ -727,8 +728,8 @@ class System:
                 scored = score_record(record, objective_name)
                 if scored is None:
                     continue
-                score, _ = scored
-                if not math.isfinite(score):
+                score, identified = scored
+                if not identified or not math.isfinite(score):   # identified rows only, as the micro-climb
                     continue
                 if score > best_score:
                     best_score = score

@@ -9,8 +9,20 @@ from dreamer.utils.storage.predicate_specs import parse_predicate_spec
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 
 
+#: Stand-in CMF: only its dimension enters a row's Tier-1 fingerprint (walk depth from the direction's length).
+_CMF = SimpleNamespace(dim=lambda: 3)
+
+
 def _shard(cmf_name, encoding):
-    return SimpleNamespace(cmf_name=cmf_name, encoding=encoding, cmf=None)
+    return SimpleNamespace(cmf_name=cmf_name, encoding=encoding, cmf=_CMF)
+
+
+def _fresh_fp(cmf, direction):
+    """Current Tier-1 fingerprint of *direction* (rows must be fresh to be graphed / ranked; R92 item 9)."""
+    from dreamer.utils.storage.trajectory_attributes import tier1_config_fingerprint, walk_depth_for
+    from dreamer.utils.walk_type import searchable_walk_type
+    return str(tier1_config_fingerprint(walk_depth_for(cmf, dict(enumerate(direction))),
+                                        walk_type=searchable_walk_type(None)))
 
 
 class _Const:
@@ -41,6 +53,7 @@ def _rec(tid, cmf_id, shard_id, delta, direction=(1, 0, 0), const="pi", **extend
         "start_point": [0, 0, 0],
         "direction": list(direction),
         "delta": delta,
+        "config_fingerprint": _fresh_fp(_CMF, direction),
         **extended,
     }
 

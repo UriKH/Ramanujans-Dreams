@@ -278,6 +278,21 @@ def tier1_row_fresh_in_shard(record: Optional[dict], shard) -> bool:
     return tier1_record_fresh(record, fp)
 
 
+def fresh_rows(merged: dict, shard) -> dict:
+    """
+    The rows of one shard that hold under the current Tier-1 settings (:func:`tier1_row_fresh_in_shard`).
+    :param merged: ``{trajectory_id: {constant: row}}`` (merged, e.g. ``load_seen_trajectories``).
+    :param shard: The shard the rows belong to.
+    :return: The same shape without stale rows (a trajectory left with no row is dropped).
+    """
+    out = {}
+    for tid, by_const in merged.items():
+        kept = {c: r for c, r in by_const.items() if tier1_row_fresh_in_shard(r, shard)}
+        if kept:
+            out[tid] = kept
+    return out
+
+
 def derive_trajectory_id(
     shard_id: str,
     cmf_name: str,
