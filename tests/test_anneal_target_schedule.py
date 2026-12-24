@@ -157,6 +157,33 @@ class TestWalkBudget:
         assert 30 <= len(rays) <= 30 + 4          # at most one neighbourhood (2·d_flat) past the budget
 
 
+    def test_budget_counts_stored_rays_too(self, whole_space_shard, monkeypatch):
+        """The clock is distinct rays evaluated, also those served from stored rows (audit finding 21): a re-run
+        whose rays are all stored already (a resumed shard) takes the same path, cools the same way and stops at the
+        same count, with no new walk. A clock of new walks only would restart the cooling on every resume."""
+        def run(stored):
+            evaluated, new = [], []
+
+            def fake_eval(z, **kw):
+                r = _primitive(z)
+                evaluated.append(tuple(int(v) for v in np.asarray(z)[:2]))
+                if r not in stored:
+                    new.append(r)
+                a, b = r
+                return -abs(a - 3 * b) / (abs(a) + abs(b)), True
+
+            monkeypatch.setattr(ann, "evaluate_in_flatland", fake_eval)
+            return evaluated, new, _run(whole_space_shard).walks_used
+
+        _reservoir(monkeypatch, whole_space_shard, (1, 0))
+        _configure(monkeypatch, ANNEAL_SCHEDULE="target", ANNEAL_WALK_BUDGET=40, ANNEAL_KICKS=2,
+                   ANNEAL_SCALE_MODE="next", ANNEAL_MAX_DOUBLINGS=3)
+        first, first_new, first_walks = run(stored=set())
+        again, again_new, again_walks = run(stored={_primitive(z) for z in first})
+        assert again == first and again_walks == first_walks >= 40
+        assert len(set(first_new)) == first_walks and again_new == []
+
+
 class TestAutoWalkBudget:
     def test_budget_scales_with_the_neighbourhood(self, whole_space_shard, monkeypatch):
         """ANNEAL_WALK_BUDGET = 0: the budget is ANNEAL_BUDGET_STEPS full neighbourhoods, 2·d_flat walks each
@@ -280,11 +307,14 @@ class TestKicks:
 # ---------------------------------------------------------------------------
 
 def test_defaults_are_the_tuned_schedule():
-    """The tuned schedule is the default (R87, context/investigations/search_speed/r87_sa_schedule/tuning)."""
+    """The family-validated schedule is the default (R87, context/investigations/search_speed/r87_sa_schedule/tuning
+    and tuning/families)."""
     defaults = type(search_config)()
     assert defaults.ANNEAL_SCHEDULE == "target"
-    assert (defaults.ANNEAL_P0, defaults.ANNEAL_P_END) == (0.5, 0.01)
-    assert (defaults.ANNEAL_WALK_BUDGET, defaults.ANNEAL_BUDGET_STEPS) == (0, 100)   # auto: 100 · 2 d_flat
+    # The values every family check ran (Zeus 5058472 / 5058494 / 5063345; audit finding 4): p 0.9 -> 0.01, power 4.
+    assert (defaults.ANNEAL_P0, defaults.ANNEAL_P_END, defaults.ANNEAL_P_POWER) == (0.9, 0.01, 4.0)
+    # Budget: 150 neighbourhoods (auto: 150 · 2 d_flat; kite 1800) until the user picks 150 or 200 (R87, open).
+    assert (defaults.ANNEAL_WALK_BUDGET, defaults.ANNEAL_BUDGET_STEPS) == (0, 150)
     assert defaults.ANNEAL_SCALE_MODE == "next"
     assert defaults.ANNEAL_MAX_DOUBLINGS == 3
     assert defaults.ANNEAL_KICKS == 2
