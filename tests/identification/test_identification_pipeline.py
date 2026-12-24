@@ -595,6 +595,24 @@ class TestDerivedSchedule:
         search.window(best)
         assert asked == [int(best.digits) + math.ceil(pl.step_margin(ic, best.joint, s))]
 
+    def test_accept_cap_is_10_to_the_p_built_once(self, cols, monkeypatch):
+        """Review 2026-12-24, finding 4: ``accept`` passes H_cap = 10^P (P = digits + 100) without building the
+        number again for every candidate (1.3 ms at P = 50 000), and the candidate is unchanged."""
+        _, ic = cols
+        s = pl.IdentifySettings()
+        joint = (WEAK_A[1], (WEAK_A[0],))
+        cold = pl._Search(ic, pl._members(sp.log(2)), [], s).accept(joint, 2000)
+        caps, real = [], pl.sg.required_excess
+        monkeypatch.setattr(pl.sg, "required_excess",
+                            lambda *a, height_cap=None, **k: caps.append(height_cap) or real(*a, height_cap=height_cap,
+                                                                                            **k))
+        got = [pl._Search(ic, pl._members(sp.log(2)), [], s).accept(joint, 2000) for _ in range(2)]
+        assert len(caps) == 2 and caps[0] == 10 ** (max(int(cold.digits), 0) + 100)
+        assert caps[0] is caps[1]
+        for c in got:
+            assert (c.joint, c.digits, c.excess, c.member_digits) == (cold.joint, cold.digits, cold.excess,
+                                                                      cold.member_digits)
+
     def test_identify_runs_the_schedule(self, src_a, monkeypatch):
         """``identify`` runs the derived weights first, in ascending order."""
         s = pl.IdentifySettings()
