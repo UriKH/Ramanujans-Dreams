@@ -13,6 +13,7 @@ walks are back, instead of waiting for the slowest walk of a round.  It must be 
   - the schedule is chosen by ``search.MICRO_CLIMB_SCHEDULE`` and passed by the finalization.
 """
 
+import functools
 import heapq
 import math
 import os
@@ -611,16 +612,17 @@ def _landscape_delta(d):
     return float(sum(a * math.cos(f * theta) for f, a in _FREQS))
 
 
-def _proc_walk(args):
+def _proc_walk(args, marker=None):
     """Worker-side stand-in for ``_pool_walk`` (module level: picklable for spawned workers).
 
     Sleeps a pseudo-random time so completions arrive out of order; the first walk of the victim ray kills its
-    worker (SIGKILL, as the OOM killer does) when ``RD_TEST_DIE_MARKER`` names a file that does not exist yet.
+    worker (SIGKILL, as the OOM killer does) when ``marker`` names a file that does not exist yet. ``marker`` is bound
+    with :func:`functools.partial` and travels with each task: an environment variable set by the test is not seen by
+    workers forked from a ``forkserver`` started earlier in the session (Linux).
     """
     from dreamer.utils.storage.dtos import TrajectoryDTO
     idx, direction, constant, *_ = args
     d = tuple(int(v) for v in direction.values())
-    marker = os.environ.get("RD_TEST_DIE_MARKER")
     if marker and d == (2, 1) and not os.path.exists(marker):
         open(marker, "w").close()
         os.kill(os.getpid(), signal.SIGKILL)
@@ -653,7 +655,6 @@ class TestResilientPool:
 
     def _expected(self, plane, monkeypatch):
         monkeypatch.setattr(pe, "_pool_walk", _proc_walk)
-        monkeypatch.delenv("RD_TEST_DIE_MARKER", raising=False)
         return _climb_on_pool(plane, DelayedInlinePool(max_delay=0.0), "rounds", self.ANCHORS)
 
     def test_worker_death_during_async_climb(self, plane, monkeypatch, tmp_path):
@@ -663,7 +664,7 @@ class TestResilientPool:
         _fresh_fp(monkeypatch)
         expected, exp_tids = self._expected(plane, monkeypatch)
         marker = str(tmp_path / "died")
-        monkeypatch.setenv("RD_TEST_DIE_MARKER", marker)
+        monkeypatch.setattr(pe, "_pool_walk", functools.partial(_proc_walk, marker=marker))
         with ResilientPool(3, on_death=pe._walk_death_result, name="eval pool") as pool:
             got, tids = _climb_on_pool(plane, pool, "async", self.ANCHORS)
             deaths = pool.deaths

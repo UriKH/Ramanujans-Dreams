@@ -12,6 +12,7 @@ its current worker count, borrowed cores included) and the rest in a local FIFO:
   - ``_merged_results`` resolves a merge chain longer than the recursion limit (F8).
 """
 
+import functools
 import os
 import sys
 import time
@@ -150,12 +151,16 @@ class TestWindow:
 # Two worker deaths with a deep async frontier (review F2)
 # ---------------------------------------------------------------------------
 
-def _two_death_walk(args):
-    """Worker-side walk: rays (5, 1) and (40, 1) each kill their worker once (markers in RD_TEST_DEATH_DIR)."""
+def _two_death_walk(args, death_dir):
+    """Worker-side walk: rays (5, 1) and (40, 1) each kill their worker once (markers in ``death_dir``).
+
+    ``death_dir`` is bound with :func:`functools.partial` and travels with each task: an environment variable set by
+    the test is not seen by workers forked from a ``forkserver`` started earlier in the session (Linux).
+    """
     idx, direction, constant, cmf_id, shard_id, enc = args
     d = tuple(int(v) for v in direction.values())
     if d in ((5, 1), (40, 1)):
-        flag = os.path.join(os.environ["RD_TEST_DEATH_DIR"], f"died_{d[0]}")
+        flag = os.path.join(death_dir, f"died_{d[0]}")
         if not os.path.exists(flag):
             open(flag, "w").close()
             time.sleep(0.1)
@@ -168,8 +173,7 @@ def test_two_worker_deaths_isolate_only_the_window(plane, monkeypatch, tmp_path)
     """120 queued walks on a 4-worker resilient pool, two worker deaths: at most the window (2 × 4) of walks is run
     alone after the second death (not the whole frontier), and every request gets a result."""
     from dreamer.utils.resilient_pool import ResilientPool
-    monkeypatch.setenv("RD_TEST_DEATH_DIR", str(tmp_path))
-    monkeypatch.setattr(pe, "_pool_walk", _two_death_walk)
+    monkeypatch.setattr(pe, "_pool_walk", functools.partial(_two_death_walk, death_dir=str(tmp_path)))
     isolated = []
     orig = ResilientPool._run_isolated
 
