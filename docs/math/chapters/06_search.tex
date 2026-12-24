@@ -604,7 +604,7 @@ $\|\mathbf y\|$ times smaller than intended and the stall test compare a length 
 \end{remark}
 \impl{dreamer/search/methods/gradient_ascent/spsa_adam_ascent.py::HybridSPSASearch._apply_step}
 
-\subsection{Batched SPSA (\code{SPSA_MODE}\,=\,\code{'batched'}, the default)}
+\subsection{Batched SPSA (the default mode)}
 The loop above (\code{SPSA_MODE}\,=\,\code{'classic'}) walks one ray at a time, its first Adam step turns the
 direction by $\approx\eta\sqrt{\chsdflat}$ radians whatever $\hat g$ is (measured 0.4--1.15 rad on the six-dimensional
 Feynman kite), and it ends at the first unidentified ray: on the kite after 1--3 steps and 2--90 walks, below the best
