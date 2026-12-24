@@ -278,3 +278,47 @@ class TestBasinsAndReservoir:
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         assert land.batches[0] == 6
         assert m.diagnostics["seeds"][0] == _real(geom, geom.to_flatland(Position(dict(zip(syms, [1, 2, 2])))))
+
+
+class TestBatchedUpdate:
+    """SPSA_BATCHED_UPDATE: how the line-search direction is formed ('momentum' | 'adam' | 'ridge')."""
+
+    def test_unknown_update_raises(self, shard3, monkeypatch):
+        _cfg(monkeypatch, SPSA_BATCHED_UPDATE="adma")
+        with pytest.raises(ValueError, match="SPSA_BATCHED_UPDATE"):
+            _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+
+    @pytest.mark.parametrize("update", ["momentum", "adam", "ridge"])
+    def test_every_update_climbs_a_smooth_landscape(self, shard3, cmf3, monkeypatch, update):
+        """From a seed ~1 rad away every variant ends within 0.05 rad of the peak direction."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=geom.to_flatland(Position(dict(zip(geom.symbols, [2, 3, 4])))))
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[7, 0, 1]])
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=300, SPSA_BATCHED_UPDATE=update)
+        m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert _angle(_real(geom, m.best_trajectory), [2, 3, 4]) < 0.05
+
+    def test_adam_update_goes_through_adam(self, shard3, cmf3, monkeypatch):
+        """'adam' feeds the averaged gradient to the Adam optimizer (β1, β2, ε of the classic settings)."""
+        from dreamer.search.methods.gradient_ascent import optimizers
+        calls = []
+        orig = optimizers.Adam.step
+        monkeypatch.setattr(optimizers.Adam, "step", lambda self, g: calls.append(1) or orig(self, g))
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=[1, 2, 2])
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[7, 0, 1]])
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=60, SPSA_BATCHED_UPDATE="adam")
+        _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert len(calls) >= 2
+
+    def test_ridge_direction_is_the_principal_direction_of_the_best_rays(self):
+        """Unit directions spread along one great circle: the ridge direction is that circle's tangent (up to sign);
+        fewer than two rays give no direction."""
+        from dreamer.search.methods.gradient_ascent.spsa_batched import ridge_direction
+        ts = np.linspace(-0.3, 0.3, 7)
+        units = [np.array([np.cos(t), np.sin(t), 0.0]) for t in ts]
+        v = ridge_direction(units)
+        assert abs(abs(v[1]) - 1.0) < 1e-6 and abs(v[2]) < 1e-9
+        assert ridge_direction(units[:1]) is None
