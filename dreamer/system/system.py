@@ -37,6 +37,7 @@ from dreamer.utils.types import CMFData
 from dreamer.utils.logger import Logger
 from dreamer.utils.constants.constant import Constant
 from dreamer.configs.system import sys_config
+from dreamer.configs.analysis import analysis_identification_depth
 
 constant_type = Union[Constant, str]
 
@@ -463,7 +464,9 @@ class System:
                 case _:
                     raise TypeError(f'unknown analyzer type {analyzer}')
 
-        analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
+        # Every analyzer identifies at the analysis stage's depth (R85; default = the search's), restored after.
+        with analysis_identification_depth():
+            analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
         priorities = self.__compact_analysis_results(analyzers_results) if analyzers_results else {}
 
         # add unprioritized elements to the end

@@ -53,6 +53,16 @@ endgame, `config.search.ENABLE_MICRO_HILL_CLIMB`) that certifies the reported
 best trajectory is a true lattice local maximum. They are reproducible from
 `config.search.GLOBAL_SEED`.
 
+The micro-climb refines the shard's best trajectory and those tied with it to
+2 decimal places, at most `config.search.MICRO_CLIMB_MAX_TIES` of them (default
+50; 0 = all): the top ones by exact score, then shorter direction, then
+trajectory id. When the cap cuts a tie set, a `micro_climb_ties_capped` event
+(run log and run-monitor events) gives the number of ties, kept and cut, the
+kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
+walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
+maximum are merged and run the resolution-doubling probes (Phase B) once; the
+result is the same as climbing each tie on its own.
+
 Every searcher (also the hedgehog scan) then runs the **shard consolidation
 pass** (`searchers/shard_consolidation.py`; on by default, off with
 `config.search.CONSOLIDATE_SHARD_FORMS = False`): each identified trajectory is
@@ -94,7 +104,9 @@ Simulated Annealing — shard pFq_2_1_…, log-2: 412 evaluations → 150 reused
 `reused` = served from a stored row of an earlier run; `revisited` = computed
 earlier in this run (an optimiser came back to the same ray); `new` = walked now
 (`replacing stale rows` when a stored row's configuration fingerprint no longer
-matches); also `on a cached walk`, `failed`, `outside the cone` when non-zero.
+matches and the row was not identified deeper — a row from a deeper
+`identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (see `REQUIRED_DIGITS_AT`) counts as `reused`,
+see `utils/storage/attribute_fingerprints.py`); also `on a cached walk`, `failed`, `outside the cone` when non-zero.
 
 ### Attribute tiers
 

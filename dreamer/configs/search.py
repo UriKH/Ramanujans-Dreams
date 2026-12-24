@@ -340,6 +340,17 @@ class SearchConfig(Configurable):
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
     )
+    MICRO_CLIMB_MAX_TIES: int = field(
+        default=50,
+        metadata={"description": "Micro-hill-climb finalization: at most this many trajectories tied (to 2 dp) with "
+                  "a shard's best score are climbed per constant — the top ones by exact score, then shorter "
+                  "direction (SEARCH_TRAJ_NORM), then trajectory id; duplicates of a ray take no slot. A cut tie set "
+                  "emits a 'micro_climb_ties_capped' event (ties, kept, cut, kept score range, best cut score). "
+                  "0/None: climb every tie. Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
+                  "to 1038 ties (micro-climbs of 5-9 h) while its three big gains came from tie sets of 1, 4 and 5; "
+                  "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
+                  "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
+    )
 
     # ============================== Genetic search — parallelism ==============================
     GA_NUM_EVAL_WORKERS: int = field(
