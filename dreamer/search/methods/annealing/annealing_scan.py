@@ -282,6 +282,7 @@ class SimulatedAnnealingSearch(SearchMethod):
         #: Look-ahead counters of the last run (``None`` when disabled) — for
         #: diagnostics and tests.
         self.lookahead_stats = prefetcher.stats if prefetcher is not None else None
+        self._prefetcher = prefetcher
 
         # Run-monitor progress of this shard × constant.  SA has no fixed length: it
         # ends at the first exhausted budget — accepted moves (max_iters, or the move
@@ -425,14 +426,24 @@ class SimulatedAnnealingSearch(SearchMethod):
                     cur_z = cur_z * 2  # no GCD reduce
                     doubling_count += 1
 
-        if prefetcher is not None:
-            prefetcher.discard_all()          # unclaimed speculation: free it in the pool (audit 2026-12-24 #13)
+        self.discard_lookahead()              # unclaimed speculation: free it in the pool (audit 2026-12-24 #13)
         if end_reason is None:
             end_reason = "accepted_moves" if iter_left <= 0 else "temperature"
         monitoring.event("sa_end", f"annealing ended ({end_reason}) after {total_steps} steps",
                          constant=constant.name, reason=end_reason, steps=total_steps,
                          accepted=max_iters - iter_left, T=float(T), best=float(best_delta),
                          elapsed=time.time() - started_at)
+
+    def discard_lookahead(self) -> None:
+        """
+        Discard the speculative walks the last run still holds (:meth:`WalkPrefetcher.discard_all`): none will be
+        claimed once the run is over.  ``run`` calls it when it ends normally; the searcher calls it in a ``finally``,
+        so a run that raised frees them too (the shard's eval pool serves every constant, the micro-climb and the
+        consolidation pass).  Idempotent; no-op without a look-ahead.
+        """
+        prefetcher = getattr(self, "_prefetcher", None)
+        if prefetcher is not None:
+            prefetcher.discard_all()
 
     # ------------------------------------------------------------------
     # Internals

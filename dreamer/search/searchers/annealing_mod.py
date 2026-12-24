@@ -219,6 +219,7 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
                     Logger(str(e), Logger.Levels.warning).log()
                     continue
                 finally:
+                    method.discard_lookahead()    # also when the run raised: the pool serves the whole shard
                     log_eval_stats("Simulated Annealing", shard_id, const.name, stats,
                                    lookahead=getattr(method, "lookahead_stats", None))
 

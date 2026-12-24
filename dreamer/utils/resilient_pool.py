@@ -596,12 +596,17 @@ class ResilientPool:
 
     def in_flight(self) -> int:
         """
-        Tasks submitted and not yet finished (running or queued).
+        Tasks submitted and not yet finished (running or queued), also discarded tasks still running: they hold a
+        worker until they finish (see :meth:`_discard`).
         :return: Their number.
         """
-        return sum(
+        live = sum(
             1 for t in list(self._outstanding.values())
             if not t.done and not (t.future is not None and t.future.done())
+        )
+        return live + sum(
+            1 for seq, t in list(self._in_exec.items())
+            if seq not in self._outstanding and t.future is not None and not t.future.done()
         )
 
     def idle_slots(self) -> int:
@@ -1359,8 +1364,8 @@ class ResilientPool:
         """
         Forget *task* (see :meth:`ResilientResult.discard`): remove it from ``_outstanding`` and the pool's queue,
         cancel its future when the executor has not started it, and drop its result.  A running task stays in the
-        executor's set until it finishes (the ``workers + 1`` bound of :meth:`_pump` holds); it is not requeued after
-        a worker death (only ``_outstanding`` tasks are).  Without this, a handle dropped without ``get()`` kept its
+        executor's set until it finishes (the ``workers + 1`` bound of :meth:`_pump` holds) and counts as busy in
+        :meth:`in_flight`; it is not requeued after a worker death (only ``_outstanding`` tasks are).  Without this, a handle dropped without ``get()`` kept its
         task and result for the pool's whole life, and :meth:`in_flight` scanned it at every call (audit 2026-12-24
         #13: 60 of 60 kept, 12 MB, in ``repro_outstanding_leak.py``).
         :param task: The task.
