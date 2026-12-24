@@ -5,7 +5,10 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable
+from .configurable import Configurable, require_choice
+
+#: Allowed values of ``LLL_BACKEND`` (``dreamer.utils.identification.lattice.LLL_BACKENDS`` is this tuple).
+LLL_BACKEND_CHOICES: Tuple[str, ...] = ("flint", "fpylll")
 
 
 @dataclass
@@ -125,5 +128,13 @@ class IdentificationConfig(Configurable):
                   "lattice; the bases may differ, so a form can change in rare cases (parity: "
                   "context/investigations/search_speed/r89_parity)."},
     )
+
+    def validate(self) -> None:
+        """
+        Check the knobs whose bad values would otherwise fail only inside the identification workers.
+        :raises ValueError: For an ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES`.
+        """
+        require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
+
 
 identification_config: IdentificationConfig = IdentificationConfig()

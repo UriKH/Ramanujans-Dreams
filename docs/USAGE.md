@@ -282,6 +282,10 @@ Call `config.configure(...)` before `System(...).run()`. Settings that take a fu
 `NUM_TRAJECTORIES_FROM_DIM`) need a function defined at module level, not a `lambda`, because worker processes
 receive it by pickling.
 
+A mistyped or out-of-range value fails at once: `config.configure(...)` raises `ValueError` naming the setting, the
+bad value and the allowed values (and keeps the old value), and `System(...).run()` checks every setting again before
+its first stage, so a value set directly (`config.search.X = ...`) fails there too, not hours into a run.
+
 ### The settings you are most likely to change
 
 | Setting | Default | Meaning |
@@ -303,6 +307,7 @@ receive it by pickling.
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
+| `identification.LLL_BACKEND` | `'flint'` | LLL implementation: `'flint'` (python-flint, about 4× faster) or `'fpylll'` (the previous backend). Bases may differ, so a formula can change in rare cases; stored rows of either backend are reused. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
@@ -514,6 +519,8 @@ Every warning is also an event in `runs/<run id>/events.jsonl`.
 
 ### Errors that stop a run
 
+- **`ValueError: bad setting <category>.<KNOB> = …; allowed: …`.** A setting is mistyped or out of range (raised by
+  `config.configure` or at the start of `System.run`, before any work). Use one of the allowed values in the message.
 - **`SelectedSeedError`.** With `only_selected=True`, a seed cannot be walked (frozen start, frozen side, or an
   unwalkable type-2 seed). The message says what is wrong. Fix the seed, or run with `only_selected=False`.
 - **`ValueError` about `selected_shard_rays`.** The shard ray you gave also lies inside the wall, or points into a
