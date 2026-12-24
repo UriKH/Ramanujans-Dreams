@@ -108,7 +108,7 @@ it only by chance. With `'cells'` the level choice (`_choose_by_level`, after th
 Every form still goes through `_Search.accept` and the rest of the level choice, so the step only adds candidates; it
 cannot create a false form. CMF-independent (no lcm(1..kN) assumption, unlike `modular_lcm_factors`). `'off'` never
 enters the module. The knob (and `COMMON_FACTOR_LADDER`, the relation-weight ladder of step 5: low weights first,
-false = the level's weight only) is in `attribute_fingerprints.KEEP_STORED_KNOBS`: changing it does not recompute
+off by default: its stop is measured, not proved, safe; the level's weight only) is in `attribute_fingerprints.KEEP_STORED_KNOBS`: changing it does not recompute
 stored rows; they keep their form until an explicit rerun (`system.REUSE_POLICY = 'recompute'`). Study and
 measurements: `context/investigations/search_speed/r95_highgcd_forms/` (arm `lampc`).
 

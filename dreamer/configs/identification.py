@@ -163,12 +163,13 @@ class IdentificationConfig(Configurable):
     )
 
     COMMON_FACTOR_LADDER: bool = field(
-        default=True,
+        default=False,
         metadata={"description": "COMMON_FACTOR_SEARCH='cells': run each cell's relation LLL first at small weights "
                   "2r*(h+30) digits (h = 20, 80, 320, ..., at most the level's weight / 8), stopping at the first that "
-                  "returns an accepted form of the level, then at the level's weight (True, default: 3-70 % cheaper "
-                  "on fast-converging columns, the same delta on every compared row) | False: the level's weight only. "
-                  "Not part of the stored rows' fingerprint."},
+                  "returns an accepted form of the level, then at the level's weight (True: 3-70 % cheaper on "
+                  "fast-converging columns, the same delta on every compared row, but no proof that a stop never "
+                  "misses a better form) | False (default, user 2026-12-24: identification must not get worse in any "
+                  "way): the level's weight only. Not part of the stored rows' fingerprint."},
     )
 
     LLL_BACKEND: str = field(

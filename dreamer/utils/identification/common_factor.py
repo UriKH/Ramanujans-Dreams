@@ -556,7 +556,7 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
     return calls
 
 
-def cell_weights(weight: int, r: int, ladder: bool = True) -> List[int]:
+def cell_weights(weight: int, r: int, ladder: bool = False) -> List[int]:
     """
     The weights of one cell call: w_j = 2r·(h_j + 30) for h_j = 20, 80, 320, … (log10 of the largest height a form of
     Λ's level can have and still be among the short vectors of the 2r-dimensional relation lattice at w_j: a vector of
@@ -569,7 +569,11 @@ def cell_weights(weight: int, r: int, ladder: bool = True) -> List[int]:
     the single call.
     :param weight: The level's weight w.
     :param r: Λ's rank.
-    :param ladder: False — the level's weight only (``identification.COMMON_FACTOR_LADDER``).
+    :param ladder: False (default) — the level's weight only (``identification.COMMON_FACTOR_LADDER``).  The ladder's
+        stop is measured, not proved: a form of the level with a smaller reduced denominator but a larger height than
+        the one that stopped it can be invisible at the low weight and returned by the full call (no bound on its
+        reduced denominator exists below δ = 1: two forms holding D digits are forced to be the same fraction only when
+        Q_red·Q_red' < 10^D/2), so it is off unless asked for (the Zeus ladder on/off check, R99).
     :return: Ascending weights ending with ``weight``.
     """
     if not ladder:

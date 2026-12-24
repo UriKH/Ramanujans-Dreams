@@ -146,7 +146,7 @@ class IdentifySettings:
     #: congruence calls: same-level forms with a large gcd(P, Q), so a smaller reduced denominator and a better δ.
     common_factor_search: str = "off"
     #: The cells' relation-weight ladder (:func:`~dreamer.utils.identification.common_factor.cell_weights`).
-    common_factor_ladder: bool = True
+    common_factor_ladder: bool = False
     #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
     #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
     lll_backend: Optional[str] = None
