@@ -61,7 +61,7 @@ import sympy as sp
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification import significance as sg
 from dreamer.utils.identification.constants import worker_cache
-from dreamer.utils.identification.scoring import Form, FormScore, IntegerColumn, form_score, log10_int
+from dreamer.utils.identification.scoring import Form, FormScore, IntegerColumn, form_score, log10_int, pow10
 
 ColumnSource = Callable[[Sequence[int]], Dict[int, Optional[List[sp.Rational]]]]
 JointForm = Tuple[Tuple[int, ...], Tuple[Tuple[int, ...], ...]]     # (q, (p_1, …, p_m))
@@ -583,7 +583,7 @@ class _Search:
             e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, mem.value)
             H = max(abs(int(c)) for c in list(p) + list(q))
             P = max(int(s.digits), 0) + 100
-            if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=10 ** P):
+            if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=pow10(P)):
                 return None
             digits.append(s.digits)
             excess.append(e)
