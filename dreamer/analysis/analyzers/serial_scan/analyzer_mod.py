@@ -49,6 +49,7 @@ from dreamer.utils.schemes.module import CatchErrorInModule
 from dreamer.utils.constants.constant import Constant
 from dreamer.configs.system import sys_config
 from dreamer.configs import config
+from dreamer.configs.analysis import analysis_identification_depth
 from dreamer.extraction.shard import Shard
 from dreamer.utils.storage.trajectory_attributes import (
     TrajectoryAttributesHandler,
@@ -137,7 +138,20 @@ class AnalyzerModV1(AnalyzerModScheme):
         A shard whose planning fails is skipped with a warning (summarised at the end,
         with what is needed to rerun it); a failed walk is logged and not counted.
 
+        Every walk runs at the analysis stage's identification depth (``analysis.IDENTIFICATION_DEPTH_LADDER`` /
+        ``IDENTIFICATION_REQUIRED_DIGITS``, R85; default None = the search's depth, so the search reuses the rows),
+        applied by :func:`~dreamer.configs.analysis.analysis_identification_depth`
+        around the whole stage (pool workers start inside it) and restored afterwards.
+
         :return: ``{constant: [shards kept for it, best first]}`` (an empty list when none passed).
+        """
+        with analysis_identification_depth():
+            return self._execute()
+
+    def _execute(self) -> Dict[Constant, List[Searchable]]:
+        """
+        The body of :meth:`execute` (three phases), run at the analysis identification depth.
+        :return: ``{constant: [shards kept for it, best first]}``.
         """
         # Trajectory records normally share the search-results dir so the search
         # stage reuses them directly.  When STORE_TRAJECTORIES_SEPARATELY is set,

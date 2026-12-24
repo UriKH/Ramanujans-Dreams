@@ -25,9 +25,10 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    only if it passes, in order: structural checks (q·v ≠ 0, p ∦ q — by
    construction of :mod:`.lattice`), the rank safeguard (reject only *rational-limit* forms, rank[p; q; D] =
    rank D + 1), and significance (K·cap·M·10^−E < α).  Passing candidates are ranked as in step 7.
-6. **Required digits**: the form must hold ≥ ``required_digits`` at N; otherwise the next rung of the ladder (the
-   source continues the walk) — unless even a linear extension of its digit growth cannot reach them within the
-   ladder.  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted → unidentified with
+6. **Required digits**: the form must hold ≥ ``required_digits`` where ``required_digits_at`` counts them — at N
+   ("fit") or at the δ depth round(1.25·N) on the held-out column ("delta", R85; :func:`required_digits_depth`);
+   otherwise the next rung of the ladder (the source continues the walk) — unless even a linear extension of its digit
+   growth cannot reach them within the ladder.  No form at all → stop (deeper walks never rescued such trajectories); ladder exhausted → unidentified with
    reason "low precision identification" and no p, q or δ.  A held-out failure also continues to the next rung.
 7. **Choice, held-out check and δ.**  Default ``ranking="level"`` (scalar target, :func:`_choose_by_level`): every
    candidate is scored at N_δ = 1.25·N, a column it was not fitted to — it must gain digits, hold significantly for
@@ -90,7 +91,7 @@ class Reason(str, enum.Enum):
 class IdentifySettings:
     """
     Knobs of the pipeline (``search.IDENTIFY_*`` in the config).
-    :ivar required_digits: Digits the chosen form must hold at the fit depth.
+    :ivar required_digits: Digits the chosen form must hold where ``required_digits_at`` counts them.
     :ivar depth_ladder: Fit depths tried in order (the walk continues from one to the next).
     :ivar delta_depth_factor: Held-out depth / fit depth (δ is read at the held-out depth).
     :ivar alpha: Accepted probability of one false identification in the scope of ``lattices``.
@@ -101,6 +102,12 @@ class IdentifySettings:
     """
     required_digits: int = 1000
     depth_ladder: Tuple[int, ...] = (1000, 2000, 4000)
+    #: Where ``required_digits`` are counted (R85, user 2026-12-23: "if we meausre delta at 1000 than we should expect
+    #: at least 1000 digits"; "I approve you recommendation (read at 1000). [...] this method should be
+    #: configurable"): "fit" — at the fit depth N (the behaviour before R85; this dataclass's default) | "delta" — at
+    #: the δ depth round(``delta_depth_factor``·N), on the held-out column (the config default).  The LIReC engine reads
+    #: δ at N, so there both are N.  See :func:`required_digits_depth`, :func:`fit_depth_bar`.
+    required_digits_at: str = "fit"
     delta_depth_factor: float = 1.25
     alpha: float = 1e-6
     lattices: int = 10 ** 8
@@ -710,7 +717,7 @@ class _Search:
 
 
 def schedule(ic: IntegerColumn, ic_shallow: IntegerColumn, deps: Sequence[Sequence[int]], levels: Sequence[float],
-             settings: IdentifySettings) -> Tuple[List[int], int]:
+             settings: IdentifySettings, depth: Optional[int] = None) -> Tuple[List[int], int]:
     """
     The LLL weights of one fit depth and the window-step bound, derived from the lattice model (R43; user 2026-11-30:
     "should be mathematically derived instead of hard coded: weights in LLL").
@@ -722,8 +729,9 @@ def schedule(ic: IntegerColumn, ic_shallow: IntegerColumn, deps: Sequence[Sequen
     1.14–1.20, start ≈ the slower level + h + 5 digits.  Hence:
       * the column's own convergence digits (:func:`walk_correct_digits`): the column's direction converges at the
         slowest level ℓ₁, inside the slowest form's window (n·h, n/(n−1)·ℓ₁) — no fixed 30/100/300/1000 ladder;
-      * ``required_digits`` R: every form that can be accepted holds D ≥ R, so R < n/(n−1)·D is inside its window
-        unless a slower form also holds R digits — needed when the column's direction converges polynomially or
+      * the required digits at N, R (:func:`fit_depth_bar`: R itself, or R scaled from the δ depth to N minus the
+        digit margin when they are counted at the δ depth): every form that can be accepted holds D ≥ R at N, so
+        R < n/(n−1)·D is inside its window unless a slower form also holds R digits — needed when the column's direction converges polynomially or
         rotates while the form converges (its own digits then say nothing about the forms; big-shard row 86, 3F2
         row 28);
       * one rung per eigen level at its own digits ℓ_k, inside (ℓ_{k−1} + O(h), n/(n−1)·ℓ_k);
@@ -736,13 +744,15 @@ def schedule(ic: IntegerColumn, ic_shallow: IntegerColumn, deps: Sequence[Sequen
     :param ic_shallow: The column at the shallowest convergence depth.
     :param deps: The column's dependences.
     :param levels: The exact eigen digit levels at N (empty without eigen data).
-    :param settings: Pipeline settings (``digit_margin``).
+    :param settings: Pipeline settings (``digit_margin``, the required digits).
+    :param depth: The fit depth N (needed when the required digits are counted at the δ depth; None = R itself).
     :return: (weights, window-step bound).
     """
     m = settings.digit_margin
     s = walk_correct_digits(ic_shallow, ic)
     dep_levels = dependence_levels(ic, deps, m)
-    weights = [max(int(s), 1) if s else int(m), int(settings.required_digits)] + [int(lv) for lv in levels] + \
+    bar = settings.required_digits if depth is None else fit_depth_bar(settings, depth)
+    weights = [max(int(s), 1) if s else int(m), int(bar)] + [int(lv) for lv in levels] + \
         [int(lv + m) for lv in dep_levels]
     return sorted(set(weights)), (len(levels) if levels else ic.k) + len(dep_levels) + 1
 
@@ -852,11 +862,63 @@ def _certified_top_level(cand: _Candidate, search: "_Search", source: ColumnSour
     return min(range(len(u)), key=lambda k: abs(u[k] - per_step)) == len(u) - 1
 
 
+REQUIRED_DIGITS_AT = ("fit", "delta")
+
+
+def required_digits_depth(settings: IdentifySettings, depth: int) -> int:
+    """
+    The depth at which the required digits are counted for fit depth N (R85 scope 4).
+    :param settings: Pipeline settings (``required_digits_at``, ``delta_depth_factor``, ``engine``).
+    :param depth: The fit depth N.
+    :return: N for "fit" (and for the LIReC engine, which reads δ at N); round(``delta_depth_factor``·N) — the depth
+        the held-out column is walked to and δ read at — for "delta".
+    """
+    if settings.required_digits_at == "fit" or settings.engine == "lirec":
+        return int(depth)
+    return round(settings.delta_depth_factor * depth)
+
+
+def fit_depth_bar(settings: IdentifySettings, depth: int) -> float:
+    """
+    The digits a form must hold at the fit depth N to be a candidate for the required digits (R85 scope 4).
+
+    "fit": ``required_digits`` itself.  "delta": the bar R is counted at the δ depth N_δ (:func:`required_digits_depth`);
+    a genuine form's digits run on a line through the origin up to a constant offset of a few digits (the line rule,
+    ``line_margin``; ≤ 3.8 digits measured), so a form that will hold R at N_δ holds ≈ R·N/N_δ at N.  The bar is that
+    value minus ``digit_margin``: below it the form cannot hold R at N_δ (up to faster-than-linear growth, which the
+    next rung then sees), so the held-out walk is skipped and the ladder goes deeper, as in "fit" mode.  The bar only
+    decides whether the held-out column is worth walking and where the required-digits LLL weight sits (a form with
+    D digits at N lies in the LLL window (…, n/(n−1)·D); R itself is above it when R > n/(n−1)·R·N/N_δ); acceptance
+    is decided by the digits at N_δ.
+    :param settings: Pipeline settings.
+    :param depth: The fit depth N.
+    :return: The bar in digits at N.
+    """
+    counted = required_digits_depth(settings, depth)
+    if counted == depth:
+        return settings.required_digits
+    return max(settings.required_digits * depth / counted - settings.digit_margin, 0.0)
+
+
+def holds_required(settings: IdentifySettings, digits_fit: float, digits_held: Optional[float]) -> bool:
+    """
+    Whether a chosen form holds the required digits where they are counted.
+    :param settings: Pipeline settings.
+    :param digits_fit: Its (weakest member's) digits at the fit depth.
+    :param digits_held: Its (weakest member's) digits on the held-out column at the δ depth (None: not measured).
+    :return: True when it holds them.
+    """
+    if settings.required_digits_at == "delta" and settings.engine != "lirec":
+        return digits_held is not None and digits_held >= settings.required_digits
+    return digits_fit >= settings.required_digits
+
+
 def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: IdentifySettings) -> bool:
     """
     Whether the chosen form can still reach ``required_digits`` within the depth ladder: its digits grow at most
     linearly with depth (each step multiplies the error by a bounded factor; sub-exponential convergence grows
-    slower), so the slope between the shallowest checked depth and N, extended to the deepest rung, is an upper
+    slower), so the slope between the shallowest checked depth and N, extended to the depth where the deepest rung
+    counts the digits (:func:`required_digits_depth`: the deepest fit depth, or its δ depth), is an upper
     estimate — for every member (the weakest decides).  Saves the deeper walks of slow trajectories (e.g.
     Gompertz-class, ≈ 54 digits at 1000).
     :param winner: The chosen (or strongest) candidate.
@@ -864,16 +926,20 @@ def _can_reach(winner: _Candidate, search: "_Search", cols, depths, settings: Id
     :param cols: depth → integer column of the checked depths.
     :param depths: The checked depths, ascending.
     :param settings: Pipeline settings.
-    :return: False when even that estimate stays below the required digits.
+    :return: False when even that estimate stays below the required digits, and always at the deepest rung (no deeper
+        walk is left: the digits measured there are final, so the reason is ``low precision``).
     """
     shallow, n = depths[0], max(depths)
+    if n >= max(settings.depth_ladder):
+        return False
     reach = math.inf
     for mem, form, d_n in zip(search.members, winner.forms, winner.member_digits):
         s_low = score(cols[shallow], form, mem.expr, 2 * max(int(d_n), 1) + 100)
         if s_low is None:
             continue
         slope = (d_n - s_low.digits) / (n - shallow)
-        reach = min(reach, d_n + max(slope, 0.0) * (max(settings.depth_ladder) - n))
+        last = required_digits_depth(settings, max(settings.depth_ladder))
+        reach = min(reach, d_n + max(slope, 0.0) * (last - n))
     return reach >= settings.required_digits
 
 
@@ -1315,7 +1381,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     LLL results go through"; 2026-12-05, choice A: "Do A" — the highest δ, so a row's δ never drops).  A form enters
     only if, on THESE columns, it passes the structural checks, the rank safeguard and significance at the fit depth
     (which charges for the coefficient size: a form with hundreds of digits cannot hold on a column of a few thousand),
-    holds the required digits, passes the held-out gain and significance at 1.25N and the line rule, and converges
+    holds the required digits (at N or at 1.25N, ``required_digits_at``), passes the held-out gain and significance at 1.25N and the line rule, and converges
     (0.9N, 0.95N, N−1, N).  Then the highest δ at 1.25N (path-independent :func:`reported_score`), ties to the smallest
     height, then a fixed order.  No walk; no LLL call when ``dependences`` is given.  The cheap checks run first: the
     gcd behind δ only for forms that passed them.  Scalar targets only.
@@ -1327,7 +1393,8 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     :param eigen: Exact levels (pFq, Meijer-G): only caps the dependence ladder when ``dependences`` is None.
     :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
     :raises ValueError: For a joint (mapping) target.
-    :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed).
+    :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed:
+        ``LOW_PRECISION`` when only the digits were short, ``HELD_OUT_FAILED`` when a candidate failed another check).
     """
     members = _members(constant)
     if len(members) != 1:
@@ -1342,28 +1409,37 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     search = _Search(ic, members, deps, settings)
     for p, q in forms:
         search.accept((tuple(int(x) for x in q), (tuple(int(x) for x in p),)), 2 * settings.required_digits + 100)
-    ready = [c for c in search.seen.values() if c.digits >= settings.required_digits]
+    bar = fit_depth_bar(settings, depth)
+    ready = [c for c in search.seen.values() if c.digits >= bar]
     if not ready:
         return Identification(Reason.LOW_PRECISION, dependences=deps)
     mem = members[0]
     best = None                                          # (key, candidate, held-out digits)
+    held_failed = False          # a candidate failed a check other than the digits (held-out, line rule, convergence)
     for c in ready:
         h = _held_scores(ic_held, c, members, settings, with_delta=False)
         if h is None:
+            held_failed = True
+            continue
+        if not holds_required(settings, c.digits, h.digits):
             continue
         tol = line_tolerance(settings, c.forms[0])
         if tol is not None and h.deficit > tol:
+            held_failed = True
             continue
         if not form_converges(ics, c.forms[0], settings.limit_diff_bound):
+            held_failed = True
             continue
         s = reported_score(ic_held, c.forms[0], mem.expr, h.digits, with_delta=True)
         if s is None or s.delta is None:
+            held_failed = True
             continue
         key = (-s.delta, _height(c), _flat(c))
         if best is None or key < best[0]:
             best = (key, c, h.digits)
     if best is None:
-        return Identification(Reason.HELD_OUT_FAILED, dependences=deps)
+        short = settings.required_digits_at == "delta" and not held_failed
+        return Identification(Reason.LOW_PRECISION if short else Reason.HELD_OUT_FAILED, dependences=deps)
     _, win, held_digits = best
     win = _exact_canonical(search, win, list(ics.values()) + [ic_held])
     q, ps = win.joint
@@ -1611,6 +1687,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         raise ValueError(f"unknown identification engine {settings.engine!r} (use 'lll' or 'lirec')")
     if settings.ranking not in ("level", "excess", "digits", "held_out_digits", "delta"):
         raise ValueError(f"unknown ranking {settings.ranking!r}")
+    if settings.required_digits_at not in REQUIRED_DIGITS_AT:
+        raise ValueError(f"unknown required_digits_at {settings.required_digits_at!r} (use 'fit' or 'delta')")
     members = _members(constant)
     if any(mem.expr.is_rational for mem in members):
         return Identification(Reason.RATIONAL_TARGET)
@@ -1631,7 +1709,8 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             p, q = f
             start.append((tuple(int(x) for x in q), (tuple(int(x) for x in p),)))
     if settings.engine == "lirec" and not joint:
-        return _identify_lirec(source, members, start, settings, eigen)
+        # The LIReC engine reads δ on the fit column: the δ depth is N, so the digits are counted there in both modes.
+        return _identify_lirec(source, members, start, dataclasses.replace(settings, required_digits_at="fit"), eigen)
     lattices, best_seen, last_failure = 0, None, None
     for depth in settings.depth_ladder:
         depths = sorted({round(f * depth) for f in settings.convergence_fractions} | {depth - 1, depth})
@@ -1652,7 +1731,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         top = levels[-1] if levels else None
         # The derived schedule (R43): the column's own digits, one rung per eigen level, one weight above every
         # dependence level; window steps from the forms found (:func:`schedule`, :func:`step_margin`).
-        weights, search.step_bound = schedule(ic, ics[depths[0]], deps, levels, settings)
+        weights, search.step_bound = schedule(ic, ics[depths[0]], deps, levels, settings, depth=depth)
         rungs = [int(lv) for lv in levels]
         cached = [c for c in (search.accept(f, 2 * settings.required_digits) for f in start) if c is not None]
         first = max(cached, key=search.rank_key) if cached else None
@@ -1676,12 +1755,14 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         if best is None:
             return Identification(Reason.NO_FORM, lattices=lattices, dependences=deps, vanishing_entries=vanishing,
                                   best_digits=best_seen)
+        bar = fit_depth_bar(settings, depth)
         if settings.ranking == "level" and not joint:
             most = max(search.seen.values(), key=lambda c: c.digits)
             best_seen = most.digits
-            if most.digits < settings.required_digits:
-                # No form holds the required digits yet: deeper (from the strongest form), or "low precision" when
-                # even a linear extension cannot reach them — before any held-out walk (Gompertz-class trajectories).
+            if most.digits < bar:
+                # No form holds the required digits yet (at N, or the fit-depth bar of the δ depth's digits): deeper
+                # (from the strongest form), or "low precision" when even a linear extension cannot reach them —
+                # before any held-out walk (Gompertz-class trajectories).
                 start = [most.joint]
                 if not _can_reach(most, search, ics, depths, settings):
                     return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
@@ -1713,7 +1794,7 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             note = ("faster eigen level within the margin (unresolved at this depth)"
                     if eigen is not None and _faster_level_unresolved(h.digits / d_depth, eigen.unit_levels, depth,
                                                                       settings.digit_margin) else None)
-            if best.digits < settings.required_digits:
+            if not holds_required(settings, best.digits, h.digits):
                 start = [best.joint]
                 if not _can_reach(best, search, ics, depths, settings):
                     return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
@@ -1730,12 +1811,12 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
         winner = ranked[0]
         best_seen = winner.digits
         # Choose the form first, then check its accuracy (every member ≥ required digits): a candidate tuned to the
-        # fit depth may hold the required digits there while the genuine form does not yet (issue 8).
+        # fit depth may hold the required digits there while the genuine form does not yet (issue 8).  Counted at the
+        # δ depth, the fit-depth bar selects the candidates here and the held-out digits decide below.
         if held_ranking:
-            ready = [c for c in ranked if c.digits >= settings.required_digits]
+            ready = [c for c in ranked if c.digits >= bar]
         else:
-            ready = [c for c in ranked if c.digits >= settings.required_digits] if winner.digits >= \
-                settings.required_digits else []
+            ready = [c for c in ranked if c.digits >= bar] if winner.digits >= bar else []
         if not ready:
             start = [winner.joint]                # next rung: continue from this form (P4)
             if not _can_reach(winner, search, ics, depths, settings):
@@ -1767,6 +1848,17 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
             last_failure = Reason.HELD_OUT_FAILED
             start = [winner.joint]
             continue
+        enough = [t for t in passed if holds_required(settings, t[1].digits, t[0][0])]
+        if not enough:
+            # Counted at the δ depth: the chosen form (held-out ranking: the one with the most held-out digits) is
+            # short there — deeper, or "low precision" when even a linear extension cannot reach them.
+            short = max(passed, key=lambda t: t[0][0])[1]
+            start = [short.joint]
+            if not _can_reach(short, search, ics, depths, settings):
+                return Identification(Reason.LOW_PRECISION, lattices=lattices, best_digits=best_seen,
+                                      dependences=deps, vanishing_entries=vanishing)
+            continue
+        passed = enough
         if settings.ranking == "held_out_digits":
             (digits_held, delta, deficit), best = max(passed, key=lambda t: t[0][0])
         elif settings.ranking == "delta":

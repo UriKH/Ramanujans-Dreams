@@ -916,9 +916,12 @@ class TestSearchProducer:
 # ---------------------------------------------------------------------------
 
 def _write_cached_rows(path, shard, pairs, delta=1.0):
-    """Write a fresh identified Tier-1 row for constant e for each of *pairs* to *path*."""
+    """Write a fresh identified Tier-1 row for constant e for each of *pairs* to *path* — fresh for the analysis stage:
+    the fingerprint is taken at the analysis identification depth (R85; the analysis recomputes rows of another
+    depth)."""
+    from dreamer.configs.analysis import analysis_identification_depth
     _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(shard)
-    with open(path, "w") as fout:
+    with open(path, "w") as fout, analysis_identification_depth():
         for traj_p, start_p in pairs:
             tid = derive_trajectory_id(shard_id, shard.cmf_name, enc_str,
                                        tuple(int(v) for v in start_p.values()), tuple(int(v) for v in traj_p.values()))

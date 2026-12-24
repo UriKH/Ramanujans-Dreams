@@ -57,6 +57,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config.analysis, "NUM_TRAJECTORIES_FROM_DIM", lambda d: 12)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     monkeypatch.setattr(config.analysis, "IDENTIFY_THRESHOLD", -1)
+    # Analysis at the search depth (R85: analysis depth knobs None), so its rows carry the search's Tier-1 fingerprint
+    # and the seeding of analysis rows is tested; at the default (lower) analysis depth the search recomputes them
+    # (tests/test_stage_depth.py).
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_DEPTH_LADDER", None)
+    monkeypatch.setattr(config.analysis, "IDENTIFICATION_REQUIRED_DIGITS", None)
     monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
     monkeypatch.setattr(sys_config, "EXPORT_CMFS", None)
     monkeypatch.setattr(sys_config, "REUSE_POLICY", "strict")
