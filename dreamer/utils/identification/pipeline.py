@@ -234,8 +234,10 @@ class Identification:
 
 def _max_digits_bound(column: IntegerColumn, form: Form) -> float:
     """
-    A precision above which a form's error must be resolved: digits ≤ (1 + μ)·log10 Q with μ < 3 for the constants
-    RD targets (irrationality measures are below 3.6 where known), Q ≤ |q·a|.  Used only to stop precision escalation.
+    A precision cap for resolving a form's error: 4·log10 Q + 100 digits, Q ≤ |q·a|, i.e. a form is assumed to hold at
+    most (1 + μ)·log10 Q digits with μ = 3 (δ ≤ 3).  This is a convention, not a proved bound: the known upper bounds
+    of irrationality measures are larger (μ(π) ≤ 7.10, μ(ζ(3)) ≤ 5.51), so the cap binds only for a form with δ > 3,
+    never seen in RD.  Used only to stop precision escalation.
     :param column: The column as integers.
     :param form: (p, q).
     :return: 4·log10 max(|q·a|, 2) + 100 digits.

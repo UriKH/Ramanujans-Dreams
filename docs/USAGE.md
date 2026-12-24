@@ -354,6 +354,8 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
 | `search.MICRO_CLIMB_MAX_TIES` | `50` | Micro-climb: at most this many rays tied with a shard's best score are climbed (`0`/`None` = all; a cut is reported as a `micro_climb_ties_capped` event). A negative value is an error. |
 | `search.MICRO_CLIMB_SCHEDULE` | `'async'` | How the tied climbs share the eval pool: `'async'` (each climb steps as soon as its own walks return) or `'rounds'` (every round waits for its slowest walk). Same results, only the wall time differs. Any other value is an error. |
+| `search.MICRO_CLIMB_TIE_BAND` | `0.01` | Micro-climb: a ray is tied with the shard's best when its score is ≥ best − band (inclusive; a number ≥ 0 in the objective's units, `0` = equal scores only). `None` = round to `MICRO_CLIMB_TIE_DECIMALS` instead. A bad value is an error. |
+| `search.MICRO_CLIMB_TIE_DECIMALS` | `2` | Micro-climb, only with `MICRO_CLIMB_TIE_BAND = None`: tied = the score rounds to the best's value at this many decimals (an int ≥ 0; `2` = the rule before R94). |
 | `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
 | `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
@@ -474,6 +476,18 @@ folder name). Without it the resumed run draws a new id and recomputes everythin
   stored shards instead of extracting again.
 - *Analysis:* set `system.EXPORT_ANALYSIS_PRIORITIES` in the first run. Next time leave out `analyzers=`, and the
   stored ranking is used.
+
+**Re-running old results with new settings.** Some settings are not part of a stored row's fingerprint, so
+`'strict'` keeps stored rows when you change them:
+
+- `identification.COMMON_FACTOR_SEARCH` and `identification.COMMON_FACTOR_LADDER` (`KEEP_STORED_KNOBS`): a stored
+  row keeps the form it was identified with. Only rows computed from now on use the new value.
+- `identification.LLL_BACKEND` (`EXEMPT_KNOBS`): rows of both backends are treated as valid.
+
+To recompute such rows, use a fresh result folder, or `system.REUSE_POLICY = 'recompute'`. A `'recompute'` run tells
+its own rows from earlier ones by `system.RUN_ID`. To resume a stopped `'recompute'` run, set `RUN_ID` to the id it
+logged at its start; otherwise everything is computed again. This needs PR #99 (`fix/audit-recompute-resume`).
+Before that PR, every `System.run` draws a new id and a `'recompute'` run cannot resume.
 
 ---
 
