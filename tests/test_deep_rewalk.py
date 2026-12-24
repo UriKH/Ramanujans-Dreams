@@ -678,6 +678,19 @@ class TestShardRewalkState:
     def _rows(self):
         return {tid: bc[self.C] for tid, bc in _merged(self.path).items() if self.C in bc}
 
+    def test_patches_are_not_glued_onto_a_torn_last_line(self):
+        """A torn last line (a killed earlier run) is cut before the deep re-walk appends its patch lines (R102 #15)."""
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        with open(self.path, "a") as fh:
+            fh.write('{"trajectory_id": "cmf__s1__torn", "con')               # no newline: a cut write
+        (d,) = self._run(1000.0)
+        assert d["status"] == "rewalked"
+        lines = self.path.read_text().splitlines()
+        assert all(json.loads(line) for line in lines)                            # every line is one JSON row
+        assert any("deep_delta" in json.loads(line) for line in lines)
+
     def test_stale_and_orphan_rows_are_not_finalists(self):
         self._filler()
         self._append(dict(_row("cmf__s1__stale", 0.40, const=self.C, direction=(9, 1)), stale=True),
