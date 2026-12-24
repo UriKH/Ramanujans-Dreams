@@ -408,6 +408,14 @@ class ResilientResult:
         """
         return self._pool._resolve(self._task, timeout)
 
+    def discard(self) -> None:
+        """
+        Give the result up (speculation the caller will never claim): the pool drops the task and its result, and a
+        task not started yet never runs; one already running finishes in its worker and its result is dropped.
+        Idempotent; do not call :meth:`get` afterwards.
+        """
+        self._pool._discard(self._task)
+
 
 class ResilientPool:
     """
@@ -1346,6 +1354,35 @@ class ResilientPool:
             else:                                # nothing in the executor (cannot normally happen): poll
                 time.sleep(0.01)
             self._dirty = True                   # a waiter wakes before the future's done-callback has run
+
+    def _discard(self, task: _Task) -> None:
+        """
+        Forget *task* (see :meth:`ResilientResult.discard`): remove it from ``_outstanding`` and the pool's queue,
+        cancel its future when the executor has not started it, and drop its result.  A running task stays in the
+        executor's set until it finishes (the ``workers + 1`` bound of :meth:`_pump` holds); it is not requeued after
+        a worker death (only ``_outstanding`` tasks are).  Without this, a handle dropped without ``get()`` kept its
+        task and result for the pool's whole life, and :meth:`in_flight` scanned it at every call (audit 2026-12-24
+        #13: 60 of 60 kept, 12 MB, in ``repro_outstanding_leak.py``).
+        :param task: The task.
+        """
+        with self._lock:
+            if self._outstanding.pop(task.seq, None) is None and task.future is None:
+                task.result = None
+                return                                   # already resolved or discarded
+            if any(seq == task.seq for seq, _t in self._heap):
+                self._heap = [e for e in self._heap if e[0] != task.seq]
+                heapq.heapify(self._heap)
+            f = task.future
+            if f is not None:
+                if f.cancel():
+                    self._in_exec.pop(task.seq, None)
+                    task.future = None
+                elif f.done():
+                    self._clear_marker(task)
+                    self._in_exec.pop(task.seq, None)
+                    task.future = None
+            task.result = None
+            task.done = True
 
     # ------------------------------------------------------------------
     # multiprocessing.Pool-compatible API

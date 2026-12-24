@@ -425,6 +425,8 @@ class SimulatedAnnealingSearch(SearchMethod):
                     cur_z = cur_z * 2  # no GCD reduce
                     doubling_count += 1
 
+        if prefetcher is not None:
+            prefetcher.discard_all()          # unclaimed speculation: free it in the pool (audit 2026-12-24 #13)
         if end_reason is None:
             end_reason = "accepted_moves" if iter_left <= 0 else "temperature"
         monitoring.event("sa_end", f"annealing ended ({end_reason}) after {total_steps} steps",

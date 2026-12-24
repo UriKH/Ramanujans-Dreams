@@ -175,7 +175,10 @@ class WalkPrefetcher:
     :func:`evaluate_batch` commits a parked walk exactly like a fresh one, at the
     moment (and in the order) it is requested, so the optimiser's decisions, the
     JSONL rows and the ``seen`` cache are the same as without speculation.
-    Speculation that is never requested is simply discarded.
+    Speculation that is never requested is discarded — also from the pool
+    (:func:`_discard`: ``ResilientPool`` would otherwise keep every unclaimed
+    task and its walk payload for the whole shard): when it is evicted, and,
+    through :meth:`discard_all`, when the method run ends.
 
     Capacity: walks are submitted only into **idle** workers — the pool's
     current worker limit minus *every* task in flight (the step's own walks and
@@ -285,6 +288,14 @@ class WalkPrefetcher:
         self._gen += 1
         self._evict()
 
+    def discard_all(self) -> None:
+        """
+        Discard every walk still held (finished or not): the optimiser's run is over, so none will be claimed.
+        """
+        for res, _gen in self._entries.values():
+            _discard(res)
+        self._entries.clear()
+
     def speculate(self, groups: Sequence[Sequence]) -> int:
         """
         Start walks of *groups* (in order, most likely first) in idle workers.
@@ -330,7 +341,7 @@ class WalkPrefetcher:
             if gen < self._gen - self.max_age and res.ready()
         ]
         for tid in stale:
-            del self._entries[tid]
+            _discard(self._entries.pop(tid)[0])
         self.stats["dropped"] += len(stale)
 
 
@@ -715,6 +726,18 @@ parallel_micro_climb`).
                 wait(interval)
             else:
                 time.sleep(interval)
+
+
+def _discard(res) -> None:
+    """
+    Give up an unclaimed pool result: ``discard()`` when the handle has it (:class:`ResilientPool` results: the pool
+    drops the task and its payload), else nothing (other pools: a finished ``multiprocessing.Pool`` result is no longer
+    held by its pool).
+    :param res: The ``AsyncResult``-like handle.
+    """
+    discard = getattr(res, "discard", None)
+    if callable(discard):
+        discard()
 
 
 def _speculate(prefetcher: "WalkPrefetcher", speculate, partial: list) -> None:
