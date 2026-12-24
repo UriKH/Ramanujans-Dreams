@@ -2,9 +2,12 @@
 System-wide configuration (``config.system``): constants of the run, export directories, the optimisation
 objective, attribute reuse, and the core / memory budget of every process pool.
 """
-from .configurable import Configurable, require_number
+from .configurable import Configurable, require_number, _bad
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+
+#: Allowed values of ``REUSE_POLICY``, compared lower-case (``attribute_fingerprints.REUSE_POLICIES`` is this tuple).
+REUSE_POLICY_CHOICES: Tuple[str, ...] = ("strict", "keep", "recompute")
 
 
 @dataclass
@@ -288,9 +291,14 @@ class SystemConfig(Configurable):
 
     def validate(self) -> None:
         """
-        Check the elastic-core timing knobs (R23) here, not inside a shard's pool.
-        :raises ValueError: For ``POOL_BORROW_INTERVAL_S`` or ``POOL_BORROW_IDLE_S`` not a number >= 0.
+        Check the elastic-core timing knobs (R23) here, not inside a shard's pool, and ``REUSE_POLICY`` here, not at
+        every shard's planning (a typo there failed every shard and the run still exited 0).
+        :raises ValueError: For ``POOL_BORROW_INTERVAL_S`` or ``POOL_BORROW_IDLE_S`` not a number >= 0, or
+            ``REUSE_POLICY`` not a str in :data:`REUSE_POLICY_CHOICES` (any case).
         """
+        if not isinstance(self.REUSE_POLICY, str) or self.REUSE_POLICY.lower() not in REUSE_POLICY_CHOICES:
+            raise _bad("system", "REUSE_POLICY", self.REUSE_POLICY,
+                       "one of " + ", ".join(repr(a) for a in REUSE_POLICY_CHOICES) + " (any case)")
         require_number("system", "POOL_BORROW_INTERVAL_S", self.POOL_BORROW_INTERVAL_S, minimum=0)
         require_number("system", "POOL_BORROW_IDLE_S", self.POOL_BORROW_IDLE_S, minimum=0)
 
