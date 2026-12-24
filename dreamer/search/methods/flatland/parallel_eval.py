@@ -553,16 +553,19 @@ class AsyncRayEvaluator:
     Works with any pool that has ``apply_async`` returning ``ready()`` / ``get()`` handles.  With
     :class:`~dreamer.utils.resilient_pool.ResilientPool` handles it sleeps on their futures (no polling); a worker
     death wakes the wait, and the handle's ``get()`` runs the pool's recovery (resubmission, smaller pool, or the
-    ``on_death`` result — a failed walk).
+    ``on_death`` result — a failed walk).  When none of its walks has a future (all in the pool's own queue) it
+    blocks on the oldest walk's ``get()``, which also recovers a broken executor.
 
     **Window.**  At most ``window × workers`` walks are on the pool at once (the pool's ``_window``, default 2, times
     its current worker count ``_processes``, which includes cores an elastic pool borrowed, R23); the others wait in
     a local FIFO and go to the pool, in request order, as walks finish (read again at every top-up, so a pool that
     grows gets more).  The pool's own queue is FIFO and always holds about ``workers`` waiting walks while the local
     FIFO is not empty, so the walks start in the same order as with no window: the schedule, results and rows do not
-    change.  It bounds what a worker death exposes (``ResilientPool`` blames every unfinished task of a broken
-    executor and runs a task blamed twice alone; with the whole frontier on the pool, two deaths ran hundreds of
-    walks one by one — parallelism review F2) and the cost of :meth:`wait`.  Elastic pools still see more walks
+    change.  It bounds the cost of :meth:`wait` and what a worker death exposes: a death recovers and requeues every
+    walk on the pool, and when a death leaves no start marker ``ResilientPool`` blames every task its broken
+    executor held (at most workers + 1) and runs a task blamed twice alone — before the start markers it blamed
+    every unfinished task, and with the whole frontier on the pool two deaths ran hundreds of walks one by one
+    (parallelism review F2).  Elastic pools still see more walks
     queued than workers, which is what makes them borrow.  A pool that tells no worker count gets every walk at once.
 
     Rows are committed in completion order (by submission order among walks that finish together); the
@@ -676,7 +679,10 @@ parallel_micro_climb`).
         if not ready:
             on_pool = {t: v for t, v in self._flying.items() if v[0] is not None}
             handles = [v[0] for v in on_pool.values()]
-            if not _wait_any(handles):
+            # No future to sleep on: with ResilientPool handles the walks wait in the pool's own queue, maybe behind
+            # a broken executor that only get() recovers (review 2026-12-24, N1), so block on the oldest walk's
+            # get() below; only handles of other pools (no ``_task``) are polled.
+            if not _wait_any(handles) and all(getattr(h, "_task", None) is None for h in handles):
                 self._poll(handles)
             ready = self._ready() or [min(on_pool, key=lambda t: on_pool[t][1])]
         out = []

@@ -395,6 +395,41 @@ def _ctx(shard, geom, sink):
                 seen_trajectories={}, handler_cache={})
 
 
+class _QueuedHandle:
+    """A ``ResilientResult`` of a task still in the pool's own queue while the executor is broken: no future, and
+    ``ready()`` stays False until ``get()`` runs the recovery (a pool without the #82 ``ready`` fix)."""
+
+    class _T:
+        future = None
+
+    def __init__(self, value):
+        self._task = self._T()
+        self._value = value
+        self.gets = 0
+
+    def ready(self):
+        return False
+
+    def get(self, timeout=None):
+        self.gets += 1
+        return self._value
+
+
+class BrokenQueuePool:
+    """Eval-pool double whose executor broke while every walk waits in the pool's queue (review 2026-12-24, N1)."""
+
+    _processes = 2
+    _window = 2
+
+    def __init__(self):
+        self.handles = []
+
+    def apply_async(self, fn, args):
+        h = _QueuedHandle(fn(*args))
+        self.handles.append(h)
+        return h
+
+
 class TestAsyncRayEvaluator:
     def test_in_flight_requests_join_one_walk(self, plane, monkeypatch):
         """Two requests of the same ray (also as different vectors: z and 2z) while it is walking: one walk, one
@@ -447,6 +482,26 @@ class TestAsyncRayEvaluator:
         assert ctx_a["seen_trajectories"].keys() == ctx_b["seen_trajectories"].keys()
         assert sorted(d.trajectory_id for _, _, d in sink_a) == sorted(d.trajectory_id for _, _, d in sink_b)
         pool.close()
+
+    def test_wait_recovers_when_no_walk_has_a_future(self, plane, monkeypatch):
+        """Review 2026-12-24, N1: the pool's executor broke while all walks wait in the pool's own queue (no future;
+        ``ready()`` never turns True on a pool without the #82 fix).  ``wait()`` calls ``get()`` on the oldest walk —
+        the pool's recovery — instead of polling ``ready()`` for ever."""
+        geom = FlatlandGeometry(plane)
+        delta = _ray_landscape()
+        monkeypatch.setattr(pe, "_pool_walk", _stub_walk_factory(plane, delta))
+        pool = BrokenQueuePool()
+        ev = pe.AsyncRayEvaluator(_ctx(plane, geom, []), pool)
+        k1, _ = ev.submit(np.array([3, 1]))
+        k2, _ = ev.submit(np.array([1, 4]))
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=ev.wait()), daemon=True)
+        t.start()
+        t.join(20)
+        assert not t.is_alive(), "wait() polled ready() for ever"
+        assert out["r"] == [(k1, (delta((3, 1)), True))]          # the oldest walk, through its get()
+        assert pool.handles[0].gets == 1
+        assert ev.wait() == [(k2, (delta((1, 4)), True))] and ev.pending() == 0
 
     def test_serial_without_pool(self, plane, monkeypatch):
         """``pool=None``: every request is evaluated in-process at once (nothing pending)."""

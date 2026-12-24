@@ -15,7 +15,12 @@ which *notices* a dead worker (``BrokenProcessPool``), and recovers:
    submission order.  Nothing is lost.
 2. **Isolate a poison task.**  Each death marks the tasks that were running as
    suspects — only those: a worker leaves a start marker (a file named after the
-   task) while it runs a task, so tasks that were merely queued are not blamed.  A task suspected twice is run **alone** in a fresh single-worker
+   task) while it runs a task, so tasks that were merely queued are not blamed.
+   The marker stays until the pool has the result (pickling it is covered).
+   A death outside that window (while arguments are unpickled, in the
+   initializer, or with no marker written) leaves no marker:
+   then every task the executor held (at most ``workers + 1``) is a suspect, so a
+   task that kills its worker there is still isolated.  A task suspected twice is run **alone** in a fresh single-worker
    process; if it kills that worker too, it is reported through the caller's
    ``on_death`` hook (e.g. a ``TaskError`` "worker died — probably out of
    memory") and the run continues.  Without ``on_death`` a
@@ -28,7 +33,9 @@ which *notices* a dead worker (``BrokenProcessPool``), and recovers:
    whenever the owner waits (``get``, ``ready``, ``imap``).  A task the executor
    holds cannot be taken back (it is marked running once it is in its call
    queue), so a shrink or a worker death concerns at most ``workers + 1`` tasks,
-   however many ``apply_async`` queued.
+   however many ``apply_async`` queued.  A background thread refills the
+   executor as tasks finish (also while the owner does serial work), except under
+   ``fork``.
 
 Every recovery is logged as a warning naming the worker count and the task.
 
@@ -43,6 +50,7 @@ from __future__ import annotations
 
 import heapq
 import os
+import sys
 import threading
 import time
 import weakref
@@ -93,6 +101,10 @@ def _guarded_init(initializer, initargs, monitor_dir=None):
         _INIT_ERROR = traceback.format_exc()
 
 
+#: Suffix of a start marker whose task returned and whose result the pool has not collected yet.
+_DONE = ".done"
+
+
 def _measured_call(fn, args, mark=None):
     """Run ``fn(*args)`` in a worker; return ``(value, peak RSS in MB, seconds)``.
 
@@ -100,38 +112,49 @@ def _measured_call(fn, args, mark=None):
     decisions need — a walk's memory is mostly released after the task, so the
     worker's *current* RSS would hide it.
 
-    While the task runs, the file *mark* exists (created at the start, removed when
-    the task returns or raises): after a worker death the files left over name the
-    tasks that were really running on the broken executor (``ResilientPool._recover``).
+    While the task runs, the file *mark* exists (created at the start); when the
+    task returns or raises it is renamed to ``<mark>.done``, which the pool removes
+    once it has the result (``ResilientPool._resolve``), so the window also covers
+    pickling and sending the result back.  After a worker death the files left over
+    name the tasks that were really running on the broken executor
+    (``ResilientPool._recover``).  A marker that cannot be written (ENOSPC, EMFILE)
+    does not fail the task; the fourth item of the result says so.
 
     :param fn: The task function.
     :param args: Its arguments.
     :param mark: Start-marker path, or ``None``.
     :raises WorkerInitError: When this worker's initializer failed.
-    :return: ``(fn(*args), peak RSS of the worker in MB, run time in seconds)``.
+    :return: ``(fn(*args), peak RSS of the worker in MB, run time in seconds, marked)``; *marked* is whether the
+        marker was written (``None`` without one).
     """
     import resource
     import sys as _sys
     if _INIT_ERROR is not None:
         raise WorkerInitError(f"worker initializer failed:\n{_INIT_ERROR}")
+    marked = None
     if mark:
         try:
             open(mark, "w").close()
+            marked = True
         except OSError:
             mark = None
+            marked = False
     started = time.perf_counter()
     try:
         value = fn(*args)
     finally:
         if mark:
             try:
-                os.unlink(mark)
+                os.replace(mark, mark + _DONE)
             except OSError:
-                pass
+                try:
+                    os.unlink(mark)
+                except OSError:
+                    pass
     seconds = time.perf_counter() - started
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_mb = peak / (2**20 if _sys.platform == "darwin" else 1024)
-    return value, peak_mb, seconds
+    return value, peak_mb, seconds, marked
 
 
 def _retire_worker() -> int:
@@ -187,12 +210,23 @@ def _worker_loop(call_queue, result_queue, initializer, initargs, max_tasks=None
             return
 
 
-def _retire_supported() -> bool:
+#: CPython versions whose ``_process_worker`` :func:`_worker_loop` was compared with, ``[low, high)``: 3.11 and
+#: 3.12 (3.12.15 is the rama env and Zeus).  3.14 restructured the module; widen only after comparing the loop.
+_RETIRE_VERSIONS = ((3, 11), (3, 13))
+
+
+def _retire_supported(version=None) -> bool:
     """
-    :return: Whether this Python's executor internals match :func:`_worker_loop` (CPython 3.11+).
+    :param version: A ``sys.version_info``-like tuple (default: this interpreter's).
+    :return: Whether :func:`_worker_loop` may stand in for this Python's worker loop: a compared CPython version
+        (:data:`_RETIRE_VERSIONS`) whose executor internals have the expected names.  Otherwise borrowed workers are
+        not retired one by one (no idle give-back; cores go back on close, shrink or death).
     """
     import inspect
     from concurrent.futures import process as cfp
+    v = tuple(sys.version_info[:2] if version is None else tuple(version)[:2])
+    if not (_RETIRE_VERSIONS[0] <= v < _RETIRE_VERSIONS[1]):
+        return False
     try:
         return (hasattr(cfp, "_ExceptionWithTraceback") and hasattr(cfp, "_base")
                 and "exit_pid" in inspect.signature(cfp._sendback_result).parameters
@@ -317,6 +351,15 @@ class _Task:
         self.gen = -1                    # executor generation the current future belongs to
 
 
+def _remove_tree(path: str) -> None:
+    """
+    Remove a directory tree, ignoring errors (the marker directory's finalizer).
+    :param path: The directory.
+    """
+    import shutil
+    shutil.rmtree(path, ignore_errors=True)
+
+
 class ResilientResult:
     """``AsyncResult``-like handle returned by :meth:`ResilientPool.apply_async`."""
 
@@ -425,7 +468,7 @@ class ResilientPool:
         self._last_resize = 0.0
         self._completed_since_resize = 0
         self._submitted_since_check = 0
-        #: Reentrant lock over the pool's state: the owner thread and the idle-return thread (elastic pools).
+        #: Reentrant lock over the pool's state: the owner thread and the background thread.
         self._lock = threading.RLock()
         self._heap: List[tuple] = []          # (seq, task): submitted, not yet handed to the executor
         self._in_exec: Dict[int, _Task] = {}  # handed to the current executor and not finished
@@ -436,12 +479,18 @@ class ResilientPool:
         self._retiring: List[Any] = []        # futures of _retire_worker tasks (borrowed workers leaving)
         self._low_since: Optional[float] = None
         self._mark_dir = self._make_mark_dir()
+        # Remove the marker directory also when the pool is never closed (garbage collection, interpreter exit).
+        self._mark_cleanup = (weakref.finalize(self, _remove_tree, self._mark_dir) if self._mark_dir else None)
+        self.marker_failures = 0                     # tasks whose start marker could not be written
         self._reporter = elastic_cores.installed()   # a shard process of an elastic run: report worker pids
         self._reported: frozenset = frozenset()
-        self._idle_stop: Optional[threading.Event] = None
+        self._solo: Optional[ProcessPoolExecutor] = None      # the executor of a task run alone (_run_isolated)
+        self._retire_ctimes: Dict[int, Optional[float]] = {}  # pid -> start time of the workers when retiring began
+        self._wake = threading.Event()               # set when an executor future finishes (background refill)
+        self._bg_stop: Optional[threading.Event] = None
         self._executor = self._new_executor(self._processes)
-        if self._elastic is not None and _RETIRE_SUPPORTED:
-            self._start_idle_watch()
+        if self._executor._mp_context.get_start_method() != "fork":
+            self._start_background()
         from dreamer.utils import monitoring
         from dreamer.utils.logger import Logger
         self._monitor_handle = monitoring.register_pool(self)
@@ -595,8 +644,10 @@ class ResilientPool:
             self._check_memory()
 
     def _note_done(self, _future) -> None:
-        """Executor callback (its manager thread): a future finished, so the next pump prunes."""
+        """Executor callback (its manager thread): a future finished, so the next pump prunes, and the background
+        thread refills the executor."""
         self._dirty = True
+        self._wake.set()
 
     def _prune(self) -> None:
         """Drop finished tasks from the executor's set (only after a future finished); notice a broken executor."""
@@ -642,20 +693,29 @@ class ResilientPool:
                 _seq, t = heapq.heappop(self._heap)
                 try:
                     self._submit(t)
-                except BrokenProcessPool:
+                except (BrokenProcessPool, RuntimeError) as exc:   # broken, or shut down: keep the task queued
                     t.future = None
                     self._in_exec.pop(t.seq, None)
                     heapq.heappush(self._heap, (t.seq, t))
-                    self._broken_seen = True
+                    if isinstance(exc, BrokenProcessPool):
+                        self._broken_seen = True
                     return
+            self._report_workers()           # e.g. a replacement for a recycled worker (max_tasks_per_child)
         finally:
             self._pumping = False
 
     def _poll(self) -> None:
-        """A non-blocking wait point (``ready``): pump, borrow if due."""
+        """A wait point that does not wait (``ready``): pump, borrow if due, and recover a broken executor as ``get``
+        does — a task in the pool's own queue has no future that could tell the caller of the death, so without the
+        recovery a caller that waits through ``ready()`` alone would wait for ever (review 2026-12-24, N1).  A
+        recovery may run a twice-suspected task alone, which blocks until it ends."""
         with self._lock:
-            if not self._closed or self._heap:
-                self._pump(borrow=not self._closed)
+            if self._closed and not self._heap:
+                return
+            self._pump(borrow=not self._closed)
+            if self._executor_broken() and self._outstanding:
+                self._recover()
+                self._pump(borrow=False)
 
     def _report_workers(self) -> None:
         """In a shard process of an elastic run, tell the run's scheduler this pool's worker pids (on change), so it
@@ -663,6 +723,8 @@ class ResilientPool:
         if self._reporter is None:
             return
         pids = frozenset(getattr(self._executor, "_processes", None) or {})
+        if self._solo is not None:
+            pids |= frozenset(getattr(self._solo, "_processes", None) or {})
         if pids == self._reported:
             return
         self._reported = pids
@@ -788,32 +850,60 @@ class ResilientPool:
             self._elastic.give_back(self.borrowed)
             self.borrowed = 0
 
-    def _start_idle_watch(self) -> None:
-        """Start the daemon thread that returns borrowed cores of an idle pool (:meth:`_idle_tick`); it holds only a
-        weak reference, so it ends with the pool."""
+    #: Most seconds between two background ticks (worker-pid reports, idle give-back) when no task finishes.
+    _BACKGROUND_TICK_S = 0.25
+
+    def _start_background(self) -> None:
+        """Start the pool's daemon thread (not under ``fork``, where a thread would be one more across ``fork`` and
+        borrowing is impossible).  It wakes when an executor future finishes (or every ``_BACKGROUND_TICK_S``) and,
+        holding the lock (:meth:`_background_tick`):
+
+        * refills the executor from the pool's own queue, so ``workers`` tasks keep running while the owner does
+          serial work between results (review 2026-12-24, N4) — the same hand-over as at the owner's wait points, in
+          submission order, so results and their order do not change;
+        * reports worker pids that changed (e.g. a replacement for a recycled worker; N3);
+        * returns borrowed cores of an idle elastic pool (:meth:`_idle_tick`).
+
+        It holds only a weak reference, so it ends with the pool.
+        """
         ref = weakref.ref(self)
-        stop = self._idle_stop = threading.Event()
+        stop = self._bg_stop = threading.Event()
+        wake = self._wake
 
         def run() -> None:
-            """Every ~quarter of ``POOL_BORROW_IDLE_S`` (0.05–1 s), tick the pool unless its owner holds the lock."""
+            """Tick on every finished future, at least every ``_BACKGROUND_TICK_S`` (a quarter of
+            ``POOL_BORROW_IDLE_S`` when smaller, >= 0.05 s)."""
             from dreamer.configs import config
             while True:
                 idle = float(getattr(config.system, "POOL_BORROW_IDLE_S", 10.0) or 0.0)
-                if stop.wait(min(1.0, max(0.05, idle / 4))):
+                tick = min(self_tick, max(0.05, idle / 4)) if idle > 0 else self_tick
+                wake.wait(tick)
+                wake.clear()
+                if stop.is_set():
                     return
                 pool = ref()
                 if pool is None:
                     return
-                if pool._lock.acquire(blocking=False):
+                if pool._lock.acquire(timeout=0.2):      # the owner may hold it (recovery): try again later
                     try:
-                        pool._idle_tick()
-                    except Exception:            # never let the watcher die on a transient error
+                        pool._background_tick()
+                    except Exception:            # never let the thread die on a transient error
                         pass
                     finally:
                         pool._lock.release()
                 del pool
 
-        threading.Thread(target=run, name=f"{self._name}-idle-return", daemon=True).start()
+        self_tick = self._BACKGROUND_TICK_S
+        threading.Thread(target=run, name=f"{self._name}-background", daemon=True).start()
+
+    def _background_tick(self) -> None:
+        """One tick of the background thread (call with the lock held): refill, report pids, idle give-back."""
+        if self._closed and not self._heap:
+            return
+        self._pump(borrow=False)
+        self._report_workers()
+        if self._elastic is not None and _RETIRE_SUPPORTED:
+            self._idle_tick()
 
     def _idle_tick(self) -> None:
         """Return the borrowed cores once at most ``requested`` tasks were unfinished for ``POOL_BORROW_IDLE_S``
@@ -852,6 +942,9 @@ class ResilientPool:
         with lock:                       # no worker is started between reading the count and lowering the limit
             ex._max_workers = target
             live = len(ex._processes)
+            pids = list(ex._processes)
+        from dreamer.utils.elastic_cores import _create_time
+        self._retire_ctimes = {pid: _create_time(pid) for pid in pids}   # tells a retired worker from a reused pid
         self._processes = target
         retire = max(0, min(n, live - target))
         futures = []
@@ -877,7 +970,14 @@ class ResilientPool:
 
     def _advance_retire(self) -> None:
         """Give back the core of every retired worker that has exited (a retire task that failed — broken executor
-        — is dropped: the recovery gives back everything)."""
+        — is dropped: the recovery gives back everything).
+
+        A worker has exited when the executor no longer lists it **and** that very process is gone: CPython's
+        manager thread pops the worker *before* it joins it, so the pid alone can still name a worker that is
+        exiting.  The start time recorded when retiring began tells that worker from a later process that reused
+        its pid (:func:`~dreamer.utils.elastic_cores.worker_alive`), so a reused pid never keeps a core.
+        """
+        from dreamer.utils.elastic_cores import worker_alive
         ex = self._executor
         keep = []
         for f in self._retiring:
@@ -887,7 +987,7 @@ class ResilientPool:
             if f.cancelled() or f.exception() is not None:
                 continue
             pid = f.result()
-            if pid in (getattr(ex, "_processes", None) or {}) or not _pid_gone(pid):
+            if pid in (getattr(ex, "_processes", None) or {}) or worker_alive(pid, self._retire_ctimes.get(pid)):
                 keep.append(f)           # replied, not yet exited
                 continue
             if self.borrowed > 0:
@@ -994,6 +1094,7 @@ class ResilientPool:
         procs = list((getattr(old, "_processes", None) or {}).values())
         old.shutdown(wait=True)          # running tasks complete; their futures keep the results
         await_exit(procs)
+        self._take_markers()             # a worker that died in the drain left one: no blame for its requeued task
         self._give_back_all()            # only now: the workers that used the borrowed cores are gone
         self._processes = workers
         self._gen += 1
@@ -1004,10 +1105,40 @@ class ResilientPool:
         self._completed_since_resize = 0
         self._report_workers()
 
+    def _clear_marker(self, task: _Task) -> None:
+        """
+        Remove *task*'s ``.done`` marker once its result is collected (see :func:`_measured_call`).
+        :param task: The task.
+        """
+        if self._mark_dir:
+            try:
+                os.unlink(os.path.join(self._mark_dir, str(task.seq) + _DONE))
+            except OSError:
+                pass
+
+    def _note_marker_failure(self, task: _Task) -> None:
+        """
+        Count a task whose start marker could not be written (it ran normally); the first one per pool logs a
+        warning: a death of such a task falls back to blaming every task the executor held.
+        :param task: The task.
+        """
+        self.marker_failures += 1
+        if self.marker_failures > 1:
+            return
+        from dreamer.utils.logger import Logger
+        Logger.event(
+            "pool_marker_failed",
+            f"[{self._name}] task {task.seq} could not write its start marker in {self._mark_dir} (disk full or "
+            f"too many open files?); a worker death then blames every task on the executor",
+            Logger.Levels.warning, pool=self._name, task=task.seq, mark_dir=self._mark_dir,
+        )
+
     def _take_markers(self) -> Optional[set]:
         """
         Read and clear the start markers (call only when no worker of the executor is alive).
-        :return: Sequence numbers of the tasks that had started and not returned, or ``None`` (no marker directory).
+        :return: Sequence numbers of the tasks that had started and whose result the pool has not collected (still
+            running, or returned and their result not received), or ``None`` (no marker directory).  The caller
+            keeps only unfinished tasks.
         """
         if not self._mark_dir:
             return None
@@ -1018,7 +1149,7 @@ class ResilientPool:
         started = set()
         for name in names:
             try:
-                started.add(int(name))
+                started.add(int(name[:-len(_DONE)] if name.endswith(_DONE) else name))
             except ValueError:
                 continue
             try:
@@ -1030,9 +1161,14 @@ class ResilientPool:
     def _recover(self) -> None:
         """A worker died: blame the tasks that were running, restart smaller, and requeue every unfinished task.
 
-        Only tasks whose start marker is left over (they had started on the broken executor and not returned) are
-        suspects; tasks still queued are requeued without blame.  (Called after ``BrokenProcessPool``, when the
+        Only tasks whose start marker is left over (they had started on the broken executor and their result did not
+        arrive) are suspects; tasks still queued are requeued without blame.  (Called after ``BrokenProcessPool``, when the
         executor has already failed every pending future, so the futures cannot tell which tasks were running.)
+        When the markers name no unfinished task — a death outside the marker window: while arguments were
+        unpickled, in the worker initializer, or with a marker that could not be written —
+        every unfinished task the broken executor held is a suspect (at most ``workers + 1``: the small executor
+        queue), as before the markers; otherwise such a poison task would be requeued after every death for ever
+        (review 2026-12-24, N2).
         Tasks that finished before the death keep their results.  The borrowed cores go back once the broken
         executor's workers are gone.
         """
@@ -1048,6 +1184,9 @@ class ResilientPool:
                              if not t.done and t.future is not None and t.gen == self._gen
                              and not _finished(t.future)), key=lambda t: t.seq)
         suspects = unfinished if started is None else [t for t in unfinished if t.seq in started]
+        blame = "all" if started is None else "marker"
+        if not suspects and unfinished:
+            suspects, blame = unfinished, "executor"     # no marker names a task: blame what the executor held
         for t in suspects:
             t.suspicions += 1
         self._give_back_all()            # memory trouble: hold no spare cores
@@ -1059,7 +1198,7 @@ class ResilientPool:
             f"task(s)",
             Logger.Levels.warning,
             pool=self._name, workers=self._processes, unfinished=len(unfinished) + len(self._heap),
-            suspects=[t.seq for t in suspects],
+            suspects=[t.seq for t in suspects], blame=blame,
         )
         self._gen += 1
         self._in_exec = {}
@@ -1087,8 +1226,11 @@ class ResilientPool:
             Logger.Levels.warning, pool=self._name, task=task.seq,
         )
         solo = self._new_executor(1)
+        self._solo = solo
         try:
-            task.result = solo.submit(_measured_call, task.fn, task.args).result()[0]
+            future = solo.submit(_measured_call, task.fn, task.args)
+            self._report_workers()               # the solo worker is the one most likely to be OOM-killed
+            task.result = future.result()[0]
         except BrokenProcessPool:
             Logger.event(
                 "task_lost",
@@ -1102,6 +1244,8 @@ class ResilientPool:
             task.result = self._on_death(task.fn, task.args)
         finally:
             solo.shutdown(wait=True, cancel_futures=True)
+            self._solo = None
+            self._report_workers()
         task.done = True
         task.future = None
 
@@ -1128,10 +1272,16 @@ class ResilientPool:
                         heapq.heappush(self._heap, (task.seq, task))
                         continue
                     try:
-                        value, peak_mb, seconds = f.result()
+                        value, peak_mb, seconds, marked = f.result()
                     except BrokenProcessPool:
                         self._recover()
                         continue
+                    except BaseException:
+                        self._clear_marker(task)     # the task's own exception: it is the caller's
+                        raise
+                    self._clear_marker(task)
+                    if marked is False:
+                        self._note_marker_failure(task)
                     task.result = value
                     task.done = True
                     self._in_exec.pop(task.seq, None)
@@ -1239,19 +1389,19 @@ class ResilientPool:
                 yield r.get()
 
     def _retire(self) -> None:
-        """Leave the run monitor's pool list (once), stop the idle-return thread, give back borrowed cores (the
+        """Leave the run monitor's pool list (once), stop the background thread, give back borrowed cores (the
         workers are gone by now), withdraw the reported worker pids, and remove the marker directory."""
-        if self._idle_stop is not None:
-            self._idle_stop.set()
+        if self._bg_stop is not None:
+            self._bg_stop.set()
+            self._wake.set()
         with self._lock:
             self._give_back_all()
             self._retiring = []
         if self._reporter is not None and self._reported:
             self._reported = frozenset()
             self._reporter.note_workers(id(self), ())
-        if self._mark_dir:
-            import shutil
-            shutil.rmtree(self._mark_dir, ignore_errors=True)
+        if self._mark_cleanup is not None:
+            self._mark_cleanup()                 # removes the directory (once)
             self._mark_dir = None
         handle = getattr(self, "_monitor_handle", None)
         if handle is not None:
