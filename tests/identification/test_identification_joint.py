@@ -75,11 +75,15 @@ class TestRealJointCases:
         return _joint_handler(target, *case)
 
     def test_case_b_with_the_lirec_engine(self, monkeypatch):
-        """LIReC engine: case B's forms (q = 6·e3) and joint δ 0.016405 at the held-out depth."""
+        """LIReC engine: case B's forms (q = 6·e3) and joint δ 0.016405 at the fit depth 1000 (the LIReC engine reads δ
+        at the fit depth).  The ladder (1000, 2000, 4000) and 1000 digits — the defaults before R85 — are set explicitly
+        so the known answer of the proof of concept stays checked (0.016794 at the R85 default fit depth 800)."""
         from dreamer.configs import config
         from dreamer.utils.constants.ready_made_consts import joint, zeta
         from test_joint_delta import CASE_B
         monkeypatch.setattr(config.identification, "ENGINE", "lirec")
+        monkeypatch.setattr(config.identification, "DEPTH_LADDER", (1000, 2000, 4000))
+        monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 1000)
         h = self._handler(joint(zeta(3), zeta(4)), CASE_B)
         f = h.joint_forms()
         assert f is not None

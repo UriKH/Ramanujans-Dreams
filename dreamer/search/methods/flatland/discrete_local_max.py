@@ -18,6 +18,9 @@ the discrete local maximum.  Neighbours are cone-filtered (``A·v ≤ 0``) so in
 shards are never walked, and the batch is optionally evaluated across a per-shard
 process pool.  Running it as the final step of an ascent guarantees the method
 returns a genuine ±1 local max — the honest "the resolution is exhausted" stop.
+
+:func:`parallel_micro_climb` runs many climbs together and merges climbs that
+reach the same ±1 local maximum, so their Phase B runs once (same result).
 """
 
 import math
@@ -366,7 +369,7 @@ class _Climb:
     prunes only that climb's Phase-B re-probes.
     """
 
-    __slots__ = ("center", "delta", "phase", "visited", "done")
+    __slots__ = ("center", "delta", "phase", "visited", "done", "leader", "merge_key")
 
     def __init__(self, center: np.ndarray, delta: float):
         """
@@ -379,6 +382,55 @@ class _Climb:
         self.phase = "A"
         self.visited: Set[Tuple[int, ...]] = set()
         self.done = False
+        # Set when the climb is merged into an earlier climb at the same Phase-B
+        # center (see parallel_micro_climb): the index of that climb and the merge key.
+        self.leader: Optional[int] = None
+        self.merge_key: Optional[Tuple[Tuple[int, ...], float]] = None
+
+
+def _phase_b_key(c: _Climb) -> Tuple[Tuple[int, ...], float]:
+    """
+    What a climb's whole future depends on once it enters Phase B: its primitive center and its score.
+
+    The fan (:func:`resolution_probe_rays`) is built from ``reduce_to_primitive(center)`` and every later decision
+    compares against ``delta``, so two climbs with the same key make the same moves from here on (proof in
+    :func:`parallel_micro_climb`).
+
+    :param c: A climb that has just entered Phase B.
+    :return: ``(primitive flatland center as an int tuple, delta)``.
+    """
+    center = reduce_to_primitive(np.asarray(c.center, dtype=np.int64))
+    return tuple(int(v) for v in center), float(c.delta)
+
+
+def _merged_results(climbs: List[_Climb]) -> List[Tuple[np.ndarray, float]]:
+    """
+    Final ``(z, delta)`` per climb, resolving merged climbs through their leaders.
+
+    A merged climb ends where its leader ends.  The one exception is a leader that never moved after the merge
+    (its final primitive center and score are the merge key): then the climb ends on its *own* center vector,
+    which can be a multiple of the leader's (same ray), exactly as its unmerged climb would have stopped there.
+    Leader chains have no cycles (the score strictly increases along a climb), and are resolved with a memo.
+
+    :param climbs: All climbs of :func:`parallel_micro_climb`, every one done.
+    :return: ``(z, delta)`` per climb, in input order.
+    """
+    memo: dict = {}
+
+    def resolve(i: int) -> Tuple[np.ndarray, float]:
+        if i in memo:
+            return memo[i]
+        c = climbs[i]
+        if c.leader is None:
+            out = (c.center, c.delta)
+        else:
+            lz, ld = resolve(c.leader)
+            lkey = (tuple(int(v) for v in reduce_to_primitive(np.asarray(lz, dtype=np.int64))), float(ld))
+            out = (c.center, c.delta) if lkey == c.merge_key else (lz, ld)
+        memo[i] = out
+        return out
+
+    return [resolve(i) for i in range(len(climbs))]
 
 
 def _advance_climb(
@@ -433,6 +485,7 @@ def parallel_micro_climb(
     traj_norm: str,
     improve_threshold: float,
     pool=None,
+    merge_converged: bool = True,
 ) -> List[Tuple[np.ndarray, float]]:
     """
     Micro-climb many anchors concurrently — one saturated batch per round.
@@ -449,6 +502,31 @@ def parallel_micro_climb(
     time), keeping every core busy.  :func:`evaluate_batch` de-duplicates shared rays
     by trajectory id, so a ray on several climbs' frontiers is still walked once.
 
+    **Merging climbs that meet** (``merge_converged``).  Whenever a climb enters Phase B — after its first Phase A
+    or after re-certifying a Phase-B improver — at a center whose key ``(primitive center, δ)`` an earlier climb
+    already entered Phase B with (an earlier round, or the same round and a lower index), it stops and is
+    *merged*: its result is that earlier climb's (the *leader's*) result.  So Phase B runs once per distinct
+    local maximum instead of once per tie that reaches it.  The result equals the unmerged one, anchor by anchor:
+
+    1. From Phase-B entry on, a climb's moves depend only on its key and on its ``visited`` set.  The fan is built
+       from ``reduce_to_primitive(center)`` (the same rays, in the same order, for both climbs); a move goes to
+       a fan ray, then Phase A runs from that same vector; every comparison is against ``δ``.  δ is a function of
+       the ray (the evaluator walks the primitive ray and caches the result by trajectory id).
+    2. ``visited`` only removes rays from the fan, and a removed ray is never an improver: a climb's ``δ`` only
+       increases, and every ray in its ``visited`` scored at most its center δ of that time plus
+       ``improve_threshold`` (otherwise the climb would have moved to it or to a better ray).  The fan's first
+       strict improver over the running best (the move rule) is therefore the same with or without those rays,
+       and an empty fan stops the climb just as a fan without improvers does.
+    3. Hence the merged climb would have made exactly the leader's moves from the merge point: it ends where the
+       leader ends.  If the leader never moves again, the climb would have stopped at once, on its own center
+       vector (it may be a multiple of the leader's, the same ray), which is what it keeps
+       (:func:`_merged_results`).
+
+    Which climb leads depends only on the climbs' rounds and indices, and the result does not depend on the
+    leader at all, so determinism and order independence are kept.  Merging saves Phase-B fan construction and
+    the (cached) evaluations of the merged climbs; it saves no walk, because the shared walk cache already walks
+    each ray once.  ``merge_converged=False`` keeps the unmerged schedule (for tests and comparison).
+
     :param anchors: iterable of ``(z, delta)`` start points (identified, in-cone).
     :param geom: flatland geometry (cone filter + norm + real mapping).
     :param eval_ctx: evaluation context for :func:`evaluate_neighbours`.
@@ -456,11 +534,16 @@ def parallel_micro_climb(
     :param traj_norm: norm used for the length cap (``SEARCH_TRAJ_NORM``).
     :param improve_threshold: minimum δ gain for a move/ray to count as better.
     :param pool: optional per-shard process pool for the batched walks.
+    :param merge_converged: merge climbs that enter Phase B at the same center and score (default ``True``;
+        never changes the result).
     :return: refined ``(z, delta)`` per anchor, aligned with *anchors*.
     """
     from dreamer.utils import monitoring
     node = monitoring.progress()          # the caller's "micro-climb shard … " node, if any
     climbs = [_Climb(z, delta) for z, delta in anchors]
+    index_of = {id(c): i for i, c in enumerate(climbs)}
+    # (primitive center, δ) -> index of the first climb that entered Phase B there.
+    phase_b_leaders: dict = {}
     rounds = 0
     while True:
         batch: List[np.ndarray] = []
@@ -477,10 +560,21 @@ def parallel_micro_climb(
         if not plan:                       # every climb has converged
             break
         results = evaluate_neighbours(batch, eval_ctx, pool) if batch else []
+        entered_b: List[int] = []
         for c, start, cands in plan:
+            was_a = c.phase == "A"
             _advance_climb(c, cands, results[start:start + len(cands)], geom, improve_threshold)
+            if was_a and c.phase == "B":
+                entered_b.append(index_of[id(c)])
+        if merge_converged:
+            for i in entered_b:                       # input order: the lowest index leads a same-round tie
+                c = climbs[i]
+                key = _phase_b_key(c)
+                leader = phase_b_leaders.setdefault(key, i)
+                if leader != i:
+                    c.leader, c.merge_key, c.done = leader, key, True
         rounds += 1
         node.set(done=sum(1 for c in climbs if c.done))       # climbs converged / anchors
         node.metric(round=rounds, active=sum(1 for c in climbs if not c.done),
                     best=max((c.delta for c in climbs), default=None), batch=len(batch))
-    return [(c.center, c.delta) for c in climbs]
+    return _merged_results(climbs)
