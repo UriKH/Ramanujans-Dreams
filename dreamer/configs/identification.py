@@ -5,7 +5,17 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+import math
+from numbers import Real
+
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints, _bad
+
+#: Allowed values of ``ENGINE`` (``dreamer.utils.identification.pipeline.ENGINES`` is this tuple).
+ENGINE_CHOICES: Tuple[str, ...] = ("lll", "lirec")
+#: Allowed values of ``RANKING`` (``dreamer.utils.identification.pipeline.RANKINGS`` is this tuple).
+RANKING_CHOICES: Tuple[str, ...] = ("level", "excess", "digits", "held_out_digits", "delta")
+#: Allowed values of ``EIGEN`` (read by ``TrajectoryAttributes`` for the exact eigen data).
+EIGEN_CHOICES: Tuple[str, ...] = ("auto", "off", "force")
 
 #: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
 REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
@@ -188,8 +198,21 @@ class IdentificationConfig(Configurable):
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
             not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
             ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), ``COMMON_FACTOR_SEARCH`` outside
-            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95).
+            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95), ``ENGINE``,
+            ``RANKING`` or ``EIGEN`` outside :data:`ENGINE_CHOICES` / :data:`RANKING_CHOICES` / :data:`EIGEN_CHOICES`,
+            ``MODULAR_LCM_FACTORS`` not a tuple (or list) of positive ints, or ``DELTA_DEPTH_FACTOR`` not a number
+            > 1 (the delta depth must lie beyond the fit depth: the held-out column; audit R102 #10).
         """
+        require_choice("identification", "ENGINE", self.ENGINE, ENGINE_CHOICES)
+        require_choice("identification", "RANKING", self.RANKING, RANKING_CHOICES)
+        require_choice("identification", "EIGEN", self.EIGEN, EIGEN_CHOICES)
+        factors = self.MODULAR_LCM_FACTORS
+        if not isinstance(factors, (tuple, list)) or not all(
+                isinstance(k, int) and not isinstance(k, bool) and k > 0 for k in factors):
+            raise _bad("identification", "MODULAR_LCM_FACTORS", factors, "a tuple of positive ints (() = off)")
+        f = self.DELTA_DEPTH_FACTOR
+        if isinstance(f, bool) or not isinstance(f, Real) or math.isnan(float(f)) or not f > 1:
+            raise _bad("identification", "DELTA_DEPTH_FACTOR", f, "a number > 1")
         require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)

@@ -93,8 +93,9 @@ class System:
 
     def run(self, constants: Optional[List[str | Constant] | str | Constant] = None):
         """
-        Run the whole pipeline for the given constants, inside the live run monitor (``monitor.ENABLED``). Sets a
-        fresh ``system.RUN_ID`` first.
+        Run the whole pipeline for the given constants, inside the live run monitor (``monitor.ENABLED``). Uses
+        ``system.RUN_ID`` when it is set (resuming a ``REUSE_POLICY='recompute'`` run), else draws a fresh one for
+        this run only (reset to None afterwards); the run id is logged at the start.
         :param constants: A constant or constant name, or a list of them; when empty or None, the names in
             ``system.CONSTANTS`` are used.
         :raises ValueError: When a constant name is not registered, or a setting is out of range (checked first,
@@ -104,11 +105,28 @@ class System:
         for warning in _config.validate():
             Logger(warning, Logger.Levels.warning).log()
         Logger.start_run()
-        # Fresh run id: REUSE_POLICY='recompute' uses it to ignore earlier runs'
-        # rows (it is part of every attribute fingerprint under that policy).
+        # Run id: REUSE_POLICY='recompute' uses it to ignore earlier runs' rows (it is part of every
+        # attribute fingerprint under that policy). A user-set id is kept, so a crashed 'recompute'
+        # run resumes by setting the same RUN_ID; a drawn id is cleared after the run, so the next
+        # run in this process draws its own.
         import uuid
-        sys_config.RUN_ID = uuid.uuid4().hex[:12]
+        drawn = not sys_config.RUN_ID
+        if drawn:
+            sys_config.RUN_ID = uuid.uuid4().hex[:12]
+        Logger(f"RUN_ID {sys_config.RUN_ID} ({'drawn' if drawn else 'set by the user'}; "
+               f"REUSE_POLICY={sys_config.REUSE_POLICY!r})", Logger.Levels.info).log()
+        try:
+            self.__run_monitored(constants)
+        finally:
+            if drawn:
+                sys_config.RUN_ID = None
 
+    def __run_monitored(self, constants: Optional[List[str | Constant] | str | Constant]):
+        """
+        Validate the constants and run the pipeline inside the live run monitor (body of :meth:`run`).
+        :param constants: As in :meth:`run`.
+        :raises ValueError: When a constant name is not registered.
+        """
         constants: List[Constant] = self.__validate_constants(constants)
 
         # The live run monitor (monitor.ENABLED): event log, progress, resources,
