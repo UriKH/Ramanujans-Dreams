@@ -177,10 +177,10 @@ class TestSetting:
 
 class TestStoredRows:
     """Rows identified before R97 are not recomputed by a normal run (user 2026-12-24: "Do it only on a rerun. We don't
-    want to generally always recompute"): the Tier-1 version is unchanged and the window is hashed only when it is not
-    the default — a rerun (``system.REUSE_POLICY = 'recompute'``) re-identifies them."""
+    want to generally always recompute"; option (b)): the Tier-1 version is unchanged and the window is not hashed
+    (``KEEP_STORED_KNOBS``) — only a rerun (``system.REUSE_POLICY = 'recompute'``) re-identifies them."""
 
-    def test_default_window_keeps_the_stored_fingerprint(self):
+    def test_stored_rows_keep_their_fingerprint(self):
         from dataclasses import replace
         from dreamer.utils.storage import attribute_fingerprints as af
         knob = "identification.FORM_CHOICE_DELTA_WINDOW"
@@ -193,9 +193,18 @@ class TestStoredRows:
             before = af.tier1_fingerprint(1000)
         assert str(now) == str(before) and now.base == before.base
 
-    def test_another_window_changes_it(self, monkeypatch):
+    def test_another_window_keeps_it_too(self, monkeypatch):
         from dreamer.utils.storage import attribute_fingerprints as af
+        assert "identification.FORM_CHOICE_DELTA_WINDOW" in af.KEEP_STORED_KNOBS
         now = af.tier1_fingerprint(1000)
         monkeypatch.setattr(config.identification, "FORM_CHOICE_DELTA_WINDOW", 0.01)
-        other = af.tier1_fingerprint(1000)
-        assert str(other) != str(now) and other.base != now.base
+        assert str(af.tier1_fingerprint(1000)) == str(now)
+
+    def test_a_rerun_recomputes_them(self, monkeypatch):
+        """REUSE_POLICY='recompute' folds the run id in: a row stored by an earlier run is stale."""
+        from dreamer.utils.storage import attribute_fingerprints as af
+        row = {"config_fingerprint": str(af.tier1_fingerprint(1000)), "delta": -0.5, "identified": True}
+        assert af.tier1_is_fresh(row, 1000)
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "recompute")
+        monkeypatch.setattr(config.system, "RUN_ID", "rerun-r97", raising=False)
+        assert not af.tier1_is_fresh(row, 1000)

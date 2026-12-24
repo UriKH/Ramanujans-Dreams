@@ -91,16 +91,18 @@ EXEMPT_KNOBS: Dict[str, str] = {
     # none at present
 }
 
-#: Knobs left out of the hash while they hold their neutral value, so rows stored before the knob existed keep their
-#: fingerprint (and stay fresh) as long as the knob is neutral; any other value changes the fingerprint and recomputes
-#: them.  The neutral value is the one under which a stored row is still a valid result of the current code (the user's
-#: call for a change that only improves new rows: "Do it only on a rerun. We don't want to generally always
-#: recompute", 2026-12-24; a rerun is ``system.REUSE_POLICY = 'recompute'``).  Each entry needs a justification.
-NEUTRAL_KNOB_VALUES: Dict[str, object] = {
-    # R97 (2026-12-24): the best-δ choice across convergence levels at its default window.  A row stored before R97
-    # holds the fastest level's form; it passed every check the new choice applies, and the new choice keeps that form
-    # unless another level's has a better δ — the stored row is valid, only possibly not the best δ.
-    "identification.FORM_CHOICE_DELTA_WINDOW": 0.005,
+#: Knobs the code reads, declared in their attribute's ``config`` (so the dependency test sees them), that are left
+#: OUT of the hash: changing one does not recompute stored rows (user 2026-12-24, R95: "Do it only on a rerun. We don't
+#: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
+#: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
+#: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
+#: wrong.  Shared by every such knob (the same mechanism as R95's ``COMMON_FACTOR_SEARCH``, PR #96).  Each entry needs a
+#: justification.
+KEEP_STORED_KNOBS: Dict[str, str] = {
+    "identification.FORM_CHOICE_DELTA_WINDOW": (
+        "R97: the best-delta choice across convergence levels and its tie window only choose among forms that pass the "
+        "same checks; a row stored before R97 (fastest level's form) or with another window is a valid identification, "
+        "possibly with a worse delta, recomputed only on an explicit rerun (user 2026-12-24, option (b))."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -166,7 +168,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
             "identification.MODULAR_LCM_FACTORS",
-            # Best δ across convergence levels (R97, 2026-12-24); hashed only when not 0.005 (NEUTRAL_KNOB_VALUES).
+            # Best δ across convergence levels (R97, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
             "identification.FORM_CHOICE_DELTA_WINDOW",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
@@ -211,7 +213,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # Not bumped (R97, 2026-12-24): the "level" choice stores the best-δ form across convergence levels (was: the
         # fastest level's).  Stored rows stay fresh (user: "Do it only on a rerun"): their form passed every check and
         # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The new
-        # knob FORM_CHOICE_DELTA_WINDOW is left out of the hash at its default (NEUTRAL_KNOB_VALUES).
+        # knob FORM_CHOICE_DELTA_WINDOW is left out of the hash (KEEP_STORED_KNOBS).
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
@@ -342,9 +344,8 @@ def _attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Opti
         knobs, deps, uses_depth, version = _all_knobs(), (TIER1,), True, 0
     else:
         knobs, deps, uses_depth, version = meta.config, meta.deps, meta.uses_depth, meta.version
-    values = tuple((k, json.dumps(_canonical(v), sort_keys=True))
-                   for k, v in ((k, _knob_value_for(k, walk_type)) for k in sorted(knobs) if k not in exclude)
-                   if not (k in NEUTRAL_KNOB_VALUES and v == NEUTRAL_KNOB_VALUES[k]))
+    values = tuple((k, json.dumps(_canonical(_knob_value_for(k, walk_type)), sort_keys=True))
+                   for k in sorted(knobs) if k not in exclude and k not in KEEP_STORED_KNOBS)
     if reuse_policy() == "recompute":
         values += (("@run", str(getattr(config.system, "RUN_ID", None))),)
     return _fingerprint_for(

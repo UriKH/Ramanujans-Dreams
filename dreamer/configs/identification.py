@@ -152,9 +152,9 @@ class IdentificationConfig(Configurable):
                   "the levels (a slower level only if it holds REQUIRED_DIGITS) the highest delta at the delta depth, "
                   "and among the level representatives within this window of it the smallest coefficients. A number "
                   ">= 0; 0 = the best delta alone. Default 0.005: the only cross-level picks that close in the study "
-                  "were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep. Rows stored "
-                  "before R97 (fastest level first) stay fresh at the default and are re-identified only on a rerun "
-                  "(system.REUSE_POLICY='recompute'); another window recomputes them. Study: "
+                  "were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep. Stored rows "
+                  "(before R97: the fastest level's form; or another window) are kept: the rule and this window apply "
+                  "to rows computed from now on and to an explicit rerun (system.REUSE_POLICY='recompute'). Study: "
                   "context/investigations/search_speed/r97_form_choice/."},
     )
 
