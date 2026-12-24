@@ -77,8 +77,7 @@ significance, convergence, held-out check, line rule) and the same choice, whate
 
 The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
 engine, required digits and where they are counted, depth ladder, δ depth factor, α, the lattice bound, ranking,
-line margin, digit margin, congruence calls, common-factor search.
-line margin, digit margin, LLL backend.
+line margin, digit margin, congruence calls, common-factor search, LLL backend.
 
 ### Where the required digits are counted (R85)
 
@@ -117,10 +116,12 @@ it only by chance. With `'cells'` the level choice (`_choose_by_level`, after th
    `ALPHA`). 2 ≤ kept < k is structure; k ≤ 2 never is.
 3. **Cells**: blocks with the same rational span of kept vectors merge; M_cell = the lcm of their moduli.
 4. **Gate**: a cell is skipped when c*, the level candidate with the smallest reduced denominator at N, already has
-   M_cell | gcd(P*, Q*).
-5. **Exact Λ** (Lemma 2) = {v in the cell's lattice : v·a ≡ 0 (mod M_cell)} (an r × r kernel LLL), exact column
+   M_cell | gcd(P*, Q*). (The level choice compares reduced denominators at 1.25·N, so c* is not always its pick.)
+5. **Λ** (Lemma 2) = {v in the cell's lattice : v·a ≡ 0 (mod M_cell)} (an r × r kernel LLL), exact column
    dependences dropped (they would project to zero entries); one relation LLL on the projected column b = Λ·a at the
-   level's weight, lifted back. Every form has content·M_cell | gcd(P, Q).
+   level's weight, lifted back. The basis is Λ exactly when some entry is invertible mod M_cell; otherwise (the usual
+   merged cell) the weighted kernel LLL and the dropped dependences can leave a sublattice of Λ (recall only). Every
+   form has content·M_cell | gcd(P, Q).
 
 Every form still goes through `_Search.accept` and the rest of the level choice, so the step only adds candidates; it
 cannot create a false form. CMF-independent (no lcm(1..kN) assumption, unlike `modular_lcm_factors`). `'off'` never
