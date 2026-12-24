@@ -243,21 +243,23 @@ def _max_digits_bound(column: IntegerColumn, form: Form) -> float:
 
 
 def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
-          with_delta: bool = False) -> Optional[FormScore]:
+          with_delta: bool = False, stable: bool = False) -> Optional[FormScore]:
     """
-    A form's score at a precision above its accuracy (doubling P from ``hint`` until resolved).
+    A form's score at a precision above its accuracy (doubling P from ``hint`` until resolved; with ``stable``, until
+    the digits no longer depend on P — see :mod:`~dreamer.utils.identification.scoring`, R98).
     :param column: The column as integers.
     :param form: (p, q).
     :param constant: Target L.
     :param hint: Starting precision P.
     :param with_delta: Also compute δ (only for the chosen form; a gcd of huge integers).
-    :return: The resolved score (or the last one when the escalation bound is reached); None when q·v = 0.
+    :param stable: Escalate until the score is stable (P ≥ digits + 40); its digits are then the same for every hint.
+    :return: The resolved (stable) score, or the last one when the escalation bound is reached; None when q·v = 0.
     """
     P, cap = max(int(hint), 50), _max_digits_bound(column, form)
     cache = worker_cache()
     while True:
-        s = form_score(column, form, cache.lint(constant, P), P, with_delta=with_delta)
-        if s is None or s.resolved or P > cap:
+        s = form_score(column, form, cache.lint(constant, P), P, with_delta=with_delta, stable=stable)
+        if s is None or (s.stable if stable else s.resolved) or P > cap:
             return s
         P *= 2
 
@@ -617,37 +619,60 @@ class _Search:
         self.seen: Dict[JointForm, _Candidate] = {}
         #: Every weight :meth:`lll` ran (R55): the eigen rungs skip these — same column, same weight, same lattice.
         self.weights_run: set = set()
+        #: Forms whose verdict is final (R98): the ladder and the window steps return forms again; with stable scores a
+        #: verdict does not depend on the hint, so it is decided once — accepted ones (:attr:`seen`) and rejected ones.
+        self._verdicts: Dict[JointForm, Optional[_Candidate]] = {}
 
     def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
         Structural checks → rank safeguard → significance, for EVERY member's form (p_j, q) (rule S: a genuine member
         must not carry a chance one — ``significance/`` §11).  An accepted candidate is recorded in :attr:`seen`.
+        Scores are stable (digits independent of the starting precision), so a form decided before returns its verdict
+        without a second score (R98); a form with a score that is not stable (escalation bound reached) is decided
+        again at every call, as before.
         :param joint: (q, (p_1, …, p_m)) (canonicalised first).
-        :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved).
+        :param hint: Starting precision of the scoring (speed only: P doubles until the score is stable).
         :return: The scored candidate, or None when a check fails.
         """
         joint = _canonical(joint)
+        if joint in self._verdicts:
+            return self._verdicts[joint]
+        cand, final = self._check(joint, hint)
+        if cand is not None:
+            self.seen[joint] = cand
+        if final:
+            self._verdicts[joint] = cand
+        return cand
+
+    def _check(self, joint: JointForm, hint: int) -> Tuple[Optional[_Candidate], bool]:
+        """
+        The checks of :meth:`accept` on a canonical form.
+        :param joint: Canonical (q, (p_1, …, p_m)).
+        :param hint: Starting precision of the scoring.
+        :return: (candidate or None, whether the verdict is final: decided without a score that is not stable).
+        """
         q, ps = joint
         if len(ps) != self.m or self.ic.dot(q) == 0:
-            return None
-        digits, excess = [], []
+            return None, True
+        digits, excess, final = [], [], True
         for mem, p in zip(self.members, ps):
             form = (p, q)
             if lt._parallel(p, q):
-                return None
-            s = score(self.ic, form, mem.expr, hint)
-            if s is None or is_rational_limit_form(form, self.deps, column=self.ic, digits=s.digits):
-                return None
+                return None, final
+            s = score(self.ic, form, mem.expr, hint, stable=True)
+            if s is None:
+                return None, final
+            final = final and s.stable
+            if is_rational_limit_form(form, self.deps, column=self.ic, digits=s.digits):
+                return None, final
             e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, mem.value)
             H = max(abs(int(c)) for c in list(p) + list(q))
             P = max(int(s.digits), 0) + 100
             if e <= sg.required_excess(2 * len(q), H, self.member_lattices, self.settings.alpha, height_cap=pow10(P)):
-                return None
+                return None, final
             digits.append(s.digits)
             excess.append(e)
-        cand = _Candidate(joint, min(digits), min(excess), tuple(digits))
-        self.seen[joint] = cand
-        return cand
+        return _Candidate(joint, min(digits), min(excess), tuple(digits)), final
 
     def _generate(self, weight: int) -> List[JointForm]:
         """
