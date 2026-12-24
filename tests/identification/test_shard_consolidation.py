@@ -206,6 +206,15 @@ def _read(path):
         return pickle.load(fh)
 
 
+def _set_delta(out, path, rec, delta):
+    """Give a row a new δ in its row file and in the shard JSONL (a later line), so the file still matches its row."""
+    rec["delta"] = delta
+    with open(path, "wb") as fh:
+        pickle.dump(rec, fh)
+    with open(out, "a") as fh:
+        fh.write(json.dumps({"trajectory_id": rec["trajectory_id"], "constant": rec["constant"], "delta": delta}) + "\n")
+
+
 def _patches(out):
     rows = []
     for line in open(out):
@@ -224,9 +233,7 @@ class TestNeverLowerDelta:
         for path in _row_files(out).values():
             rec = _read(path)
             if _canon(rec["form"]) == _canon(COLD):
-                rec["delta"] = 0.5
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, 0.5)
         assert sc.consolidate_shard(out, [const]) == 0
         assert _patches(out) == []
 
@@ -241,9 +248,7 @@ class TestNeverLowerDelta:
             if _canon(rec["form"]) == _canon(COLD):
                 cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
                 r = pl.choose_best_delta(cols, [BETTER], const.value_sympy, rec["settings"], depth=rec["fit_depth"])
-                rec["delta"] = r.delta - 2e-16
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, r.delta - 2e-16)
         assert sc.consolidate_shard(out, [const]) == 0
 
 

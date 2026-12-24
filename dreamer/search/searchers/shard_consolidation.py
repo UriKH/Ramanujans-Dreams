@@ -10,7 +10,9 @@ coefficients, does not find it on that trajectory.  The pass makes the result in
 
 How:
 
-* a searcher calls :func:`start_consolidation` at the start of a shard (creates the folder);
+* a searcher calls :func:`start_consolidation` at the start of a shard (creates the folder; the folder of an
+  interrupted attempt — a shard retry, a resumed job — is kept, so the rows that attempt walked, cached now and not
+  walked again, are still offered the forms: audit 2026-12-24 #6);
 * while searching, :func:`record_columns` writes, per identified (trajectory, constant) row, the integer walk columns
   the pipeline used (0.9N, 0.95N, N−1, N and the held-out depth), the settings, the eigen levels and the column's
   dependences (when small; they spare the LLL ladder) to a temporary file
@@ -22,7 +24,9 @@ How:
   :func:`~dreamer.utils.identification.pipeline.choose_best_delta`: a form enters only if it passes every check an
   LLL candidate passes on that row's own columns (structural, significance — which charges for the coefficient
   size —, required digits, convergence, held-out, line rule); the highest δ wins, and the row is changed only when
-  it beats the row's own δ (by more than float rounding) — a row's δ never drops.  Rows run on the searcher's
+  it beats the row's own δ (by more than float rounding) — a row's δ never drops.  A file is used only while its
+  row's stored form and δ are still the file's (a row re-walked later without a new file — unidentified, or another
+  form — has a stale file, which is skipped).  Rows run on the searcher's
   process pool when it passes one.  A changed row gets a patch line appended to the shard JSONL (readers merge by
   (trajectory_id, constant), later lines win); the temporary folder is removed.  The pass is a run-monitor task
   ("consolidation shard …", one step per row; rows / forms / changed / failed as metrics).
@@ -65,14 +69,16 @@ def start_consolidation(output_path: str) -> None:
     Mark a shard as consolidated: create its temporary folder (searchers call this at the start of a shard, when
     ``search.CONSOLIDATE_SHARD_FORMS`` is on).  :func:`record_columns` writes only into an existing folder, so rows
     built outside a shard search (tests, analysis, other callers of ``build_trajectory_dtos``) leave nothing that no
-    pass would remove.  A leftover folder of an interrupted run is cleared first.
+    pass would remove.  A leftover folder of an interrupted attempt is kept: its files belong to rows that attempt
+    walked, which this attempt finds cached and does not walk again (no new file), so without them those rows would
+    never be offered the shard's forms; a row walked again overwrites its own file, and a file whose row changed is
+    skipped by :func:`consolidate_shard`.  (Rows reused from an earlier *completed* run have no file: its pass removed
+    the folder.)
     :param output_path: The shard's JSONL path.
     """
     if not getattr(config.search, "CONSOLIDATE_SHARD_FORMS", False) or not output_path:
         return
-    folder = consolidation_dir(output_path)
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder, exist_ok=True)
+    os.makedirs(consolidation_dir(output_path), exist_ok=True)
 
 
 def _safe(name: str) -> str:
@@ -157,6 +163,34 @@ def _load(path: str) -> dict:
         return pickle.load(fh)
 
 
+def _stored_rows(output_path: str) -> Dict[tuple, Optional[tuple]]:
+    """
+    The stored form and δ of every row of the shard JSONL (rows merged by (trajectory_id, constant), later lines
+    win), to tell a row file that still describes its row from a stale one.
+    :param output_path: The shard's JSONL path.
+    :return: (trajectory_id, constant) → (canonical form, δ), or None for a row that is not identified with an
+        integer form now.
+    """
+    rows: Dict[tuple, dict] = {}
+    with open(output_path) as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue                                   # a torn last line of a killed run
+            if isinstance(r, dict):
+                rows.setdefault((r.get("trajectory_id"), r.get("constant")), {}).update(r)
+    out: Dict[tuple, Optional[tuple]] = {}
+    for key, r in rows.items():
+        out[key] = None
+        if r.get("identified") and r.get("delta") is not None and r.get("p_vector") and r.get("q_vector"):
+            try:
+                out[key] = (_canon((r["p_vector"], r["q_vector"])), float(r["delta"]))
+            except (TypeError, ValueError):                # a non-integer coefficient: not an LLL form
+                pass
+    return out
+
+
 def shard_forms(output_path: str) -> Dict[str, List[tuple]]:
     """
     The shard's distinct forms per constant, from its JSONL (rows merged by (trajectory_id, constant), later lines
@@ -192,14 +226,17 @@ def shard_forms(output_path: str) -> Dict[str, List[tuple]]:
 def _consolidate_row(task):
     """
     Pool task: offer one row the shard's other forms; a patch line when the best of them beats the row's own δ.
-    :param task: ``(row file, {constant name: (forms, value)})``.
+    A file whose form or δ is not its row's stored one any more (stale: the row changed after the file was written)
+    is skipped.
+    :param task: ``(row file, {constant name: (forms, value)}, stored)``: *stored* is the row's stored (canonical
+        form, δ) from :func:`_stored_rows`, or None (no identified row): the file is used only when it matches.
     :return: The patch dict, None (no change), or :class:`~dreamer.utils.stage_pool.TaskError`.
     """
     from dreamer.utils.identification import pipeline as pl
     from dreamer.utils.identification.scoring import IntegerColumn
     from dreamer.utils.stage_pool import TaskError
     from dreamer.utils.storage.trajectory_attributes import _pq_to_jsonsafe
-    path, table = task
+    path, table, stored = task
     try:
         rec = _load(path)
         entry = table.get(rec["constant"])
@@ -207,6 +244,8 @@ def _consolidate_row(task):
             return None
         forms, value = entry
         own = _canon(rec["form"])
+        if stored != (own, float(rec["delta"])):
+            return None                                    # stale: the stored row is not the one this file describes
         offered = [f for f in forms if f != own]           # the own form is already scored: its stored δ
         if not offered:
             return None
@@ -260,7 +299,8 @@ def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
         shard = os.path.basename(output_path)
         n_forms = sum(len(f) for f, _ in table.values())
         Logger(f"Shard consolidation {shard}: {len(files)} rows, {n_forms} forms offered", Logger.Levels.info).log()
-        tasks = ((os.path.join(folder, f), table) for f in files)
+        stored = {f"{_safe(t)}__{_safe(c)}.pkl": v for (t, c), v in _stored_rows(output_path).items()}
+        tasks = ((os.path.join(folder, f), table, stored.get(f)) for f in files)
         patches, errors = [], 0
         # a run-monitor task: one step per finished row
         with monitoring.shard(shard[:-len(".jsonl")] if shard.endswith(".jsonl") else shard,
