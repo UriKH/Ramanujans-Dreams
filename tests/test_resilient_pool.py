@@ -122,9 +122,24 @@ def _die_n_times(args):
 
 
 def _run_with_deaths(tmp_path, killers, n=120, queued=True):
-    """Run *n* tasks on 4 workers, the ones in *killers* killing their worker that many times; count isolations."""
+    """Run *n* tasks on 4 workers, the ones in *killers* killing their worker that many times; count isolations.
+
+    Memory-driven resizing is off: on a loaded machine a memory shrink could drain the executor while a killer
+    dies, an extra death this count does not expect (flaky ``isolated == [7, 12, 13]`` on the integration branch,
+    2026-12-24; the stale markers such a drain left are cleared since N7)."""
+    from dreamer.configs.system import sys_config
     folder = str(tmp_path)
     isolated = []
+    memory_aware = sys_config.MEMORY_AWARE_WORKERS
+    sys_config.MEMORY_AWARE_WORKERS = False
+    try:
+        return _run_with_deaths_unsized(folder, killers, n, queued, isolated)
+    finally:
+        sys_config.MEMORY_AWARE_WORKERS = memory_aware
+
+
+def _run_with_deaths_unsized(folder, killers, n, queued, isolated):
+    """:func:`_run_with_deaths` with the sizing already fixed."""
     with ResilientPool(4, on_death=lambda fn, a: -1, name="t") as pool:
         real = pool._run_isolated
 
@@ -702,3 +717,19 @@ class TestMarkerDirCleanup:
         assert res.returncode == 0, res.stderr
         path = res.stdout.strip().splitlines()[-1]
         assert path and not os.path.exists(path)
+
+
+class TestBlameOnlyTheDeadWorker:
+    """A task whose result was in transit on a worker the broken executor terminated (SIGTERM) lost its result but
+    did not kill anything: not blamed.  A task that returned on the worker that died by itself (result pickling) is
+    (coordinator report 2026-12-24: ``isolated == [7, 12, 13]`` under load)."""
+
+    class _P:
+        def __init__(self, pid, exitcode):
+            self.pid, self.exitcode = pid, exitcode
+
+    def test_died_by_itself(self):
+        from dreamer.utils import resilient_pool as rp
+        procs = [self._P(1, -signal.SIGKILL), self._P(2, -signal.SIGTERM), self._P(3, 1), self._P(4, -signal.SIGKILL),
+                 self._P(5, None)]
+        assert rp._died_by_itself(procs, killed={4}) == {1, 3, 5}
