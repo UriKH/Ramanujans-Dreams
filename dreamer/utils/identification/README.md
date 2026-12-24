@@ -75,8 +75,28 @@ significance, convergence, held-out check, line rule) and the same choice, whate
 ## Key configurations
 
 The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
-engine, required digits, depth ladder, δ depth factor, α, the lattice bound, ranking, line margin, digit margin, LLL
-backend.
+engine, required digits and where they are counted, depth ladder, δ depth factor, α, the lattice bound, ranking,
+line margin, digit margin, LLL backend.
+
+### Where the required digits are counted (R85)
+
+`IdentifySettings.required_digits_at` (`identification.REQUIRED_DIGITS_AT`, default `'delta'`; the dataclass default is
+`'fit'`, the behaviour before R85): `'fit'` — the chosen form must hold `required_digits` at the fit depth N; `'delta'`
+— at the δ depth round(`delta_depth_factor`·N), measured on the held-out column (the held-out digits the choice already
+computes). How each use of `required_digits` follows the mode (`required_digits_depth`, `fit_depth_bar`,
+`holds_required` in `pipeline.py`):
+
+| use | `'fit'` | `'delta'` |
+|---|---|---|
+| ladder step before the held-out walk (no form strong enough) | best form < R at N | best form < R·N/N_δ − `digit_margin` at N |
+| ladder step after the choice | chosen form < R at N | chosen form < R on the held-out column (N_δ) |
+| "can still reach" (else low precision) | linear digit line to the deepest fit depth ≥ R | the same line to the deepest rung's δ depth ≥ R; at the deepest rung never (the digits measured there are final) |
+| required-digits LLL weight (`schedule`) | R | R·N/N_δ − `digit_margin` (R would lie above such a form's LLL window) |
+| other rankings / joint targets | fit-column bar R, then the held-out check | fit-column bar as left, then held-out digits ≥ R |
+| shard consolidation (`choose_best_delta`) | offered form ≥ R at N | ≥ the bar at N, then ≥ R at N_δ |
+| reason when nothing is identified | `low precision` when the digits are short | the same; a candidate with the digits that fails the held-out check, the line rule, convergence or δ → `held-out check failed` |
+| cached forms (precision hint 2R) | unchanged | unchanged (a precision start, not a bar) |
+| LIReC engine | R at N; the call at R digits | the same: LIReC reads δ at N, so N_δ = N |
 
 ## Arithmetic and LLL backend (R89)
 

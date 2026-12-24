@@ -162,7 +162,8 @@ chosen once and shared by all readers, a zero top entry gave \code{zoo} errors.
   \in[1000,1500].
 \end{equation}
 A longer direction moves further per step, so it walks fewer steps. Identification walks its own ladder of fit depths
-(\code{identification.DEPTH_LADDER} $=(1000,2000,4000)$, \cref{ch:identification}). The docstring of
+(\code{identification.DEPTH_LADDER} $=(800,1600,3200)$ in the search, $(600,1200,2400)$ in the analysis stage,
+\cref{ch:identification}). The docstring of
 \code{depth_from_len} says only ``capped at 1500'', but the function is also floored at 1000.
 
 \paragraph{Cost.} For hypergeometric CMFs, the entries of $\cwW_N$ have heights of order $N\log N$ digits. RT

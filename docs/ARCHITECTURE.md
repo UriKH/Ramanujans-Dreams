@@ -138,13 +138,13 @@ products are exact rational matrices; the constant is evaluated with FLINT arb.
 ```mermaid
 flowchart TB
     T(["trajectory = direction + start"]) --> M["Trajectory matrix M(n)<br/>cmf.trajectory_matrix — symbolic, entries polynomial in n"]
-    M --> W1["Walk to the fit depth N (DEPTH_LADDER 1000 → 2000 → 4000, only as deep as needed)<br/>and to the held-out depth 1.25·N; W(d) = M(0)···M(d−1) stored on the way"]
+    M --> W1["Walk to the fit depth N (DEPTH_LADDER 800 → 1600 → 3200, only as deep as needed; the analysis stage the same unless analysis.IDENTIFICATION_DEPTH_LADDER is set)<br/>and to the held-out depth 1.25·N; W(d) = M(0)···M(d−1) stored on the way"]
     W1 --> FR{"Walk frozen, or a<br/>vanishing column entry?"}
     FR -- "vanishing" --> VE["other column, else start + one step<br/>(own row, original start noted)"]
     FR -- "frozen / walk failed" --> X
-    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>column dependences: LLL weights ×k/(k−1) up to the column's size, kept if significant at N and 0.9N<br/>LLL weights from the column: its own digits, REQUIRED_DIGITS, one per eigen level, one above each dependence level<br/>start: best shard-cached form; window steps at its digits + its size margin"}
+    FR -- "ok" --> ID{"Find a form (p, q) — engine LLL or LIReC, same pipeline<br/>column dependences: LLL weights ×k/(k−1) up to the column's size, kept if significant at N and 0.9N<br/>LLL weights from the column: its own digits, REQUIRED_DIGITS at N (counted at the δ depth: scaled to N − margin), one per eigen level, one above each dependence level<br/>start: best shard-cached form; window steps at its digits + its size margin"}
     VE --> ID
-    ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at N ·<br/>converges on the form's ratio"}
+    ID --> SIG{"Accept? structural checks · rank safeguard ·<br/>significance (excess, α = 1e−6) · ≥ REQUIRED_DIGITS (1000) at the δ depth 1.25·N<br/>(REQUIRED_DIGITS_AT; 'fit' = at N) · converges on the form's ratio"}
     SIG -- "no form / not significant" --> NX["next weight, then the next depth rung"]
     NX -- "ladder exhausted" --> X["δ = −∞ · identified = false<br/>reason stored (no form, low precision, not converging, …)"]
     NX --> ID
@@ -182,7 +182,8 @@ investigation notes named in `dreamer/utils/identification/pipeline.py`.
 | `LIMIT_DIFF_ERROR_BOUND` 1e−10 | RD's convergence guardrail | measured: never binds (smallest agreement 43.5 digits) |
 | Skip the ladder and rungs for a cached form certified at the top exact eigen level (pFq) | Poincaré–Perron: no form converges faster than the top level | proved that nothing faster is skipped; the level assignment at finite depth and the member of the top level reported are measured (same results and same forms per shard on 1373 trajectories) |
 | Stored digits, line deficit, excess, δ rescored at a precision set by the form | the scoring precision moves the digits at ≈ 10⁻¹²; a form-determined precision makes them path-independent | exact except when the digits lie within that noise of a multiple of 100 |
-| REQUIRED_DIGITS 1000, depth ladder, δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
+| REQUIRED_DIGITS 1000 counted at the δ depth (REQUIRED_DIGITS_AT 'delta'), depth ladder 800/1600/3200 (analysis the same by default), δ at 1.25·N, α = 1e−6, M = 10^8 | policy | user decisions |
+| Counting at the δ depth: fit-depth bar R·N/N_δ − 10 before the held-out walk; reach estimate to the deepest rung's δ depth | line through the origin of a genuine form's digits (line rule, offset ≤ 3.8 digits measured) | heuristic, decides only how deep to walk; acceptance is measured at N_δ |
 
 How to add a CMF kind, fast eigen data or another candidate generator: `dreamer/utils/identification/README.md`.
 
@@ -195,12 +196,15 @@ Every stored value carries a **fingerprint** of the configuration it depends on
 fingerprint matches; `system.REUSE_POLICY` can also keep everything (`keep`) or
 ignore earlier runs (`recompute`).
 
+A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, an identified row counted at the fit depth or both at the δ depth (`REQUIRED_DIGITS_AT`), and, for an unidentified row, only reason `low precision identification`, with digits counted at least as deep and no stricter digit bar per counted step at any rung (any other unidentified reason — walk failed, frozen walk, held-out check failed, not converging, no form — is compared strictly: it does not improve steadily with depth). Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly. Tier-2/3 values of such a row embed the old Tier-1 fingerprint and are recomputed once from its stored
+Tier-1 values (seeded).
+
 ```mermaid
 flowchart TB
     Q(["trajectory × constant to evaluate"]) --> H{"Stored row for it?"}
     H -- "no" --> NEW["<b>new</b><br/>walk + Tier-1 (+ Tier-2)"]
     H -- "yes" --> F{"Tier-1 fingerprint matches?"}
-    F -- "no (config changed)" --> STALE["<b>new</b> — replaces a stale row"]
+    F -- "no (config changed,<br/>not identified deeper)" --> STALE["<b>new</b> — replaces a stale row"]
     F -- "yes" --> T2{"All requested Tier-2/3<br/>attributes fresh?"}
     T2 -- "yes" --> RE["<b>reused</b><br/>no walk, no identification"]
     T2 -- "no" --> PATCH["<b>Tier-2 only</b><br/>missing attributes computed from the<br/>stored Tier-1 values (seeded), appended as a patch"]
