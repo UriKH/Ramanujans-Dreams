@@ -1491,7 +1491,8 @@ class TrajectoryAttributesHandler:
         mode = str(identification_config.EIGEN)
         if mode == "off":
             return None
-        if mode not in ("auto", "force"):
+        from dreamer.configs.identification import EIGEN_CHOICES
+        if mode not in EIGEN_CHOICES:
             raise ValueError(f"identification.EIGEN must be 'auto', 'off' or 'force', got {mode!r}")
         P = self._poincare_polynomial(force=(mode == "force"))
         if P is None:

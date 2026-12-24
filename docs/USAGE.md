@@ -322,7 +322,8 @@ Call `config.configure(...)` before `System(...).run()`. Settings that take a fu
 receive it by pickling.
 
 A mistyped or out-of-range value fails at once: `config.configure(...)` raises `ValueError` naming the setting, the
-bad value and the allowed values (and keeps the old value), and `System(...).run()` checks every setting again before
+bad value and the allowed values (and keeps the old value). A mistyped setting or section name (`COMMON_FACTOR_SERACH`,
+`identifcation`) raises too, with the closest real names, before anything is changed; and `System(...).run()` checks every setting again before
 its first stage, so a value set directly (`config.search.X = ...`) fails there too, not hours into a run.
 
 ### The settings you are most likely to change
@@ -458,12 +459,14 @@ while its fingerprint matches, and computes only what is missing or out of date.
 |-------|-----------|
 | `'strict'` (default) | Reuse a value only while its fingerprint matches. A row identified at a deeper `identification.DEPTH_LADDER` / higher `REQUIRED_DIGITS` (everything else the same) is reused too. |
 | `'keep'` | Reuse every stored value, even when the settings changed. |
-| `'recompute'` | Ignore what earlier runs stored. |
+| `'recompute'` | Ignore what earlier runs stored. "Earlier runs" are told apart by `system.RUN_ID`: a fresh one is drawn per run unless you set it, so a resumed `'recompute'` run needs the same `RUN_ID` (see below). |
 
 A Tier-1 row identified **deeper** than the current settings stays fresh too (R85, user 2026-12-23): same other Tier-1 inputs (walk depth, walk type, other knobs, code version), at least as many `identification.DEPTH_LADDER` rungs with each rung ≥ the current one, `REQUIRED_DIGITS` ≥ the current one, an identified row counted at the fit depth or both at the δ depth (`REQUIRED_DIGITS_AT`), and, for an unidentified row, only reason `low precision identification`, with digits counted at least as deep and no stricter digit bar per counted step at any rung (any other unidentified reason — walk failed, frozen walk, held-out check failed, not converging, no form — is compared strictly: it does not improve steadily with depth). Rows store the knob values for this (`tier1_depth`); rows written before 2026-12-23 have only the hash and are compared strictly.
 
 **A stopped run resumes.** Run the same script again with the same result folder. What was stored is reused, and the
-run continues from there.
+run continues from there. With `REUSE_POLICY='recompute'`, also set `config.system.RUN_ID` to the id the stopped run
+logged at its start (the line `RUN_ID <id> (drawn; ...)`; it is also the end of the run's `runs/<timestamp>-<id>`
+folder name). Without it the resumed run draws a new id and recomputes everything again.
 
 **Skip stages you already ran:**
 
