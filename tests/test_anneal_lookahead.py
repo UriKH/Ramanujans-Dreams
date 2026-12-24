@@ -479,16 +479,19 @@ def test_annealing_mod_real_pool_lookahead_matches(tmp_path, monkeypatch):
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     texts = {}
-    for mode in ("off", "on"):
+    # Both micro-climb schedules write the micro-climb's rows in deterministic chunks (R91): byte-identical files.
+    for mode, lookahead, schedule in (("off", "off", "async"), ("on", "on", "async"), ("rounds", "on", "rounds")):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
-        monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
+        monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", lookahead)
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_SCHEDULE", schedule)
         shard = _log2_shard(monkeypatch)
         SimulatedAnnealingMod({LOG2: [shard]}, use_LIReC=True).execute()
         _, shard_id, _ = derive_cmf_and_shard_ids(shard)
         texts[mode] = (out / f"{shard_id}.jsonl").read_text()
     assert texts["off"].strip(), "no rows written — test is vacuous"
     assert texts["on"] == texts["off"]
+    assert texts["rounds"] == texts["off"]
 
 
 def test_claimed_entry_survives_eviction_during_same_batch(shard):

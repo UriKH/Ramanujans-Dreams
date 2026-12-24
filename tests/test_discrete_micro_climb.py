@@ -16,7 +16,14 @@ Coverage:
         and stops once the max-length-resolution fan yields no improvement.
       * the recenter loop is bounded by improvement, not a round count.
       * the shared ``visited`` set is populated so repeated work is skipped.
+  - ``parallel_micro_climb``:
+      * equals the sequential climb per anchor;
+      * R84 (micro-climb speed): climbs reaching the same ±1 local maximum run Phase B once
+        (``merge_converged``), with the unmerged result, order-independent;
+      * R84: a ray shared by several climbs is walked once (shared walk cache).
 """
+
+import math
 
 import numpy as np
 import pytest
@@ -287,3 +294,181 @@ class TestParallelMicroClimbEquivalence:
             assert pd == pytest.approx(sd)
         (pz, pd), = dlm.parallel_micro_climb([anchors[0]], pool=None, **kw)
         assert tuple(int(v) for v in pz) == tuple(int(v) for v in sequential[0][0])
+
+
+# ---------------------------------------------------------------------------
+# R84 (micro-climb speed) item (4): climbs reaching the same ±1 local maximum share one Phase B
+# ---------------------------------------------------------------------------
+
+def _ray_landscape(freqs=((5, 1.0), (13, 0.3))):
+    """
+    A δ that depends only on the primitive ray (as the real evaluator does — it walks the GCD-reduced direction):
+    a sum of cosines of the ray angle, with several local maxima, so Phase A climbs and Phase B finds finer improvers.
+    :param freqs: ``(frequency, amplitude)`` terms.
+    :return: ``z -> δ``.
+    """
+    def delta(z):
+        z = np.asarray(z, dtype=float)
+        theta = math.atan2(z[1], z[0])
+        return float(sum(a * math.cos(f * theta) for f, a in freqs))
+    return delta
+
+
+class _CountingEval:
+    """Fake ``evaluate_neighbours``: a pure function of the ray; counts candidates and Phase-B fan calls."""
+
+    def __init__(self, delta):
+        self.delta = delta
+        self.candidates = 0
+
+    def __call__(self, zs, ctx, pool=None):
+        self.candidates += len(zs)
+        return [(self.delta(z), True) for z in zs]
+
+
+def _climb(anchors_z, geom, ctx, delta, monkeypatch, merge, max_norm=40.0):
+    """Run :func:`parallel_micro_climb` with a counting evaluator; return (result, candidates, fan centers)."""
+    ev = _CountingEval(delta)
+    monkeypatch.setattr(dlm, "evaluate_neighbours", ev)
+    fans = []
+    real_rays = dlm.resolution_probe_rays
+
+    def counting_rays(z, g, mn, tn, visited=None):
+        fans.append(primitive_ray_key(z, g))
+        return real_rays(z, g, mn, tn, visited)
+    monkeypatch.setattr(dlm, "resolution_probe_rays", counting_rays)
+    anchors = [(np.asarray(z, dtype=np.int64), delta(z)) for z in anchors_z]
+    out = dlm.parallel_micro_climb(
+        anchors, geom=geom, eval_ctx=ctx, max_norm=max_norm, traj_norm="l2",
+        improve_threshold=1e-9, pool=None, merge_converged=merge,
+    )
+    monkeypatch.setattr(dlm, "resolution_probe_rays", real_rays)
+    return out, ev.candidates, fans
+
+
+def _as_tuples(result):
+    return [(tuple(int(v) for v in z), d) for z, d in result]
+
+
+class TestMergeConvergedClimbs:
+    """Climbs whose Phase A ends on the same ±1 local maximum (same primitive ray) run Phase B once; the result
+    equals the unmerged one for every anchor (user 2026-12-23: "merge ties that climb to the same local maximum, so
+    the final probing step runs once for them")."""
+
+    def test_shared_local_max_fanned_once(self, whole_space_shard, monkeypatch):
+        """Three anchors next to the same ±1 maximum: unmerged, the maximum's fan is built three times; merged, once —
+        with fewer evaluations and the same final (z, δ) for every anchor, each keeping its own peak vector."""
+        geom = FlatlandGeometry(whole_space_shard)
+        ctx = _ctx(whole_space_shard, geom)
+        delta = _ray_landscape(((1, 1.0),))       # single peak at θ = 0: the ray (1, 0)
+        # (3, ±1) climb to (3, 0); (6, 1) climbs to (6, 0) — the same ray (1, 0) as a different vector, which its
+        # unmerged climb returns (the peak is final), so the merged one must return it too.
+        anchors = [(3, 1), (3, -1), (6, 1)]
+        plain, n_plain, fans_plain = _climb(anchors, geom, ctx, delta, monkeypatch, merge=False)
+        merged, n_merged, fans_merged = _climb(anchors, geom, ctx, delta, monkeypatch, merge=True)
+        assert _as_tuples(merged) == _as_tuples(plain)
+        assert [z for z, _ in _as_tuples(merged)] == [(3, 0), (3, 0), (6, 0)]
+        assert fans_plain.count((1, 0)) == 3
+        assert fans_merged.count((1, 0)) == 1
+        assert n_merged < n_plain
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_merged_equals_unmerged_on_multimodal_landscape(self, whole_space_shard, monkeypatch, seed):
+        """Many random anchors on a landscape with several maxima and finer-resolution improvers (so climbs also
+        meet after Phase-B recentering): per anchor the merged result is identical to the unmerged one, no center
+        is fanned twice when merging, and merging never evaluates more candidates."""
+        geom = FlatlandGeometry(whole_space_shard)
+        ctx = _ctx(whole_space_shard, geom)
+        rng = np.random.default_rng(seed)
+        delta = _ray_landscape(((5, 1.0), (13, 0.3), (29, 0.05)))
+        anchors = [tuple(int(v) for v in rng.integers(-9, 10, size=2)) for _ in range(25)]
+        anchors = [a for a in anchors if a != (0, 0)]
+        plain, n_plain, fans_plain = _climb(anchors, geom, ctx, delta, monkeypatch, merge=False)
+        merged, n_merged, fans_merged = _climb(anchors, geom, ctx, delta, monkeypatch, merge=True)
+        assert _as_tuples(merged) == _as_tuples(plain)
+        assert len(fans_merged) == len(set(fans_merged))
+        assert n_merged <= n_plain
+        # Order independence: reversing the anchors reverses the results, nothing else.
+        rev, _, _ = _climb(anchors[::-1], geom, ctx, delta, monkeypatch, merge=True)
+        assert _as_tuples(rev) == _as_tuples(merged)[::-1]
+
+    def test_no_merge_without_shared_maximum(self, whole_space_shard, monkeypatch):
+        """Regression: climbs that never meet give exactly the pre-R84 result and evaluation count."""
+        geom = FlatlandGeometry(whole_space_shard)
+        ctx = _ctx(whole_space_shard, geom)
+        delta = _ray_landscape(((4, 1.0),))       # maxima at θ = 0, ±π/2, π
+        anchors = [(5, 1), (-1, 5)]               # climb to two different maxima
+        plain, n_plain, fans_plain = _climb(anchors, geom, ctx, delta, monkeypatch, merge=False)
+        merged, n_merged, fans_merged = _climb(anchors, geom, ctx, delta, monkeypatch, merge=True)
+        assert _as_tuples(merged) == _as_tuples(plain)
+        assert n_merged == n_plain and fans_merged == fans_plain
+
+    def test_merge_is_default(self):
+        """Merging is on by default (it never changes a result)."""
+        import inspect
+        sig = inspect.signature(dlm.parallel_micro_climb)
+        assert sig.parameters["merge_converged"].default is True
+
+
+# ---------------------------------------------------------------------------
+# R84 (micro-climb speed) item (3): no ray is walked twice across the climbs of a shard
+# ---------------------------------------------------------------------------
+
+class TestNoDoubleWalks:
+    """All climbs of a shard share one walk cache (``seen_trajectories`` + ``handler_cache``) and a batch walks a
+    ray shared by several climbs once, so a ray is walked at most once however many climbs reach it."""
+
+    @pytest.mark.parametrize("schedule", ["rounds", "async"])
+    def test_each_trajectory_walked_once(self, whole_space_shard, monkeypatch, schedule):
+        """Many overlapping climbs through the real batch evaluator (in-process pool, stubbed walk): every
+        trajectory id is walked exactly once, although the climbs request many rays repeatedly."""
+        from dreamer.search.methods.flatland import parallel_eval as pe
+        from dreamer.utils.storage.dtos import TrajectoryDTO
+        from dreamer.utils.storage.trajectory_attributes import tier1_config_fingerprint, walk_depth_for
+
+        geom = FlatlandGeometry(whole_space_shard)
+        delta = _ray_landscape(((5, 1.0), (13, 0.3)))
+        walks = {}
+
+        def fake_pool_walk(args):
+            idx, direction, constant, *_ = args
+            d = tuple(int(direction[s]) for s in whole_space_shard.cmf.matrices.keys())
+            walks[d] = walks.get(d, 0) + 1
+            dto = TrajectoryDTO(
+                trajectory_id="t", cmf_id="c", shard_id="s", constant=constant.name,
+                start_point=(), direction=(), identified=True, delta=delta(d),
+                config_fingerprint=tier1_config_fingerprint(walk_depth_for(whole_space_shard.cmf, direction)),
+            )
+            return idx, ("MATRIX", constant.value_sympy, dto)
+
+        class _Done:
+            def __init__(self, value):
+                self.value = value
+
+            def ready(self):
+                return True
+
+            def get(self, timeout=None):
+                return self.value
+
+        class _DummyPool:
+            def imap_unordered(self, fn, args, chunksize=1):
+                return [fn(a) for a in args]
+
+            def apply_async(self, fn, args):
+                return _Done(fn(*args))
+
+        monkeypatch.setattr(pe, "_pool_walk", fake_pool_walk)
+        ctx = _ctx(whole_space_shard, geom)
+        anchors = [(np.array(z, dtype=np.int64), delta(z)) for z in [(3, 1), (3, -1), (4, 1), (2, 1), (5, 2)]]
+        for merge in (False, True):
+            walks.clear()
+            ctx["seen_trajectories"].clear()
+            report = {}
+            dlm.parallel_micro_climb(
+                anchors, geom=geom, eval_ctx=ctx, max_norm=30.0, traj_norm="l2",
+                improve_threshold=1e-9, pool=_DummyPool(), merge_converged=merge, schedule=schedule, report=report,
+            )
+            assert report["schedule"] == schedule
+            assert walks and max(walks.values()) == 1
+            assert report["evaluations"] > len(walks)       # rays were requested repeatedly, walked once

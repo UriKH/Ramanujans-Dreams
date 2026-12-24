@@ -220,10 +220,12 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 4)
     texts = {}
-    for mode, k in (("sequential", 1), ("concurrent", 2)):
+    # Both micro-climb schedules write the micro-climb's rows in deterministic chunks (R91): byte-identical files.
+    for mode, k, schedule in (("sequential", 1, "async"), ("concurrent", 2, "async"), ("rounds", 2, "rounds")):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
         monkeypatch.setattr(config.search, "ANNEAL_CONCURRENT_SHARDS", k)
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_SCHEDULE", schedule)
         l2, shards = _log2_shards(monkeypatch)
         shards = shards[:2]
         SimulatedAnnealingMod({l2: shards}, use_LIReC=True).execute()
@@ -231,3 +233,4 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     assert texts["sequential"], "no shard files written — test is vacuous"
     assert sum(t.count("\n") for t in texts["sequential"].values()) > 10
     assert texts["concurrent"] == texts["sequential"]
+    assert texts["rounds"] == texts["sequential"]

@@ -5,7 +5,15 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+
+#: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
+REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
+
+#: Allowed values of ``COMMON_FACTOR_SEARCH`` (R95; ``dreamer.utils.identification.common_factor.MODES`` is this tuple).
+COMMON_FACTOR_SEARCH_CHOICES: Tuple[str, ...] = ("off", "cells")
+#: Allowed values of ``LLL_BACKEND`` (``dreamer.utils.identification.lattice.LLL_BACKENDS`` is this tuple).
+LLL_BACKEND_CHOICES: Tuple[str, ...] = ("flint", "fpylll")
 
 
 @dataclass
@@ -37,14 +45,37 @@ class IdentificationConfig(Configurable):
     )
     REQUIRED_DIGITS: int = field(
         default=1000,
-        metadata={"description": "the identified form must hold at least this many digits at the fit "
-                  "depth; otherwise the walk goes deeper (DEPTH_LADDER). No p, q or delta is stored from a "
-                  "less accurate approximation (reason 'low precision identification')."},
+        metadata={"description": "the identified form must hold at least this many digits where "
+                  "REQUIRED_DIGITS_AT counts them (default: at the delta depth); otherwise the walk goes deeper "
+                  "(DEPTH_LADDER). No p, q or delta is stored from a less accurate approximation (reason 'low "
+                  "precision identification'). Default 1000 = 1000 correct digits at depth 1000, where delta is read "
+                  "with the default ladder (R85, user 2026-12-23: \"ensuring we have 1000 digits to work with for "
+                  "now\"; lower it in the future if relevant). Used by the search and post-process stages, and by "
+                  "the analysis stage unless analysis.IDENTIFICATION_REQUIRED_DIGITS is set (default None = this "
+                  "value). Rows identified with at least this many digits on a ladder at least as deep stay fresh "
+                  "(R85; attribute_fingerprints.depth_dominates; unidentified rows only with reason 'low precision "
+                  "identification')."},
+    )
+    REQUIRED_DIGITS_AT: str = field(
+        default="delta",
+        metadata={"description": "where REQUIRED_DIGITS are counted (R85, user 2026-12-23: \"I approve you "
+                  "recommendation (read at 1000). [...] this method should be configurable\"): 'delta' (default) — "
+                  "at the delta depth DELTA_DEPTH_FACTOR x fit depth, on the held-out column where delta is read "
+                  "(fit 800 -> 1000 digits at 1000); 'fit' — at the fit depth (the behaviour before R85). In 'delta' "
+                  "mode a form must hold REQUIRED_DIGITS x fit/delta depth - DIGIT_MARGIN digits at the fit depth "
+                  "before its held-out column is walked (that value is also the required-digits LLL weight). The "
+                  "LIReC engine reads delta at the fit depth, so there both modes count at the fit depth. Rows "
+                  "store the mode (tier1_depth); a row counted at the fit depth with as many digits stays fresh "
+                  "under 'delta' (attribute_fingerprints.depth_dominates)."},
     )
     DEPTH_LADDER: Tuple[int, ...] = field(
-        default=(1000, 2000, 4000),
+        default=(800, 1600, 3200),
         metadata={"description": "fit depths tried in order until the form holds "
-                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk)."},
+                  "REQUIRED_DIGITS. A walk continues from the previous depth (no re-walk). Default (800, 1600, "
+                  "3200): delta is read at DELTA_DEPTH_FACTOR x 800 = 1000 (R85, user 2026-12-23: the search must "
+                  "read an accurate delta; shallower walks oscillate). Used by the search and post-process stages, "
+                  "and by the analysis stage unless analysis.IDENTIFICATION_DEPTH_LADDER is set (default None = "
+                  "this ladder, so the search reuses analysis rows)."},
     )
     DELTA_DEPTH_FACTOR: float = field(
         default=1.25,
@@ -86,8 +117,8 @@ class IdentificationConfig(Configurable):
                   "dependences (scalar targets; a joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
                   "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
                   "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
-                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS at the fit "
-                  "depth, otherwise the next depth of DEPTH_LADDER is tried."},
+                  "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS where "
+                  "REQUIRED_DIGITS_AT counts them, otherwise the next depth of DEPTH_LADDER is tried."},
     )
 
     LINE_MARGIN: Optional[float] = field(
@@ -116,5 +147,54 @@ class IdentificationConfig(Configurable):
                   "(default): a heuristic tested on two shards only; the general common-factor structure per CMF is "
                   "open research (R37). Try (1, 2) to enable."},
     )
+
+    COMMON_FACTOR_SEARCH: str = field(
+        default="cells",
+        metadata={"description": "Common-factor search of the 'level' ranking (LLL engine, scalar targets; R95): "
+                  "'cells' (default, user 2026-12-24) or 'off' — the column's common-factor structure is measured from the walk column "
+                  "itself (primes <= N/2 as lcm(1..N/2) and prime powers, larger primes in blocks of ~200 digits, each "
+                  "tested for short kernel vectors that cannot be chance at ALPHA; blocks with one rational span "
+                  "merge into a cell) and one relation LLL runs inside each cell's exact lattice {v : v.a = 0 mod "
+                  "M_cell}, unless the level's best candidate already shares M_cell. Finds same-level forms with a "
+                  "large gcd(P, Q) (much better delta) without assuming the pFq lcm structure of MODULAR_LCM_FACTORS. "
+                  "Every form still passes the usual checks and level choice. Changing it does NOT recompute stored "
+                  "rows (they keep their form until an explicit rerun, system.REUSE_POLICY='recompute'). Study: "
+                  "context/investigations/search_speed/r95_highgcd_forms/."},
+    )
+
+    COMMON_FACTOR_LADDER: bool = field(
+        default=False,
+        metadata={"description": "COMMON_FACTOR_SEARCH='cells': run each cell's relation LLL first at small weights "
+                  "2r*(h+30) digits (h = 20, 80, 320, ..., at most the level's weight / 8), stopping at the first that "
+                  "returns an accepted form of the level, then at the level's weight (True: 3-70 % cheaper on "
+                  "fast-converging columns, the same delta on every compared row, but no proof that a stop never "
+                  "misses a better form) | False (default, user 2026-12-24: identification must not get worse in any "
+                  "way): the level's weight only. Not part of the stored rows' fingerprint."},
+    )
+
+    LLL_BACKEND: str = field(
+        default="fpylll",
+        metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'fpylll' "
+                  "(fplll, the default) or 'flint' (python-flint fmpz_mat.lll; faster with python-flint 0.9 / "
+                  "FLINT 3.6, slower with 0.8 / FLINT 3.3 as on Zeus). Both use delta=0.99, eta=0.51 and return an LLL-reduced basis of the same "
+                  "lattice; the bases may differ, so a form can change in rare cases (parity: "
+                  "context/investigations/search_speed/r89_parity)."},
+    )
+
+    def validate(self) -> None:
+        """
+        Check the knobs whose bad values would otherwise fail only inside the identification workers.
+        :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
+            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
+            ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), ``COMMON_FACTOR_SEARCH`` outside
+            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95).
+        """
+        require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
+        require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
+        require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
+        require_choice("identification", "COMMON_FACTOR_SEARCH", self.COMMON_FACTOR_SEARCH, COMMON_FACTOR_SEARCH_CHOICES)
+        require_choice("identification", "COMMON_FACTOR_LADDER", self.COMMON_FACTOR_LADDER, (True, False))
+        require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
+
 
 identification_config: IdentificationConfig = IdentificationConfig()

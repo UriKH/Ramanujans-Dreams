@@ -714,6 +714,14 @@ class _ConstE:
     name = "e"
 
 
+def _summary_shard():
+    """A whole-space 1F1(1) shard: the rows below are fresh for it (only fresh rows count; R92 item 9)."""
+    from ramanujantools.cmf import pFq as _pFq
+    from dreamer.extraction.shard import Shard
+    cmf = _pFq(1, 1, sp.Integer(1))
+    return Shard(cmf, e, [], [], Position({s: sp.Integer(0) for s in cmf.matrices.keys()}))
+
+
 def _best_record(tmp_path, monkeypatch, files, shard_ids, objective="delta"):
     """Write *files* ({stem: [rows]}) under EXPORT_SEARCH_RESULTS and run ``System.__best_trajectory_record``."""
     from dreamer.configs.system import sys_config
@@ -721,12 +729,17 @@ def _best_record(tmp_path, monkeypatch, files, shard_ids, objective="delta"):
     monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
     for stem, rows in files.items():
         (tmp_path / f"{stem}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    return System._System__best_trajectory_record(_ConstE(), shard_ids, objective)
+    shard = _summary_shard()
+    return System._System__best_trajectory_record(_ConstE(), {sid: shard for sid in shard_ids}, objective)
 
 
 def _row(tid, delta=None, **extra):
-    """A flat search row for constant e (``delta`` omitted when None)."""
-    r = {"trajectory_id": tid, "constant": "e", "identified": True, "start_point": [0, 0], "direction": [1, 0]}
+    """A flat search row for constant e (``delta`` omitted when None), fresh for :func:`_summary_shard`."""
+    from dreamer.utils.walk_type import searchable_walk_type
+    shard = _summary_shard()
+    fp = tier1_config_fingerprint(walk_depth_for(shard.cmf, {0: 1, 1: 0}), walk_type=searchable_walk_type(shard))
+    r = {"trajectory_id": tid, "constant": "e", "identified": True, "start_point": [0, 0], "direction": [1, 0],
+         "config_fingerprint": str(fp)}
     if delta is not None:
         r["delta"] = delta
     r.update(extra)
@@ -754,10 +767,10 @@ class TestBestTrajectoryRecord:
         from dreamer.configs.system import sys_config
         from dreamer.system.system import System
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path / "nonexistent"))
-        assert System._System__best_trajectory_record(_ConstE(), {"any__sh"}, "delta") == (None, None)
+        assert System._System__best_trajectory_record(_ConstE(), {"any__sh": None}, "delta") == (None, None)
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
         (tmp_path / "stray.txt").write_text("not a jsonl file")
-        assert System._System__best_trajectory_record(_ConstE(), {"stray"}, "delta") == (None, None)
+        assert System._System__best_trajectory_record(_ConstE(), {"stray": None}, "delta") == (None, None)
 
     def test_ranks_by_active_objective(self, tmp_path, monkeypatch):
         """Under a non-δ objective the record maximising that objective wins, even with a lower δ."""
@@ -916,9 +929,12 @@ class TestSearchProducer:
 # ---------------------------------------------------------------------------
 
 def _write_cached_rows(path, shard, pairs, delta=1.0):
-    """Write a fresh identified Tier-1 row for constant e for each of *pairs* to *path*."""
+    """Write a fresh identified Tier-1 row for constant e for each of *pairs* to *path* — fresh for the analysis stage:
+    the fingerprint is taken at the analysis identification depth (R85; the analysis recomputes rows of another
+    depth)."""
+    from dreamer.configs.analysis import analysis_identification_depth
     _cmf_id, shard_id, enc_str = derive_cmf_and_shard_ids(shard)
-    with open(path, "w") as fout:
+    with open(path, "w") as fout, analysis_identification_depth():
         for traj_p, start_p in pairs:
             tid = derive_trajectory_id(shard_id, shard.cmf_name, enc_str,
                                        tuple(int(v) for v in start_p.values()), tuple(int(v) for v in traj_p.values()))

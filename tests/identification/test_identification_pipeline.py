@@ -169,6 +169,91 @@ class TestRankSafeguard:
             assert pl.is_rational_limit_form((p, q), deps) is ref
 
 
+def _incomplete_dependence_column(rational_limit: bool):
+    """
+    A column like kite job 5031402 rows at depth 1000 (R92 item 3; e.g. start (½,−1,−1,−1,½,1), direction
+    (2,−2,−13,0,0,26)): a = X·u₁ + w with the dominant direction u₁ = (1, 2, 1, −6) orthogonal to the form
+    F = (p, q) = ((4, 4, 6, 3), (2, 1, 2, 1)) and to d = (2, −1, 0, 0) = 3q − p.  The dependence finder sees only d
+    (d·a/max|a| ≈ 10⁻³⁰), not the whole plane u₁^⊥ that p and q also lie in, so rank[p; q; d] = rank d + 1 although
+    p·a/q·a = 3 − d·a/q·a tends to L (here π), not to 3.
+    :param rational_limit: Build instead a column on which F really tends to 3 (d·w tiny against q·w).
+    :return: (IntegerColumn, F, d).
+    """
+    import mpmath as mp
+    from dreamer.utils.identification.scoring import IntegerColumn
+    X, x = 10 ** 90, 10 ** 60
+    if rational_limit:
+        w = (x, 2 * x + 1, 0, 0)                                    # d·w = −1, q·w ≈ 4x: p·w/q·w = 3 + O(1/x)
+    else:
+        with mp.workdps(150):                                       # d·w = (3 − π)·q·w: p·w/q·w = π to ≈ 60 digits
+            y = int(mp.nint(2 * x * (1 / (3 - mp.pi) - 1)))
+        w = (x, 0, 0, y)
+    u1 = (1, 2, 1, -6)
+    ic = IntegerColumn([X * u + v for u, v in zip(u1, w)], 1)
+    return ic, ((4, 4, 6, 3), (2, 1, 2, 1)), (2, -1, 0, 0)
+
+
+class TestRankSafeguardIncompleteDependences:
+    """R92 item 3 (2026-12-24): 19 of 100 unidentified kite rows of job 5031402 were 'no form' at fit depth 1000 although
+    LLL and LIReC both returned F = ((4,4,6,3), (2,1,2,1)) holding 3061 digits (excess 3054, bar 16) — the rank
+    safeguard rejected it because the dependence finder had found only d = (2,−1,0,0) of the plane u₁^⊥ that p and q
+    also lie in.  At 100–500 no dependence was significant and at 2000 the whole plane was found: F identified there.
+    The safeguard's premise (p·v/q·v → the rational r of the rank decomposition) is checked on the column."""
+
+    def test_structural_verdict_unchanged_without_a_column(self):
+        ic, form, d = _incomplete_dependence_column(False)
+        assert pl.is_rational_limit_form(form, [d])
+
+    def test_form_converging_to_the_constant_is_not_rational_limit(self):
+        ic, form, d = _incomplete_dependence_column(False)
+        s = pl.score(ic, form, sp.pi, 200)
+        assert s.digits > 55
+        assert not pl.is_rational_limit_form(form, [d], column=ic, digits=s.digits)
+
+    def test_form_really_tending_to_a_rational_is_still_rejected(self):
+        ic, form, d = _incomplete_dependence_column(True)
+        s = pl.score(ic, form, sp.pi, 200)
+        assert pl.is_rational_limit_form(form, [d], column=ic, digits=s.digits)
+
+    def test_accept_keeps_the_genuine_form(self):
+        """The bug: ``_Search.accept`` returned None for F (identification lost at depth 1000)."""
+        ic, (p, q), d = _incomplete_dependence_column(False)
+        search = pl._Search(ic, pl._members(sp.pi), [d], pl.IdentifySettings())
+        cand = search.accept((q, (p,)), 300)
+        assert cand is not None and cand.digits > 55
+
+    def test_accept_still_rejects_a_rational_limit_form(self):
+        ic, (p, q), d = _incomplete_dependence_column(True)
+        search = pl._Search(ic, pl._members(sp.pi), [d], pl.IdentifySettings())
+        assert search.accept((q, (p,)), 300) is None
+
+    def test_denominator_in_span_of_an_incomplete_d_is_kept(self):
+        """Kite shard 60dabb8e (4 of the 19 rows): q = (60,−60,0,−45) = 15·d with d = (4,−4,0,−3) the only dependence
+        found, so the kernel of [p; q; D] has α = 0 ("q·v → 0, the ratio diverges") — yet p·v/q·v holds π to 17 143
+        digits, because p lies in the same dependence plane.  Same column construction as above with q = d."""
+        import mpmath as mp
+        from dreamer.utils.identification.scoring import IntegerColumn
+        X, x = 10 ** 90, 10 ** 60
+        u1, d, p = (1, 2, 1, -6), (2, -1, 0, 0), (4, 4, 6, 3)          # d·u1 = p·u1 = 0
+        with mp.workdps(150):                                          # p·w = π·d·w with w = (x, 0, 0, y)
+            y = int(mp.nint((2 * x * mp.pi - 4 * x) / 3))
+        ic = IntegerColumn([X * u + v for u, v in zip(u1, (x, 0, 0, y))], 1)
+        form = (p, d)
+        s = pl.score(ic, form, sp.pi, 200)
+        assert s.digits > 55 and pl.is_rational_limit_form(form, [d])
+        assert not pl.is_rational_limit_form(form, [d], column=ic, digits=s.digits)
+        assert pl._Search(ic, pl._members(sp.pi), [d], pl.IdentifySettings()).accept((d, (p,)), 300) is not None
+
+    def test_denominator_in_span_d_with_a_diverging_ratio_is_rejected(self):
+        """q·v → 0 while p·v does not: the ratio diverges (α = 0, holds no digit of L) — still rejected."""
+        from dreamer.utils.identification.scoring import IntegerColumn
+        X = 10 ** 90
+        ic = IntegerColumn([X * 1 + 3, X * 2 - 1, X * 1, X * -6 + 5], 1)   # d·a = 7 tiny, p = e_0 not ⊥ u1
+        form = ((1, 0, 0, 0), (2, -1, 0, 0))
+        s = pl.score(ic, form, sp.pi, 200)
+        assert pl.is_rational_limit_form(form, [(2, -1, 0, 0)], column=ic, digits=s.digits)
+
+
 class TestTunedForms:
     """Run-spec row #24 as a walk-type-1 ray (3F2(4), start (1,1,½,1,1), direction (1,1,0,0,0), L(2,χ₋₃) as its 3F2
     series): the column has a dependence 2 + 3·c1 → 0, so coefficients along it are free and the window search reaches
@@ -594,6 +679,24 @@ class TestDerivedSchedule:
         monkeypatch.setattr(pl._Search, "lll", lambda self, w: asked.append(w) or [])
         search.window(best)
         assert asked == [int(best.digits) + math.ceil(pl.step_margin(ic, best.joint, s))]
+
+    def test_accept_cap_is_10_to_the_p_built_once(self, cols, monkeypatch):
+        """Review 2026-12-24, finding 4: ``accept`` passes H_cap = 10^P (P = digits + 100) without building the
+        number again for every candidate (1.3 ms at P = 50 000), and the candidate is unchanged."""
+        _, ic = cols
+        s = pl.IdentifySettings()
+        joint = (WEAK_A[1], (WEAK_A[0],))
+        cold = pl._Search(ic, pl._members(sp.log(2)), [], s).accept(joint, 2000)
+        caps, real = [], pl.sg.required_excess
+        monkeypatch.setattr(pl.sg, "required_excess",
+                            lambda *a, height_cap=None, **k: caps.append(height_cap) or real(*a, height_cap=height_cap,
+                                                                                            **k))
+        got = [pl._Search(ic, pl._members(sp.log(2)), [], s).accept(joint, 2000) for _ in range(2)]
+        assert len(caps) == 2 and caps[0] == 10 ** (max(int(cold.digits), 0) + 100)
+        assert caps[0] is caps[1]
+        for c in got:
+            assert (c.joint, c.digits, c.excess, c.member_digits) == (cold.joint, cold.digits, cold.excess,
+                                                                      cold.member_digits)
 
     def test_identify_runs_the_schedule(self, src_a, monkeypatch):
         """``identify`` runs the derived weights first, in ascending order."""

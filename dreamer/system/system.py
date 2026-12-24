@@ -32,11 +32,13 @@ from dreamer.utils.storage.optimization_objectives import (
     record_raw_value,
     score_record,
 )
-from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids, tier1_row_fresh_in_shard
+from dreamer.utils.multi_processing import SLIM_VALUE_CHARS, load_seen_trajectories
 from dreamer.utils.types import CMFData
 from dreamer.utils.logger import Logger
 from dreamer.utils.constants.constant import Constant
 from dreamer.configs.system import sys_config
+from dreamer.configs.analysis import analysis_identification_depth
 
 constant_type = Union[Constant, str]
 
@@ -95,8 +97,12 @@ class System:
         fresh ``system.RUN_ID`` first.
         :param constants: A constant or constant name, or a list of them; when empty or None, the names in
             ``system.CONSTANTS`` are used.
-        :raises ValueError: When a constant name is not registered.
+        :raises ValueError: When a constant name is not registered, or a setting is out of range (checked first,
+            before any stage: ``config.validate``).
         """
+        from dreamer.configs import config as _config
+        for warning in _config.validate():
+            Logger(warning, Logger.Levels.warning).log()
         Logger.start_run()
         # Fresh run id: REUSE_POLICY='recompute' uses it to ignore earlier runs'
         # rows (it is part of every attribute fingerprint under that policy).
@@ -322,6 +328,7 @@ class System:
             # didn't pass the identification threshold and so don't make it
             # into priorities.  We want all of them in the summary.
             this_run_shards: Dict[str, Set[str]] = defaultdict(set)
+            shard_by_id: Dict[str, Searchable] = {}
             for const, shards in shard_dict.items():
                 for shard in shards:
                     try:
@@ -333,6 +340,7 @@ class System:
                         ).log()
                         continue
                     this_run_shards[const.name].add(shard_id)
+                    shard_by_id[shard_id] = shard
             # Always pass the dict (even if empty) so the summary is scoped
             # to this run's shards only and never shows orphan JSONLs from
             # earlier runs.  An empty dict means "extraction found nothing."
@@ -340,6 +348,8 @@ class System:
                 search_results_root=sys_config.EXPORT_SEARCH_RESULTS,
                 export_cmfs_root=sys_config.EXPORT_CMFS,
                 this_run_shards=dict(this_run_shards),
+                # Only rows that hold under the current Tier-1 settings (R92 item 9).
+                row_fresh=lambda sid, rec: sid in shard_by_id and tier1_row_fresh_in_shard(rec, shard_by_id[sid]),
             )
             if summary_path:
                 Logger(
@@ -463,7 +473,9 @@ class System:
                 case _:
                     raise TypeError(f'unknown analyzer type {analyzer}')
 
-        analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
+        # Every analyzer identifies at the analysis stage's depth (R85; default = the search's), restored after.
+        with analysis_identification_depth():
+            analyzers_results = [analyzer(cmf_data or dict()).execute() for analyzer in analyzers]
         priorities = self.__compact_analysis_results(analyzers_results) if analyzers_results else {}
 
         # add unprioritized elements to the end
@@ -632,11 +644,11 @@ class System:
         objective_name = sys_config.OPTIMIZATION_OBJECTIVE
         label = objective_display_label(objective_name)
         for const in priorities.keys():
-            run_shard_ids: Set[str] = {
-                derive_cmf_and_shard_ids(s)[1] for s in priorities.get(const, [])
+            run_shards: Dict[str, Searchable] = {
+                derive_cmf_and_shard_ids(s)[1]: s for s in priorities.get(const, [])
             }
             best_record, best_value = self.__best_trajectory_record(
-                const, run_shard_ids, objective_name
+                const, run_shards, objective_name
             )
             if best_record is None:
                 Logger(
@@ -673,10 +685,15 @@ class System:
                     pass
 
     @staticmethod
-    def __best_trajectory_record(const: Constant, shard_ids: Set[str], objective_name: str):
+    def __best_trajectory_record(const: Constant, shards: Dict[str, Searchable], objective_name: str):
         """
         Return the best record for *const* under *objective_name* among **this
         run's** searched shards, plus that objective's raw (display) value.
+
+        Rows are merged by ``(trajectory_id, constant)`` (later lines win: a re-walked ray's old line never counts)
+        and only rows fresh under the current Tier-1 settings count (:func:`tier1_row_fresh_in_shard`): a stored row
+        of older settings that this run did not re-walk is not a result of this run (R92 item 9). Only identified rows
+        count, as in the micro-climb.
 
         "Best" is the maximum **signed** objective score (via ``score_record``),
         so it is correct for both "larger is better" and "smaller is better"
@@ -688,7 +705,7 @@ class System:
         runs**, so scanning the whole directory would report a stale run's best.
 
         :param const: The constant whose rows are compared.
-        :param shard_ids: Ids of the shards searched for *const* in this run.
+        :param shards: ``{shard_id: shard}`` of the shards searched for *const* in this run.
         :param objective_name: Name of the optimisation objective (``system.OPTIMIZATION_OBJECTIVE``).
         :return: ``(record, raw value)``, or ``(None, None)`` when the dir is missing, no listed shard file
             exists, or no record carries a finite objective score for this constant.
@@ -701,21 +718,22 @@ class System:
         best_score: float = -float('inf')
         best_record = None
 
-        for shard_id in sorted(shard_ids):
+        for shard_id in sorted(shards):
             fpath = os.path.join(dir_path, f"{shard_id}{jsonl_ext}")
             if not os.path.isfile(fpath):
                 # Shard produced no JSONL (e.g. no trajectories searched).
                 continue
-            records = Importer.imprt(fpath)
-            for record in records:
+            merged = load_seen_trajectories(fpath, omit_values_over=SLIM_VALUE_CHARS)
+            for by_const in merged.values():
                 # Rows are per-(trajectory, constant); only this constant's rows.
-                if record.get("constant") != const.name:
+                record = by_const.get(const.name)
+                if record is None or not tier1_row_fresh_in_shard(record, shards[shard_id]):
                     continue
                 scored = score_record(record, objective_name)
                 if scored is None:
                     continue
-                score, _ = scored
-                if not math.isfinite(score):
+                score, identified = scored
+                if not identified or not math.isfinite(score):   # identified rows only, as the micro-climb
                     continue
                 if score > best_score:
                     best_score = score
