@@ -27,6 +27,7 @@ from dreamer.utils.schemes.module import CatchErrorInModule
 from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
 from dreamer.search.searchers.micro_climb_finalize import finalize_best_trajectories
 from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
+from dreamer.search.searchers.deep_rewalk import deep_rewalk_shard, start_deep_rewalk
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils import monitoring
@@ -101,6 +102,7 @@ class GeneticSearchModV2(SearcherModScheme):
         ).log()
         output_path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl")
         seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
+        rewalk_t0 = start_deep_rewalk()           # R96: settings checked; the shard's search clock
         start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
         handler_cache = make_handler_cache()
@@ -170,6 +172,8 @@ class GeneticSearchModV2(SearcherModScheme):
             )
             # shard consolidation pass (no-op unless rows recorded columns)
             consolidate_shard(output_path, identified_consts, pool=eval_pool)
+            # R96 end-of-shard deep re-walk of the finalists (no-op unless DEEP_REWALK)
+            deep_rewalk_shard(shard, identified_consts, output_path, started=rewalk_t0, pool=eval_pool)
         finally:
             if eval_pool is not None:
                 eval_pool.close()

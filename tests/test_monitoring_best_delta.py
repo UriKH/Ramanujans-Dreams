@@ -123,3 +123,18 @@ def test_run_shards_nodes_pool_and_best(tmp_path):
         assert not any("shard processes" in p["name"] for p in hub.snapshot()["pools"])
     finally:
         monitoring.end_run()
+
+
+def test_deep_pick_has_its_own_board_next_to_the_search_best():
+    """R96: the deep re-walk pick of a shard goes to a "deep δ" board per CMF (the search δ board is unchanged)."""
+    monitoring.deep_pick_delta(0.3, "pFq(3,2)", "s1", "pi", depths=[1000, 4000], search_delta=0.31)   # off: no-op
+    monitoring.start_run("deep")
+    try:
+        monitoring.report_result(_row(0.31))
+        monitoring.deep_pick_delta(0.3033, "pFq(3,2)", "s1", "pi", depths=[1000, 2000, 4000], search_delta=0.31)
+        runmon.hub().best_tracker.flush(force=True)
+        assert _board() == {"pFq(3,2)": {"shard s1 / pi": 0.31},
+                            "pFq(3,2) · deep re-walk": {
+                                "shard s1 / pi (mean δ over depths 1000…4000; search best δ 0.3100)": 0.3033}}
+    finally:
+        monitoring.end_run()

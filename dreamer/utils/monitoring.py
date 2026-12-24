@@ -375,6 +375,29 @@ def best_delta(value: Any, cmf: Any, shard: Any, constant: Any = None) -> None:
     report("delta", value, group=str(cmf), item=item)
 
 
+def deep_pick_delta(value: Any, cmf: Any, shard: Any, constant: Any, *, depths: Any, search_delta: Any) -> None:
+    """
+    Report a shard's deep re-walk pick (R96) on its own "deep δ" board, group ``<cmf> · deep re-walk``, next to the
+    search δ board (which keeps only improvements, so the lower deep δ cannot replace it there). The item names the
+    depths and the shard's search best δ. No-op when off or when ``value`` is None.
+    :param value: The pick's mean δ over the deep depths.
+    :param cmf: The CMF (id or name).
+    :param shard: The shard id.
+    :param constant: The constant (a ``Constant`` or its name).
+    :param depths: The depths of the mean (ascending).
+    :param search_delta: The shard's search best δ.
+    """
+    report = getattr(runmon, "best", None)
+    if report is None or value is None:
+        return
+    cname = getattr(constant, "name", constant)
+    depths = list(depths or ())
+    span = "" if not depths else (str(depths[0]) if len(depths) == 1 else f"{depths[0]}…{depths[-1]}")
+    item = f"shard {shard} / {cname} (mean δ over depths {span}; search best δ {float(search_delta):.4f})"
+    report("deep δ", value, group=f"{cmf} · deep re-walk", item=item, depths=depths,
+           search_delta=float(search_delta))
+
+
 def report_result(row: Any) -> None:
     """
     A search result row (:class:`TrajectoryDTO`) → :func:`best_delta`, when it is an
