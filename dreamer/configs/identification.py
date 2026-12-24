@@ -5,7 +5,7 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable, require_choice, require_int, require_increasing_ints
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints, require_number
 
 #: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
 REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
@@ -143,15 +143,32 @@ class IdentificationConfig(Configurable):
                   "open research (R37). Try (1, 2) to enable."},
     )
 
+    FORM_CHOICE_DELTA_WINDOW: float = field(
+        default=0.005,
+        metadata={"description": "The 'level' ranking stores the form with the best delta across convergence levels "
+                  "(R97, user 2026-12-24: \"We always want to store the form which gives the best delta for the "
+                  "ray\"): inside each level the smallest reduced denominator, then the smallest coefficients; across "
+                  "the levels (a slower level only if it holds REQUIRED_DIGITS) the highest delta at the delta depth, "
+                  "and among the level representatives within this window of it the smallest coefficients. A number "
+                  ">= 0; 0 = the best delta alone. Default 0.005: the only cross-level picks that close in the study "
+                  "were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep. Rows stored "
+                  "before R97 (fastest level first) stay fresh at the default and are re-identified only on a rerun "
+                  "(system.REUSE_POLICY='recompute'); another window recomputes them. Study: "
+                  "context/investigations/search_speed/r97_form_choice/."},
+    )
+
     def validate(self) -> None:
         """
         Check the depth knobs (R85), whose bad values would otherwise fail only inside the identification workers.
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
-            not an int > 0, or ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints.
+            not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints, or
+            ``FORM_CHOICE_DELTA_WINDOW`` not a finite number >= 0.
         """
         require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
+        require_number("identification", "FORM_CHOICE_DELTA_WINDOW", self.FORM_CHOICE_DELTA_WINDOW, minimum=0,
+                       finite=True)
 
 
 identification_config: IdentificationConfig = IdentificationConfig()

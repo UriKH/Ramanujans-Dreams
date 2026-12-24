@@ -42,14 +42,15 @@ def require_int(section: str, name: str, value, *, minimum: Optional[int] = None
         raise _bad(section, name, value, allowed)
 
 
-def require_number(section: str, name: str, value, *, minimum: Optional[float] = None) -> None:
+def require_number(section: str, name: str, value, *, minimum: Optional[float] = None, finite: bool = False) -> None:
     """
-    Check that ``value`` is a real number (not a bool, not NaN) ``>= minimum``.
+    Check that ``value`` is a real number (not a bool, not NaN) ``>= minimum``, and not infinite when ``finite``.
     :raises ValueError: Naming the knob, the value and the allowed values.
     """
     if (isinstance(value, bool) or not isinstance(value, Real) or math.isnan(float(value))
-            or (minimum is not None and value < minimum)):
-        raise _bad(section, name, value, "a number" + (f" >= {minimum}" if minimum is not None else ""))
+            or (finite and math.isinf(float(value))) or (minimum is not None and value < minimum)):
+        raise _bad(section, name, value, ("a finite number" if finite else "a number")
+                   + (f" >= {minimum}" if minimum is not None else ""))
 
 
 def require_increasing_ints(section: str, name: str, value) -> None:

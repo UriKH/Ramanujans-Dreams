@@ -34,9 +34,11 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    candidate is scored at N_δ = 1.25·N, a column it was not fitted to — it must gain digits, hold significantly for
    one fixed vector, pass the line rule (≥ 1.25·D(N) − :func:`line_tolerance` digits there; one-sided) and converge.  A form
    tuned to N fails the line rule and points to the weight of the genuine form it was tuned from (one more LLL there);
-   the lattice of all candidates adds short members.  Then the fastest convergence level (digits gained N → N_δ), the
-   smallest reduced denominator (best δ), the smallest coefficients, as one fixed representative along the
-   dependences — so the form does not depend on N.  It must hold ``required_digits`` at N (else deeper).  The other
+   the lattice of all candidates adds short members.  Then, inside each convergence level (digits gained N → N_δ),
+   the smallest reduced denominator, the smallest coefficients, as one fixed representative along the
+   dependences — so the form does not depend on N; across the levels the best δ at N_δ, the smallest coefficients
+   within ``delta_window`` of it (R97; a slower level counts only if it holds ``required_digits``).  It must hold
+   ``required_digits`` (else deeper).  The other
    rankings (``excess``: digits beyond a chance relation of the same coefficient size; ``digits``;
    ``held_out_digits``; ``delta``) — and joint targets — choose on the fit column first and run the held-out check in
    rank order.  δ is computed at N_δ (deeper δ is less noisy) at a precision above the form's accuracy.
@@ -140,6 +142,12 @@ class IdentifySettings:
     #: factor (a much better δ; 4F3(½) shard 4140: −0.07 → +0.15).  () = off — the default (user 2026-11-28: a
     #: heuristic tested on two shards only; ledger R37 studies the general common factor).
     modular_lcm_factors: Tuple[int, ...] = ()
+    #: δ tie window of the "level" choice across convergence levels (R97, user 2026-12-24: "We always want to store
+    #: the form which gives the best delta for the ray"): among the level representatives within this much of the best
+    #: δ at 1.25N, the smallest coefficients win (:func:`_best_delta_across_levels`).  0.005: the only cross-level
+    #: picks that close in the study were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep
+    #: (``context/investigations/search_speed/r97_form_choice/``).  0 = the best δ alone.
+    delta_window: float = 0.005
 
 
 @dataclass(frozen=True)
@@ -1261,6 +1269,18 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        smallest Euclidean norm (4F3(1) shard 1838: four trajectories, four equivalent p, q → one form).  Then the
        canonical member modulo the EXACT dependences (:func:`_exact_canonical`): the same form whatever the pool or the
        margin.
+    6. **Best δ across the levels** (R97, user 2026-12-24: "We always want to store the form which gives the best
+       delta for the ray (provided by the LLL identification process)").  Every slower convergence level of the passing
+       candidates that hold the required digits (:func:`holds_required`) gets its own representative by steps 4 and 5
+       (levels: the exact eigen level, else rate clusters — a new level when the gain over N → 1.25N falls more than
+       the margin below the cluster's fastest member, as in step 3).  The stored form is the representative with the
+       highest δ at 1.25N; within ``delta_window`` of it the smallest coefficients (:func:`_best_delta_across_levels`).
+       A slower level can have the higher δ: a large gcd(P, Q) makes its reduced denominator grow more slowly (kite
+       …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506; genuine to depth 8000).  Step 4 stays inside
+       a level: there a smaller-δ form with the smaller denominator never lost δ deep (0 of 141 picks; the δ-first
+       picks had coefficients 10^15–10^36 and a shallow advantage decaying as 1/N).  The top level's representative
+       is always a choice, so a row's δ never drops by more than the window; a trajectory with one level is unchanged.
+       Study: ``context/investigations/search_speed/r97_form_choice/README.md`` (rule ``LV``).
     :param search: The search at the fit depth (its accepted candidates; more LLL calls run through it).
     :param ics: depth → integer column of the checked depths.
     :param ic_held: The column at the held-out depth.
@@ -1372,23 +1392,77 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
             if any(v[m:]):
                 search.accept((tuple(v[m:]), (tuple(v[:m]),)), hint)
         level = top_level()
-    # 4. reduced denominator, then size
-    win = _smallest(level, held, m_digits, key=lambda c: (_height(c), _flat(c)))
-    # 5. one fixed representative
-    absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
-    if absorbed:
-        basis = lt.reduce_rows(absorbed)
-        reps = [win]
-        for p in _nearest_points(win.joint[1][0], basis):
-            for q in _nearest_points(win.joint[0], basis):
-                if not any(q) or (tuple(q), (tuple(p),)) == win.joint:
-                    continue
-                c = search.accept((tuple(q), (tuple(p),)), int(2 * win.digits) + 100)
-                if c is not None and abs(c.digits - win.digits) <= m_digits and passes(c):
-                    reps.append(c)
-        win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
-    win = _exact_canonical(search, win, columns)
+    def represent(cands: Sequence[_Candidate]) -> _Candidate:
+        """
+        Steps 4 and 5 for the candidates of one level: the smallest reduced denominator, then size; then one fixed
+        representative along the absorbed dependences and the canonical member modulo the exact ones.
+        :param cands: The level's candidates (non-empty, all passing).
+        :return: The level's representative.
+        """
+        # 4. reduced denominator, then size
+        win = _smallest(cands, held, m_digits, key=lambda c: (_height(c), _flat(c)))
+        # 5. one fixed representative
+        absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
+        if absorbed:
+            basis = lt.reduce_rows(absorbed)
+            reps = [win]
+            for p in _nearest_points(win.joint[1][0], basis):
+                for q in _nearest_points(win.joint[0], basis):
+                    if not any(q) or (tuple(q), (tuple(p),)) == win.joint:
+                        continue
+                    c = search.accept((tuple(q), (tuple(p),)), int(2 * win.digits) + 100)
+                    if c is not None and abs(c.digits - win.digits) <= m_digits and passes(c):
+                        reps.append(c)
+            win = _smallest(reps, held, m_digits, key=lambda c: (sum(x * x for x in _flat(c)), _flat(c)))
+        return _exact_canonical(search, win, columns)
+
+    def slower_levels(pool: Sequence[_Candidate]) -> List[List[_Candidate]]:
+        """
+        The candidates of the levels below the top one, grouped by level as step 3 measures it.
+        :param pool: Passing candidates outside the top level.
+        :return: One list per level (exact level, or rate cluster from the fastest down).
+        """
+        if unit_levels:
+            by_level: Dict[int, List[_Candidate]] = {}
+            for c in pool:
+                by_level.setdefault(exact_level(c), []).append(c)
+            return [by_level[k] for k in sorted(by_level, reverse=True)]
+        groups: List[List[_Candidate]] = []
+        for c in sorted(pool, key=lambda c: (-rate(c), _flat(c))):
+            if groups and (rate(groups[-1][0]) - rate(c)) * (d_depth - depth) <= m_digits:
+                groups[-1].append(c)
+            else:
+                groups.append([c])
+        return groups
+
+    win = represent(level)
+    # 6. best δ across the levels (R97)
+    top = {c.joint for c in top_level()} | {win.joint}
+    pool = [c for c in list(search.seen.values())
+            if c.joint not in top and passes(c) and holds_required(settings, c.digits, held(c).digits)]
+    if pool:
+        reps = [win] + [represent(g) for g in slower_levels(pool)]
+        win = _best_delta_across_levels(reps, held, settings.delta_window)
     return win, held(win)
+
+
+def _best_delta_across_levels(reps: Sequence[_Candidate], held: Callable, window: float) -> _Candidate:
+    """
+    The last step of the "level" choice (R97): the level representative with the highest δ at 1.25N; among those
+    within ``window`` of it, the smallest height, then the higher δ, then a fixed order.  A representative without a δ
+    is never preferred to one with a δ.
+    :param reps: The level representatives (non-empty; the top level's first).
+    :param held: Candidate → held-out scores (``delta``).
+    :param window: The δ tie window (≥ 0).
+    :return: The chosen representative.
+    """
+    deltas = [held(c).delta for c in reps]
+    known = [(c, d) for c, d in zip(reps, deltas) if d is not None]
+    if not known:
+        return reps[0]
+    best = max(d for _, d in known)
+    near = [(c, d) for c, d in known if d >= best - window]
+    return min(near, key=lambda t: (_height(t[0]), -t[1], _flat(t[0])))[0]
 
 
 def _faster_level_unresolved(per_step: float, unit_levels: Sequence[float], depth: int, margin: float) -> bool:

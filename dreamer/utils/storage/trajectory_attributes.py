@@ -2258,6 +2258,7 @@ class TrajectoryAttributesHandler:
                          else float(identification_config.LINE_MARGIN)),
             digit_margin=float(identification_config.DIGIT_MARGIN),
             modular_lcm_factors=tuple(int(k) for k in identification_config.MODULAR_LCM_FACTORS),
+            delta_window=float(identification_config.FORM_CHOICE_DELTA_WINDOW),
         )
 
     def _identification(self):
