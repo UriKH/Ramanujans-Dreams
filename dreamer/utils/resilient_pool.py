@@ -115,7 +115,7 @@ def _measured_call(fn, args, mark=None):
     While the task runs, the file *mark* exists (created at the start); when the
     task returns or raises it is renamed to ``<mark>.done``, which the pool removes
     once it has the result (``ResilientPool._resolve``), so the window also covers
-    pickling and sending the result back.  After a worker death the files left over
+    pickling and sending the result back.  The marker holds the worker's pid.  After a worker death the files left over
     name the tasks that were really running on the broken executor
     (``ResilientPool._recover``).  A marker that cannot be written (ENOSPC, EMFILE)
     does not fail the task; the fourth item of the result says so.
@@ -134,7 +134,8 @@ def _measured_call(fn, args, mark=None):
     marked = None
     if mark:
         try:
-            open(mark, "w").close()
+            with open(mark, "w") as f:
+                f.write(str(os.getpid()))       # which worker ran it (see ResilientPool._take_markers)
             marked = True
         except OSError:
             mark = None
@@ -311,6 +312,25 @@ def await_exit(procs, timeout: float = 5.0, kill_after: float = 5.0) -> List[int
     return killed
 
 
+def _died_by_itself(procs, killed) -> set:
+    """
+    :param procs: The broken executor's worker processes (all exited).
+    :param killed: Pids :func:`await_exit` had to SIGKILL.
+    :return: Pids of the workers that did not end by the executor's SIGTERM nor by our SIGKILL (OOM-killed,
+        crashed, exited) — unknown exit codes count as such.
+    """
+    import signal
+    out = set()
+    for p in procs:
+        try:
+            code = p.exitcode
+        except ValueError:               # closed: unknown
+            code = None
+        if p.pid not in killed and code != -signal.SIGTERM:
+            out.add(p.pid)
+    return out
+
+
 def _finished(future) -> bool:
     """
     :param future: An executor future.
@@ -434,6 +454,9 @@ class ResilientPool:
         #: Cores borrowed from the run's spare budget and not given back (workers beyond ``requested``).
         self.borrowed = 0
         self.borrows = 0
+        #: Cores borrowed over the pool's life (kept grants, summed; reported by ``pool_closed``).
+        self.borrowed_total = 0
+        self._close_logged = False
         self._last_borrow = 0.0
         self._no_borrow_until = 0.0
         self._processes = memory_worker_cap(self._requested)
@@ -825,6 +848,7 @@ class ResilientPool:
         if keep <= 0:
             return
         self.borrowed += keep
+        self.borrowed_total += keep
         self.borrows += 1
         self._processes += keep
         ex._max_workers = self._processes
@@ -1133,12 +1157,13 @@ class ResilientPool:
             Logger.Levels.warning, pool=self._name, task=task.seq, mark_dir=self._mark_dir,
         )
 
-    def _take_markers(self) -> Optional[set]:
+    def _take_markers(self) -> Optional[Dict[int, tuple]]:
         """
         Read and clear the start markers (call only when no worker of the executor is alive).
-        :return: Sequence numbers of the tasks that had started and whose result the pool has not collected (still
-            running, or returned and their result not received), or ``None`` (no marker directory).  The caller
-            keeps only unfinished tasks.
+        :return: ``{task seq: (returned, worker pid or None)}`` for the tasks that had started and whose result the
+            pool has not collected — *returned* is False while the task was still running, True once it had returned
+            (its result was being pickled or sent) — or ``None`` (no marker directory).  The caller keeps only
+            unfinished tasks.
         """
         if not self._mark_dir:
             return None
@@ -1146,23 +1171,33 @@ class ResilientPool:
             names = os.listdir(self._mark_dir)
         except OSError:
             return None
-        started = set()
+        marks: Dict[int, tuple] = {}
         for name in names:
+            path = os.path.join(self._mark_dir, name)
+            returned = name.endswith(_DONE)
             try:
-                started.add(int(name[:-len(_DONE)] if name.endswith(_DONE) else name))
+                seq = int(name[:-len(_DONE)] if returned else name)
             except ValueError:
                 continue
             try:
-                os.unlink(os.path.join(self._mark_dir, name))
+                with open(path) as f:
+                    pid = int(f.read().strip() or "x")
+            except (OSError, ValueError):
+                pid = None
+            marks[seq] = (returned, pid)
+            try:
+                os.unlink(path)
             except OSError:
                 pass
-        return started
+        return marks
 
     def _recover(self) -> None:
         """A worker died: blame the tasks that were running, restart smaller, and requeue every unfinished task.
 
-        Only tasks whose start marker is left over (they had started on the broken executor and their result did not
-        arrive) are suspects; tasks still queued are requeued without blame.  (Called after ``BrokenProcessPool``, when the
+        Only tasks whose start marker is left over are suspects: tasks still running on the broken executor, and
+        tasks that had returned on a worker that died **by itself** (not one the executor or :func:`await_exit` then
+        terminated) — a death while the result was pickled or sent.  A task that had returned on a worker the
+        executor terminated only lost its result in transit: it is requeued without blame, like tasks still queued.  (Called after ``BrokenProcessPool``, when the
         executor has already failed every pending future, so the futures cannot tell which tasks were running.)
         When the markers name no unfinished task — a death outside the marker window: while arguments were
         unpickled, in the worker initializer, or with a marker that could not be written —
@@ -1178,11 +1213,16 @@ class ResilientPool:
         broken = self._executor
         procs = list((getattr(broken, "_processes", None) or {}).values())
         broken.shutdown(wait=False, cancel_futures=True)
-        await_exit(procs)
-        started = self._take_markers()
+        killed = set(await_exit(procs))
+        marks = self._take_markers()
         unfinished = sorted((t for t in self._outstanding.values()
                              if not t.done and t.future is not None and t.gen == self._gen
                              and not _finished(t.future)), key=lambda t: t.seq)
+        started = None
+        if marks is not None:
+            died = _died_by_itself(procs, killed)
+            started = {seq for seq, (returned, pid) in marks.items()
+                       if not returned or pid is None or pid in died}
         suspects = unfinished if started is None else [t for t in unfinished if t.seq in started]
         blame = "all" if started is None else "marker"
         if not suspects and unfinished:
@@ -1395,6 +1435,7 @@ class ResilientPool:
             self._bg_stop.set()
             self._wake.set()
         with self._lock:
+            held = self.borrowed
             self._give_back_all()
             self._retiring = []
         if self._reporter is not None and self._reported:
@@ -1407,15 +1448,20 @@ class ResilientPool:
         if handle is not None:
             self._monitor_handle = None
             from dreamer.utils import monitoring
-            from dreamer.utils.logger import Logger
             monitoring.unregister_pool(handle)
+        if not self._close_logged:               # once, also without a run monitor (like pool_created)
+            self._close_logged = True
+            from dreamer.utils.logger import Logger
+            borrowed = (f", {self.borrowed_total} core(s) borrowed in {self.borrows} grant(s), {held} held at close"
+                        if self.borrowed_total else "")
             Logger.event(
                 "pool_closed",
-                f"[{self._name}] closed after {self.completed} task(s), {self.deaths} worker death(s)",
+                f"[{self._name}] closed after {self.completed} task(s), {self.deaths} worker death(s){borrowed}",
                 Logger.Levels.debug, pool=self._name, completed=self.completed, deaths=self.deaths,
                 shrinks=self.shrinks, grows=self.grows, peak_mb=round(self.peak_worker_mb, 1),
                 task_seconds=round(self.task_seconds, 1), longest_s=round(self.longest_s, 1),
-                slow_tasks=self._slow_count,
+                slow_tasks=self._slow_count, borrowed_at_close=held, borrowed_total=self.borrowed_total,
+                borrows=self.borrows,
             )
 
     def close(self) -> None:

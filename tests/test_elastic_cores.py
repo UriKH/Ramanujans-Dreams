@@ -1158,3 +1158,38 @@ class TestBackgroundThreadAndRetire:
                 assert pool.borrowed == 0 and c.held == 0   # a reused pid: the retired worker is gone
         finally:
             pool.terminate()
+
+
+class TestPoolClosedReportsBorrowing:
+    """The ``pool_closed`` event reports the borrowed cores: held at close and borrowed over the pool's life."""
+
+    def _closed_fields(self, monkeypatch):
+        from dreamer.utils.logger import Logger
+        seen = []
+        real = Logger.event.__func__
+
+        def spy(cls, kind, msg, level=None, **fields):
+            if kind == "pool_closed":
+                seen.append(fields)
+            return real(cls, kind, msg, level, **fields)
+        monkeypatch.setattr(Logger, "event", classmethod(spy))
+        return seen
+
+    def test_borrowing_pool(self, elastic_budget, monkeypatch):
+        from dreamer.utils.resilient_pool import ResilientPool
+        seen = self._closed_fields(monkeypatch)
+        pool = ResilientPool(2, elastic=True, name="eval pool")
+        list(pool.imap_unordered(_sleep_pid, [0.2] * 30))
+        held = pool.borrowed
+        assert held > 0 and pool.borrowed_total >= held
+        pool.close()
+        pool.join()
+        assert seen and seen[-1]["borrowed_at_close"] == held
+        assert seen[-1]["borrowed_total"] == pool.borrowed_total >= held
+
+    def test_pool_that_never_borrowed(self, monkeypatch):
+        from dreamer.utils.resilient_pool import ResilientPool
+        seen = self._closed_fields(monkeypatch)
+        with ResilientPool(1, name="t") as pool:
+            pool.apply_async(_sleep_pid, (0.0,)).get()
+        assert seen[-1]["borrowed_at_close"] == 0 and seen[-1]["borrowed_total"] == 0
