@@ -268,6 +268,10 @@ class SearchConfig(Configurable):
         default=1.25,
         metadata={"description": "Run up to cores x this factor workers in total when shards run concurrently (K = cores*factor // workers per shard). > 1 lets the extra workers use cores that one shard leaves idle (waiting for its slowest walk, start-up, seeding) — with look-ahead on, its speculative walks run there. Measured on Zeus (5-D, two rounds): 1.25 with look-ahead on was fastest (~16 % faster than look-ahead off, ~35 % faster than 1.0 with look-ahead on); 1.5 was slower; without look-ahead it gives nothing. Costs ~20 % more memory (each shard's pool still caps itself to its memory share). 1.0 = one worker per core."},
     )
+    ANNEAL_ELASTIC_CORES: bool = field(
+        default=True,
+        metadata={"description": "Elastic cores for concurrent shards: once no shard is queued, the cores of a finished shard go to a spare budget, and the eval pools of the shards still running borrow them whenever they have more queued walks than workers (micro-climb batches, SA steps wider than the pool, consolidation). The total of workers never exceeds the shard plan's K x W, borrowed cores bring their share of memory and are kept only if they fit, and a shard that ends or dies (also SIGKILL) returns them. Rows are unchanged (up to the known (p, q) cache order effect). False = every shard keeps its own workers. Does nothing with system.POOL_START_METHOD='fork' (such pools cannot add workers mid-run; System.run warns); the default 'auto' uses forkserver/spawn."},
+    )
     ANNEAL_NUM_EVAL_WORKERS: int = field(
         default=0,
         metadata={"description": "Worker cap for evaluating the neighbour batch in each SA step. 0/None = use the full core budget (search_worker_budget); a positive value caps at min(value, budget). A resolved count <= 1 runs serial."},
@@ -368,6 +372,24 @@ class SearchConfig(Configurable):
                   "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
                   "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
                   "end of each round), and was never slower in total."},
+    )
+    MICRO_CLIMB_TIE_BAND: Optional[float] = field(
+        default=0.01,
+        metadata={"description": "Micro-hill-climb finalization: a trajectory is tied with the shard's best when its "
+                  "score >= best - MICRO_CLIMB_TIE_BAND (inclusive; a number >= 0, in the objective's units; 0 = "
+                  "only equal scores). None: the rounding rule instead (MICRO_CLIMB_TIE_DECIMALS). Default 0.01 "
+                  "(R94, 2026-12-24): it contains every tie of the old 2-dp rounding rule, also after the cap, and "
+                  "has no rounding boundary (2 dp split 0.3451 / 0.3449 but tied 0.3449 / 0.3351, so the tie set "
+                  "jumped with the ±0.002 depth wobble of δ). Kite job 5031402 replay: same final δ as 2 dp with the "
+                  "job's ranking (+12% micro-climb walks); under the δ(1000) read noise model the worst shard loss "
+                  "is 1.5e-3 vs 4.7e-2 for 2 dp; narrower bands (0.001-0.005) and 3 dp miss real climb gains "
+                  "(up to 0.08). See context/investigations/search_speed/r94_tie_band/."},
+    )
+    MICRO_CLIMB_TIE_DECIMALS: int = field(
+        default=2,
+        metadata={"description": "Micro-hill-climb finalization, used only when MICRO_CLIMB_TIE_BAND is None: a "
+                  "trajectory is tied with the shard's best when its score rounds to the same number of decimals "
+                  "(int >= 0). 2 = the rule before R94; 3 = a 10x narrower bucket (still has rounding boundaries)."},
     )
 
     # ============================== Genetic search — parallelism ==============================
@@ -584,15 +606,55 @@ class SearchConfig(Configurable):
     )
 
 
+    def config_warnings(self):
+        """
+        Valid but ineffective settings, logged at the start of ``System.run``.
+        :return: A warning when ``ANNEAL_ELASTIC_CORES`` is on while ``system.POOL_START_METHOD`` is ``'fork'``
+            (pools of that start method cannot add workers mid-run, so no core is ever lent).
+        """
+        from .system import sys_config
+        method = str(getattr(sys_config, "POOL_START_METHOD", "auto") or "auto").lower()
+        if self.ANNEAL_ELASTIC_CORES and method == "fork":
+            return ["search.ANNEAL_ELASTIC_CORES=True does nothing with system.POOL_START_METHOD='fork' (fork pools "
+                    "cannot add workers mid-run); use 'auto', 'forkserver' or 'spawn' for elastic cores, or set "
+                    "ANNEAL_ELASTIC_CORES=False"]
+        return []
+
     def validate(self) -> None:
         """
         Check the micro-climb knobs, whose bad values would otherwise show only after every shard's SA (the
-        schedule, R91) or silently climb every tie (a negative cap, R84).
-        :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`, or
-            ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None.
+        schedule, R91), silently climb every tie (a negative cap, R84) or show only at the first micro-climb (the
+        tie rule, R94).
+        :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
+            ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
+            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
         """
         require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
+        validate_micro_climb_ties(self)
+
+
+def validate_micro_climb_ties(cfg: "SearchConfig") -> None:
+    """
+    Check the micro-climb tie-rule settings (fail fast: called at the start of ``System.run`` and of every
+    micro-climb finalization).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when ``MICRO_CLIMB_TIE_BAND`` is not None
+        or a finite number >= 0, or ``MICRO_CLIMB_TIE_DECIMALS`` is not an int >= 0.
+    """
+    band = getattr(cfg, "MICRO_CLIMB_TIE_BAND", 0.01)
+    if band is not None:
+        if isinstance(band, bool) or not isinstance(band, (int, float)):
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a number >= 0")
+        if not math.isfinite(band) or band < 0:
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a finite "
+                             f"number >= 0")
+    decimals = getattr(cfg, "MICRO_CLIMB_TIE_DECIMALS", 2)
+    if isinstance(decimals, bool) or not isinstance(decimals, int):
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
+    if decimals < 0:
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
 
 
 search_config: SearchConfig = SearchConfig()

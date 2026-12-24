@@ -4,6 +4,7 @@ A genuine form holds its digit line at twice its δ depth; a wrong form does not
 Case: 3F2(½), log 2, trajectory A (identification_cases), walk type 1 — the stored row of the identification tests.
 """
 import json
+from types import SimpleNamespace
 
 import pytest
 import sympy as sp
@@ -96,7 +97,8 @@ def test_stage_patches_the_shard_file_and_reports_a_failure(tmp_path, monkeypatc
     monkeypatch.setattr(mod.Logger, "event", classmethod(lambda cls, kind, msg, level=None, **f: events.append(kind)))
     stage = mod.Tier3PostProcessModV1.__new__(mod.Tier3PostProcessModV1)
     stage._cmf_lookup = {"c": rt_pFq(3, 2, sp.Rational(1, 2))}
-    monkeypatch.setattr(stage, "_shard_paths", lambda: [str(path)])
+    shard = SimpleNamespace(cmf=stage._cmf_lookup["c"], use_inv_t=True)   # walk type 1, as the rows (fresh)
+    monkeypatch.setattr(stage, "_shard_files", lambda: [(str(path), shard)])
     monkeypatch.setattr(stage, "_constant_sympy", lambda record: sp.log(2))
     stage._verify_forms_stage()
     rows = load_seen_trajectories(str(path))
@@ -130,7 +132,8 @@ def test_joint_forms_are_reported_as_not_checked(tmp_path, monkeypatch):
     from dreamer.post_process import tier3_post_process_mod as mod
     joint_row = {"trajectory_id": "j1", "constant": "joint[zeta-2,zeta-3]", "identified": True, "p_vector": None,
                  "q_vector": None, "joint_forms": {"q": [0, 0, -18, 0], "p": [[0, -3, -34, 0], [-3, 8, -4, 0]]},
-                 "delta": 0.03, "delta_depth": 500, "identify_digits": 40, "cmf_id": "c", "shard_id": "s"}
+                 "delta": 0.03, "delta_depth": 500, "identify_digits": 40, "cmf_id": "c", "shard_id": "s",
+                 "direction": [1, 0, 0, 0, 0]}
     same_form = dict(joint_row, trajectory_id="j2", delta=0.02)
     path = tmp_path / "s.jsonl"
     path.write_text(json.dumps(joint_row) + "\n" + json.dumps(same_form) + "\n")
@@ -153,6 +156,8 @@ def test_joint_forms_are_reported_as_not_checked(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "Logger", _Logger)
     stage = mod.Tier3PostProcessModV1.__new__(mod.Tier3PostProcessModV1)
     stage._cmf_lookup = {"c": rt_pFq(3, 2, sp.Rational(1, 2))}
-    monkeypatch.setattr(stage, "_shard_paths", lambda: [str(path)])
+    # The rows carry no fingerprint: 'keep' counts them as fresh (this test is about the joint-form report).
+    monkeypatch.setattr(config.system, "REUSE_POLICY", "keep")
+    monkeypatch.setattr(stage, "_shard_files", lambda: [(str(path), SimpleNamespace(cmf=stage._cmf_lookup["c"]))])
     stage._verify_forms_stage()
     assert any("1 joint form" in m and "not checked" in m for m in messages)
