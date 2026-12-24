@@ -283,6 +283,44 @@ class TestOff:
         assert not (tmp_path / dr.DEEP_REWALK_DIR).exists()
 
 
+# --------------------------------------------------------------------------------------------- summary
+
+
+class TestSummary:
+    def _record(self, tmp_path, shard_id, run_id="run1"):
+        folder = tmp_path / dr.DEEP_REWALK_DIR
+        folder.mkdir(exist_ok=True)
+        rec = {"run_id": run_id, "shard_id": shard_id, "search_seconds": 1000.0, "used_seconds": 5.0,
+               "decisions": [{"constant": "log-2", "status": "rewalked", "reason": None, "pick": f"{shard_id}__b",
+                              "search_best": f"{shard_id}__a", "changed": True, "depths": [1000, 2000, 4000],
+                              "finalists": [{"trajectory_id": f"{shard_id}__a", "search_delta": 0.3051,
+                                             "deep_delta": 0.3001},
+                                            {"trajectory_id": f"{shard_id}__b", "search_delta": 0.3030,
+                                             "deep_delta": 0.3033}]},
+                             {"constant": "pi", "status": "skipped", "reason": "clear_winner", "finalists": [
+                                 {"trajectory_id": f"{shard_id}__c", "search_delta": 0.2}]}]}
+        (folder / f"{shard_id}.json").write_text(json.dumps(rec))
+
+    def test_section_lists_picks_and_skips_and_the_share(self, tmp_path):
+        self._record(tmp_path, "s1")
+        md = dr.render_deep_rewalk_section(str(tmp_path))
+        assert "Deep re-walk of the finalists" in md
+        assert "| `s1` | log-2 | rewalked | 0.3051 | b | 0.3033 | 4000 | yes |" in md
+        assert "| `s1` | pi | skipped (clear_winner) | 0.2000 | — | — | — | no |" in md
+        assert "0.50 %" in md
+
+    def test_this_run_filter_and_off(self, tmp_path):
+        assert dr.render_deep_rewalk_section(str(tmp_path)) == ""
+        self._record(tmp_path, "old")
+        assert dr.render_deep_rewalk_section(str(tmp_path), {"log-2": {"new"}}) == ""
+
+    def test_summary_markdown_has_the_section(self, tmp_path):
+        from dreamer.utils.storage.summary import build_summary_markdown
+        (tmp_path / "s1.jsonl").write_text(json.dumps(_row("s1__a", 0.3051, const="log-2")) + "\n")
+        self._record(tmp_path, "s1")
+        assert "Deep re-walk of the finalists" in build_summary_markdown(search_results_root=str(tmp_path))
+
+
 # --------------------------------------------------------------------------------------------- end to end
 
 
@@ -370,17 +408,28 @@ def test_end_to_end_small_cmf(tmp_path, monkeypatch):
                     deep_rows.append(row)
         assert len(events) == 1, events
         ev = events[0]
-        assert ev["status"] in ("rewalked", "skipped")
+        assert ev["status"] == "rewalked", ev
         assert {"shard", "constant", "budget_s", "used_s", "search_s", "finalists"} <= set(ev)
-        if ev["status"] == "rewalked":
-            assert 2 <= len(deep_rows) <= 5
-            assert sum(1 for r in deep_rows if r.get("deep_rewalk_pick")) == 1
-            for r in deep_rows:
-                assert r["deep_delta_depths"] and r["deep_delta_depths"][0] == 200
-                assert math.isfinite(r["deep_delta"])
-                assert r["deep_delta"] == pytest.approx(sum(r["deep_delta_values"]) / len(r["deep_delta_values"]))
-        else:
-            assert ev["reason"] in ("too_few_finalists", "too_few_walked"), ev
+        assert 2 <= len(deep_rows) <= 5
+        assert sum(1 for r in deep_rows if r.get("deep_rewalk_pick")) == 1
+        for r in deep_rows:
+            assert r["deep_delta_depths"] and r["deep_delta_depths"][0] == 200
+            assert math.isfinite(r["deep_delta"])
+            assert r["deep_delta"] == pytest.approx(sum(r["deep_delta_values"]) / len(r["deep_delta_values"]))
         side = json.loads((tmp_path / "on" / dr.DEEP_REWALK_DIR / f"{name[:-len('.jsonl')]}.json").read_text())
         assert side["run_id"] == "r96-test" and side["search_seconds"] > 0
         assert side["used_seconds"] >= 0
+
+        # The same step in this process (no pool) on a copy of the OFF file reads the same deep δ.
+        import shutil
+        import time
+        solo = tmp_path / "solo"
+        solo.mkdir()
+        shutil.copy(off_path, solo / name)
+        l2, shards = _log2_shards(monkeypatch)
+        decisions = dr.deep_rewalk_shard(shards[0], [l2], str(solo / name), started=time.monotonic() - 100.0)
+        assert decisions and decisions[0]["status"] == "rewalked"
+        solo_rows = _merged(solo / name)
+        for r in deep_rows:
+            twin = solo_rows[r["trajectory_id"]][r["constant"]]
+            assert twin["deep_delta_values"] == r["deep_delta_values"]
