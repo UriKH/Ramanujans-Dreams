@@ -225,8 +225,15 @@ class TestSetting:
         """User 2026-12-24 (option b): 'cells' is the config default; the pure pipeline's dataclass default stays 'off'."""
         from dreamer.configs import config
         assert config.identification.COMMON_FACTOR_SEARCH == "cells"
-        assert config.identification.COMMON_FACTOR_LADDER is True
         assert pl.IdentifySettings().common_factor_search == "off"
+
+    def test_ladder_off_by_default(self):
+        """User 2026-12-24: "I don't want to make the LLL identification worse in any way!" — no stop rule of the
+        weight ladder is provably safe (README Part 3), so the cell call runs at the level's weight only by default."""
+        from dreamer.configs import config
+        assert config.identification.COMMON_FACTOR_LADDER is False
+        assert pl.IdentifySettings().common_factor_ladder is False
+        assert cf.cell_weights(60000, 2) == [60000]
 
     def test_off_never_calls_the_module(self, monkeypatch):
         def boom(*a, **k):
