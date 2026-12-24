@@ -149,9 +149,9 @@ class TestCost:
                     assert cf._valuation(x, p, E) == min(v, E)
 
     def test_cell_weights_ascend_to_the_level_weight(self):
-        assert cf.cell_weights(100, 2) == [100]
-        assert cf.cell_weights(1599, 2) == [1599]                  # rungs only up to w / LADDER_RATIO
-        ws = cf.cell_weights(60000, 2)
+        assert cf.cell_weights(100, 2, ladder=True) == [100]
+        assert cf.cell_weights(1599, 2, ladder=True) == [1599]                  # rungs only up to w / LADDER_RATIO
+        ws = cf.cell_weights(60000, 2, ladder=True)
         assert ws == sorted(ws) and ws[-1] == 60000 and ws[0] == 200 and len(ws) >= 3
         assert all(w * cf.LADDER_RATIO <= 60000 for w in ws[:-1])
 
@@ -206,34 +206,57 @@ class TestSetting:
         finally:
             config.configure(identification={"COMMON_FACTOR_SEARCH": "off"})
 
-    def test_off_by_default_and_never_called(self, monkeypatch):
+    def test_cells_by_default_for_new_rows(self):
+        """User 2026-12-24 (option b): 'cells' is the config default; the pure pipeline's dataclass default stays 'off'."""
         from dreamer.configs import config
+        assert config.identification.COMMON_FACTOR_SEARCH == "cells"
+        assert config.identification.COMMON_FACTOR_LADDER is True
         assert pl.IdentifySettings().common_factor_search == "off"
-        assert config.identification.COMMON_FACTOR_SEARCH == "off"
 
+    def test_off_never_calls_the_module(self, monkeypatch):
         def boom(*a, **k):
             raise AssertionError("common-factor cells called with the setting off")
         monkeypatch.setattr(cf, "search_cells", boom)
-        r = pl.identify(_f3(*ROW3), sp.log(2), pl.IdentifySettings(depth_ladder=(800,)))
+        r = pl.identify(_f3(*ROW3), sp.log(2), pl.IdentifySettings(depth_ladder=(800,), common_factor_search="off"))
         assert r.reason == pl.Reason.IDENTIFIED
 
-    def test_off_fingerprint_unchanged_on_changes_it(self, monkeypatch):
-        """Off: the Tier-1 fingerprint is the one rows had before the knob existed (stored rows stay fresh, byte-
-        identical); 'cells' changes it (rows are recomputed)."""
+    @pytest.mark.parametrize("knob, value", [("COMMON_FACTOR_SEARCH", "off"), ("COMMON_FACTOR_SEARCH", "cells"),
+                                             ("COMMON_FACTOR_LADDER", False), ("COMMON_FACTOR_LADDER", True)])
+    def test_stored_rows_stay_fresh_whatever_the_value(self, knob, value, monkeypatch):
+        """User 2026-12-24: stored rows are NOT recomputed when these knobs change (only an explicit rerun,
+        system.REUSE_POLICY = 'recompute', recomputes them): the knobs are declared Tier-1 inputs but in
+        KEEP_STORED_KNOBS, so the Tier-1 fingerprint is the one rows had before the knobs existed."""
         from dreamer.configs import config
         from dreamer.utils.storage import attribute_fingerprints as af
-        assert "identification.COMMON_FACTOR_SEARCH" in af.ATTRIBUTE_META[af.TIER1].config
-        off = af.attribute_fingerprint(af.TIER1, 1000, 1)
         meta = af.ATTRIBUTE_META[af.TIER1]
-        without = af.AttributeMeta(config=tuple(k for k in meta.config if k != "identification.COMMON_FACTOR_SEARCH"),
+        assert f"identification.{knob}" in meta.config and f"identification.{knob}" in af.KEEP_STORED_KNOBS
+        monkeypatch.setattr(config.identification, knob, value)
+        af._fingerprint_for.cache_clear()
+        now = af.attribute_fingerprint(af.TIER1, 1000, 1)
+        without = af.AttributeMeta(config=tuple(k for k in meta.config if k not in af.KEEP_STORED_KNOBS),
                                    deps=meta.deps, uses_depth=meta.uses_depth, version=meta.version)
         monkeypatch.setitem(af.ATTRIBUTE_META, af.TIER1, without)
         af._fingerprint_for.cache_clear()
-        before_knob = af.attribute_fingerprint(af.TIER1, 1000, 1)
-        monkeypatch.setitem(af.ATTRIBUTE_META, af.TIER1, meta)
-        monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", "cells")
-        on = af.attribute_fingerprint(af.TIER1, 1000, 1)
-        assert off == before_knob != on
+        assert now == af.attribute_fingerprint(af.TIER1, 1000, 1)
+
+    def test_explicit_rerun_recomputes(self, monkeypatch):
+        """REUSE_POLICY = 'recompute' (the rerun switch) still changes every fingerprint."""
+        from dreamer.configs import config
+        from dreamer.utils.storage import attribute_fingerprints as af
+        strict = af.attribute_fingerprint(af.TIER1, 1000, 1)
+        monkeypatch.setattr(config.system, "REUSE_POLICY", "recompute")
+        monkeypatch.setattr(config.system, "RUN_ID", "r95-test-run")
+        af._fingerprint_for.cache_clear()
+        assert af.attribute_fingerprint(af.TIER1, 1000, 1) != strict
+
+    def test_ladder_knob_flips_the_ladder(self, monkeypatch):
+        """COMMON_FACTOR_LADDER (for the Zeus ladder on/off check, R99): False = the level's weight only."""
+        assert cf.cell_weights(60000, 2, ladder=False) == [60000]
+        assert len(cf.cell_weights(60000, 2, ladder=True)) >= 3
+        from dreamer.configs import config
+        from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
+        monkeypatch.setattr(config.identification, "COMMON_FACTOR_LADDER", False)
+        assert TrajectoryAttributesHandler._identify_settings(None).common_factor_ladder is False
 
     def test_handler_passes_the_setting(self, monkeypatch):
         from dreamer.configs import config
@@ -260,6 +283,7 @@ def _row3_identification(mode, monkeypatch):
 
 
 class TestKnownCase:
+    """Rows through the usual route; the setting is set explicitly (the config default is 'cells')."""
     @pytest.mark.timeout(900)
     def test_better_form_found_with_cells(self, monkeypatch):
         """Row #3 (usual route): off → δ 0.059; cells → the δ 0.391 form of the same level (RD's own checks and level
@@ -273,9 +297,6 @@ class TestKnownCase:
 
     @pytest.mark.timeout(900)
     def test_off_rows_identical_to_main(self, monkeypatch):
-        """With the setting off the identification is main's, field for field (main's form on this row: δ 0.059)."""
-        from dreamer.configs import config
-        default = _row3_identification(config.identification.COMMON_FACTOR_SEARCH, monkeypatch)
+        """With the setting off the identification is main's (main's form on this row: δ 0.059)."""
         off = _row3_identification("off", monkeypatch)
-        assert default == off
         assert off.delta == pytest.approx(0.0594, abs=2e-3)
