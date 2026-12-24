@@ -171,7 +171,8 @@ class GeneticSearchModV2(SearcherModScheme):
                 output_path=output_path,
             )
             # shard consolidation pass (no-op unless rows recorded columns)
-            consolidate_shard(output_path, identified_consts, pool=eval_pool)
+            consolidate_shard(output_path, identified_consts, pool=eval_pool, shard=shard,
+                              shard_encoding_str=shard_encoding_str)
             # R96 end-of-shard deep re-walk of the finalists (no-op unless DEEP_REWALK)
             deep_rewalk_shard(shard, identified_consts, output_path, started=rewalk_t0, pool=eval_pool)
         finally:
