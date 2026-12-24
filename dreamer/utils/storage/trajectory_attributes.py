@@ -256,6 +256,28 @@ def tier1_config_fingerprint(walk_depth: int, walk_type: Optional[int] = None) -
     return tier1_fingerprint(walk_depth, walk_type=walk_type)
 
 
+def tier1_row_fresh_in_shard(record: Optional[dict], shard) -> bool:
+    """
+    Whether a stored row's Tier-1 core (δ, identification) holds under the current settings, for a row of *shard*.
+    The search evaluator's rule (:func:`~dreamer.search.methods.flatland.evaluator.flatland_trajectory_key`): the
+    fingerprint of the row's direction at its current walk depth and the shard's walk type, checked by
+    ``attribute_fingerprints.tier1_record_fresh`` (``REUSE_POLICY``; a row identified deeper stays fresh, R85). A stale
+    row (older depth, digit bar, walk type, …) is re-walked when the search meets its ray again; until then its δ is
+    not a result of the current settings, so a best (run summary, ``summary.md``, micro-climb band) never uses it
+    (R92 item 9).
+    :param record: The stored (merged) row, or None.
+    :param shard: The shard (its CMF and walk type).
+    :return: Whether the row is fresh; False for a row without a direction.
+    """
+    from dreamer.utils.storage.attribute_fingerprints import tier1_record_fresh
+    from dreamer.utils.walk_type import searchable_walk_type
+    if not record or not record.get("direction"):
+        return False
+    direction = dict(enumerate(record["direction"]))
+    fp = tier1_config_fingerprint(walk_depth_for(shard.cmf, direction), walk_type=searchable_walk_type(shard))
+    return tier1_record_fresh(record, fp)
+
+
 def derive_trajectory_id(
     shard_id: str,
     cmf_name: str,
