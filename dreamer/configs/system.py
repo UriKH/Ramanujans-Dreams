@@ -124,7 +124,9 @@ class SystemConfig(Configurable):
                 "version) matches the current config — exactly the affected "
                 "attributes are recomputed. 'keep': reuse any stored value, ignoring "
                 "fingerprints (fast exploratory reruns; values may be stale). "
-                "'recompute': ignore stored values."
+                "'recompute': ignore values stored by earlier runs (rows of this run, "
+                "i.e. of the same RUN_ID, are reused). To resume a crashed "
+                "'recompute' run, set RUN_ID to the id logged at its start."
             )
         },
     )
@@ -132,9 +134,12 @@ class SystemConfig(Configurable):
         default=None,
         metadata={
             "description": (
-                "Identifier of the current pipeline run (set automatically by "
-                "System.run). Used by REUSE_POLICY='recompute' to tell this run's "
-                "rows from earlier ones. Not meant to be set by hand."
+                "Identifier of the current pipeline run, logged at its start "
+                "('RUN_ID <id>'). Used by REUSE_POLICY='recompute' to tell this "
+                "run's rows from earlier ones. None (default): System.run draws a "
+                "fresh id for each run (and resets it to None afterwards). Set it "
+                "to an earlier run's id to resume that 'recompute' run: its rows "
+                "are reused, earlier runs' rows are still recomputed."
             )
         },
     )

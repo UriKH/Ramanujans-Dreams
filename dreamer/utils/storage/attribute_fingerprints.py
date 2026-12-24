@@ -55,7 +55,8 @@ Reuse policy (``system.REUSE_POLICY``)
 * ``"keep"`` — reuse any stored value, ignoring fingerprints (fast exploratory
   reruns; values may be stale);
 * ``"recompute"`` — ignore values from **earlier runs**.  Implemented by
-  folding the run id (``system.RUN_ID``, set by ``System.run``) into every
+  folding the run id (``system.RUN_ID``; drawn by ``System.run`` unless the user
+  set it — set it to resume a crashed 'recompute' run) into every
   fingerprint: rows from previous runs mismatch everywhere, while rows written
   during this run (e.g. a trajectory an optimiser revisits) are reused as usual.
 """
