@@ -433,3 +433,157 @@ def test_end_to_end_small_cmf(tmp_path, monkeypatch):
         for r in deep_rows:
             twin = solo_rows[r["trajectory_id"]][r["constant"]]
             assert twin["deep_delta_values"] == r["deep_delta_values"]
+
+
+# --------------------------------------------------------------------------------------------- headline best δ
+
+
+class TestHeadline:
+    """The run's headline "Best δ" shows the shard's deep pick (user 2026-12-24, on "should the run's headline 'Best δ'
+    show the deep re-walk's pick?": "yes"), with the search best kept next to it; OFF: unchanged."""
+
+    C = "log-2"
+
+    def _write(self, tmp_path, *, patches=True, record=True, other_delta=0.3020):
+        rows = [_row("s1__a", 0.3051, p=(1, 2), q=(3, 4), direction=(1, 0), const=self.C),
+                _row("s1__b", 0.3030, p=(5, 6), q=(7, 8), direction=(2, 1), const=self.C)]
+        if patches:
+            rows += [{"trajectory_id": "s1__a", "constant": self.C, "deep_delta": 0.3001,
+                      "deep_delta_depths": [1000, 2000, 4000], "deep_delta_values": [0.3051, 0.2990, 0.2962],
+                      "deep_delta_ladder": [[1000, 0.3051], [2000, 0.2990], [4000, 0.2962]],
+                      "deep_rewalk_pick": False},
+                     {"trajectory_id": "s1__b", "constant": self.C, "deep_delta": 0.3033,
+                      "deep_delta_depths": [1000, 2000, 4000], "deep_delta_values": [0.3030, 0.3033, 0.3036],
+                      "deep_delta_ladder": [[1000, 0.3030], [2000, 0.3033], [4000, 0.3036]],
+                      "deep_rewalk_pick": True}]
+        (tmp_path / "s1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (tmp_path / "s2.jsonl").write_text(json.dumps(_row("s2__c", other_delta, direction=(1, 1), const=self.C))
+                                           + "\n")
+        if record:
+            TestSummary()._record(tmp_path, "s1")
+
+    @pytest.fixture
+    def on(self, monkeypatch):
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+
+    def test_deep_pick_from_the_record_and_the_row(self, tmp_path, on):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path)
+        pick = dr.deep_pick(str(tmp_path), "s1", self.C, load_seen_trajectories(str(tmp_path / "s1.jsonl")))
+        assert pick["row"]["trajectory_id"] == "s1__b"
+        assert pick["deep_delta"] == pytest.approx(0.3033)
+        assert pick["depths"] == [1000, 2000, 4000] and pick["values"][-1] == pytest.approx(0.3036)
+
+    def test_no_pick_when_off_skipped_missing_or_not_fresh(self, tmp_path, monkeypatch):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path)
+        seen = load_seen_trajectories(str(tmp_path / "s1.jsonl"))
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen) is None              # OFF
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+        assert dr.deep_pick(str(tmp_path), "s1", "pi", seen) is None                # skipped (clear winner)
+        assert dr.deep_pick(str(tmp_path), "s2", self.C, seen) is None              # no record
+        assert dr.deep_pick(str(tmp_path), "s1", self.C, seen,
+                            row_ok=lambda r: r["trajectory_id"] != "s1__b") is None  # pick row not fresh
+
+    def test_run_headline_takes_the_deep_pick_and_keeps_the_search_best(self, tmp_path, on):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path)
+        rows = {s: load_seen_trajectories(str(tmp_path / f"{s}.jsonl")) for s in ("s1", "s2")}
+        h = dr.run_headline(str(tmp_path), rows, self.C)
+        assert h["shard_id"] == "s1" and h["row"]["trajectory_id"] == "s1__b"
+        assert h["delta"] == pytest.approx(0.3033) and h["deep"] is not None
+        assert h["search_best"]["row"]["trajectory_id"] == "s1__a"
+        assert h["search_best"]["delta"] == pytest.approx(0.3051)
+
+    def test_run_headline_other_shard_when_its_search_delta_is_higher(self, tmp_path, on):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path, other_delta=0.3040)
+        rows = {s: load_seen_trajectories(str(tmp_path / f"{s}.jsonl")) for s in ("s1", "s2")}
+        h = dr.run_headline(str(tmp_path), rows, self.C)
+        assert h["shard_id"] == "s2" and h["deep"] is None and h["delta"] == pytest.approx(0.3040)
+        assert h["search_best"]["row"]["trajectory_id"] == "s1__a"
+
+    def test_log_message_names_the_pick_its_depths_form_and_the_search_best(self, tmp_path, on):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path)
+        rows = {s: load_seen_trajectories(str(tmp_path / f"{s}.jsonl")) for s in ("s1", "s2")}
+        msg = dr.format_headline_log(self.C, "δ", dr.run_headline(str(tmp_path), rows, self.C))
+        assert msg.startswith(f'Best δ for "{self.C}" is 0.303300 (deep re-walk pick: mean δ over depths 1000…4000)')
+        assert "s1__b" in msg and "(2, 1)" in msg and "p = [5, 6], q = [7, 8]" in msg
+        assert "δ at depth 4000: 0.303600" in msg
+        assert "Search best δ:  0.305100" in msg and "s1__a" in msg
+
+    @staticmethod
+    def _md(tmp_path):
+        from dreamer.utils.storage.summary import build_summary_markdown
+        md = build_summary_markdown(search_results_root=str(tmp_path))
+        return "\n".join(l for l in md.splitlines() if not l.startswith("_Generated:"))
+
+    def test_summary_off_is_unchanged_by_the_deep_fields(self, tmp_path):
+        self._write(tmp_path, patches=False)
+        before = self._md(tmp_path)
+        self._write(tmp_path)
+        assert self._md(tmp_path) == before
+        assert "**0.3051** |" in before
+
+    def test_summary_on_reports_the_deep_pick_next_to_the_search_best(self, tmp_path, on):
+        self._write(tmp_path)
+        md = self._md(tmp_path)
+        assert ("| `log-2` | 2 | 2 | 3 | 3 | 3 | **0.3033** (deep re-walk pick, mean δ over depths 1000…4000; "
+                "search best 0.3051) |") in md
+        assert "**Overall best δ**: 0.3033 (deep re-walk pick: mean δ over depths 1000…4000; δ at depth 4000: 0.3036)" in md
+        assert "- form: p = `[5, 6]`, q = `[7, 8]`" in md
+        assert "- trajectory: `s1__b`" in md
+        assert "- search best δ: 0.3051 (shard `s1`, trajectory `s1__a`)" in md
+        assert "- Best δ within CMF: **0.3033** (deep re-walk pick, mean δ over depths 1000…4000; search best 0.3051)" in md
+        assert "| 0.3033 (deep 1000…4000; search 0.3051) | `[0, 0]` → `[2, 1]`" in md
+
+    def test_summary_on_without_picks_is_unchanged(self, tmp_path, monkeypatch):
+        self._write(tmp_path, patches=False, record=False)
+        before = self._md(tmp_path)
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+        assert self._md(tmp_path) == before
+
+    def test_monitor_board_gets_the_deep_pick(self, monkeypatch):
+        from dreamer.utils import monitoring
+        got = []
+        monkeypatch.setattr(monitoring, "deep_pick_delta", lambda *a, **k: got.append((a, k)))
+        d = {"constant": self.C, "status": "rewalked", "reason": None, "pick": "cmf__s1__b",
+             "search_best": "cmf__s1__a", "changed": True, "depths": [1000, 2000, 4000], "used_s": 1.0,
+             "budget_s": 5.0, "finalists": [{"trajectory_id": "cmf__s1__a", "search_delta": 0.3051,
+                                             "deep_delta": 0.3001},
+                                            {"trajectory_id": "cmf__s1__b", "search_delta": 0.3030,
+                                             "deep_delta": 0.3033}]}
+        dr._report("cmf__s1", d, 100.0)
+        dr._report("cmf__s1", dict(d, status="skipped", reason="clear_winner", pick=None), 100.0)
+        assert len(got) == 1
+        a, k = got[0]
+        assert a[:4] == (0.3033, "cmf", "cmf__s1", self.C) and k == {"depths": [1000, 2000, 4000],
+                                                                     "search_delta": 0.3051}
+
+
+class TestSystemHeadlineLine:
+    """The System's "Best δ" log line (``__best_message``): OFF exactly as before; ON the deep pick."""
+
+    class _C:
+        name = "log-2"
+
+    def _msg(self, tmp_path, monkeypatch):
+        from dreamer.configs.system import sys_config
+        from dreamer.system import system as sysmod
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+        monkeypatch.setattr(sysmod, "tier1_row_fresh_in_shard", lambda rec, shard: True)
+        return sysmod.System._System__best_message(self._C(), {"s1": object(), "s2": object()}, "delta", "δ")
+
+    def test_off_is_the_old_line(self, tmp_path, monkeypatch):
+        TestHeadline()._write(tmp_path)
+        assert self._msg(tmp_path, monkeypatch) == (
+            'Best δ for "log-2" is 0.305100\n* Trajectory id: s1__a\n* Start:         (0, 0)\n'
+            '* Direction:     (1, 0)')
+
+    def test_on_reports_the_deep_pick(self, tmp_path, monkeypatch):
+        TestHeadline()._write(tmp_path)
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+        msg = self._msg(tmp_path, monkeypatch)
+        assert msg.startswith('Best δ for "log-2" is 0.303300 (deep re-walk pick')
+        assert "Search best δ:  0.305100" in msg
