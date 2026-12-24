@@ -214,7 +214,8 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
-    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)          # legacy schedules' stop
+    monkeypatch.setattr(config.search, "ANNEAL_WALK_BUDGET", 24)        # 'target' schedule's stop (R87): a short run
     monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 20)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
