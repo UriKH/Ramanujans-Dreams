@@ -46,6 +46,45 @@ def ga_population(dim: int) -> int:
     return 20 + 2 * dim
 
 
+def validate_deep_rewalk(cfg: "SearchConfig") -> None:
+    """
+    Check the deep re-walk settings (R96; fail fast: called at the start of every shard search, and by the search
+    section's ``validate`` where the settings validation exists).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when a ``DEEP_REWALK*`` setting is out of
+        range (see each field's description).
+    """
+    def bad(name, value, allowed):
+        """The error of a bad setting."""
+        return ValueError(f"bad setting search.{name} = {value!r}; allowed: {allowed}")
+
+    def number(name, value, low, high=math.inf, low_open=False):
+        """A finite real in [low, high] (or (low, high] when ``low_open``)."""
+        allowed = f"a finite number {'>' if low_open else '>='} {low}" + (f" and <= {high}" if high < math.inf else "")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise bad(name, value, allowed)
+        if value < low or (low_open and value == low) or value > high:
+            raise bad(name, value, allowed)
+
+    on = getattr(cfg, "DEEP_REWALK", False)
+    if not isinstance(on, bool):
+        raise bad("DEEP_REWALK", on, "True or False")
+    k = getattr(cfg, "DEEP_REWALK_FINALISTS", 5)
+    if isinstance(k, bool) or not isinstance(k, int) or k < 2:
+        raise bad("DEEP_REWALK_FINALISTS", k, "an int >= 2")
+    number("DEEP_REWALK_GATE_BAND", getattr(cfg, "DEEP_REWALK_GATE_BAND", 0.005), 0)
+    depths = getattr(cfg, "DEEP_REWALK_DEPTHS", ())
+    if (not isinstance(depths, (tuple, list)) or not depths
+            or any(isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in depths)
+            or any(b <= a for a, b in zip(depths, depths[1:]))):
+        raise bad("DEEP_REWALK_DEPTHS", depths, "a non-empty, strictly increasing sequence of ints >= 1")
+    number("DEEP_REWALK_SHARD_BUDGET", getattr(cfg, "DEEP_REWALK_SHARD_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_RUN_BUDGET", getattr(cfg, "DEEP_REWALK_RUN_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_COST_EXPONENT", getattr(cfg, "DEEP_REWALK_COST_EXPONENT", 1.4), 1)
+    number("DEEP_REWALK_DUPLICATE_TOL", getattr(cfg, "DEEP_REWALK_DUPLICATE_TOL", 1e-12), 0)
+
+
 @dataclass
 class SearchConfig(Configurable):
     """
@@ -621,45 +660,6 @@ class SearchConfig(Configurable):
             "many directions from one start in the proof of concept. False = recognise per trajectory."
         )},
     )
-
-
-def validate_deep_rewalk(cfg: "SearchConfig") -> None:
-    """
-    Check the deep re-walk settings (R96; fail fast: called at the start of every shard search, and by the search
-    section's ``validate`` where the settings validation exists).
-
-    :param cfg: The search section (``config.search``).
-    :raises ValueError: Naming the knob, its value and what is allowed, when a ``DEEP_REWALK*`` setting is out of
-        range (see each field's description).
-    """
-    def bad(name, value, allowed):
-        """The error of a bad setting."""
-        return ValueError(f"bad setting search.{name} = {value!r}; allowed: {allowed}")
-
-    def number(name, value, low, high=math.inf, low_open=False):
-        """A finite real in [low, high] (or (low, high] when ``low_open``)."""
-        allowed = f"a finite number {'>' if low_open else '>='} {low}" + (f" and <= {high}" if high < math.inf else "")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise bad(name, value, allowed)
-        if value < low or (low_open and value == low) or value > high:
-            raise bad(name, value, allowed)
-
-    on = getattr(cfg, "DEEP_REWALK", False)
-    if not isinstance(on, bool):
-        raise bad("DEEP_REWALK", on, "True or False")
-    k = getattr(cfg, "DEEP_REWALK_FINALISTS", 5)
-    if isinstance(k, bool) or not isinstance(k, int) or k < 2:
-        raise bad("DEEP_REWALK_FINALISTS", k, "an int >= 2")
-    number("DEEP_REWALK_GATE_BAND", getattr(cfg, "DEEP_REWALK_GATE_BAND", 0.005), 0)
-    depths = getattr(cfg, "DEEP_REWALK_DEPTHS", ())
-    if (not isinstance(depths, (tuple, list)) or not depths
-            or any(isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in depths)
-            or any(b <= a for a, b in zip(depths, depths[1:]))):
-        raise bad("DEEP_REWALK_DEPTHS", depths, "a non-empty, strictly increasing sequence of ints >= 1")
-    number("DEEP_REWALK_SHARD_BUDGET", getattr(cfg, "DEEP_REWALK_SHARD_BUDGET", 0.01), 0, 1, low_open=True)
-    number("DEEP_REWALK_RUN_BUDGET", getattr(cfg, "DEEP_REWALK_RUN_BUDGET", 0.01), 0, 1, low_open=True)
-    number("DEEP_REWALK_COST_EXPONENT", getattr(cfg, "DEEP_REWALK_COST_EXPONENT", 1.4), 1)
-    number("DEEP_REWALK_DUPLICATE_TOL", getattr(cfg, "DEEP_REWALK_DUPLICATE_TOL", 1e-12), 0)
 
 
 search_config: SearchConfig = SearchConfig()
