@@ -545,6 +545,31 @@ class SearchConfig(Configurable):
         metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},
     )
 
+    SPSA_CHAINS: int = field(
+        default=1,
+        metadata={"description": "Batched SPSA: chains searched side by side on one shard (R88 robustness study). Each chain runs local searches from its own starts (the first K seeds, then kicks at the shared best and further seeds); every round the chains' steps are walked as ONE batch (K x SPSA_BATCH_SIZE rays), the walk budget, the best ray, the ridge rays and the basin-merge paths (also of running chains) are shared. 1 = the single sequential chain."},
+    )
+    SPSA_CHAIN_CULL: int = field(
+        default=0,
+        metadata={"description": "Batched SPSA with SPSA_CHAINS > 1: every this many rounds the chain with the lowest current δ (in a local search, below the best) is stopped and restarted from the next start (a kick at the best while kicks are left, else the next seed). 0 = never."},
+    )
+    SPSA_POLISH: int = field(
+        default=0,
+        metadata={"description": "Batched SPSA: after the run, steepest-ascent polish of the best ray in the neighbourhood of moves changing 1..SPSA_POLISH flatland coordinates by ±1 (d = 6: 12 / +60 pairs / +160 triples). The ±1 certificate cannot see a better ray 2–3 coordinates away (kite c4ce, R88). Its walks come on top of SPSA_WALK_BUDGET and are reported (polish_walks). 0 = off."},
+    )
+    SPSA_POLISH_DOUBLE: bool = field(
+        default=False,
+        metadata={"description": "Batched SPSA polish: also search the moves around 2z (the finer rays between z's neighbours), within SEARCH_MAX_TRAJ_LEN."},
+    )
+    SPSA_POLISH_ROUNDS: int = field(
+        default=20,
+        metadata={"description": "Batched SPSA polish: most moves (each round walks the whole neighbourhood as one batch)."},
+    )
+    SPSA_SEED_ORDER: str = field(
+        default="best",
+        metadata={"description": "Batched SPSA seed queue order. 'best': the stored rows best δ first, then the reservoir walked a batch at a time, best first. 'diverse': stored rows and reservoir together in farthest-point (max-min angle) order starting from the best stored row, walked a batch at a time in that order, so the first seeds (and the first starts of several chains) cover the cone rather than the analysis rows' region."},
+    )
+
     # ============================== Raycaster settings ==============================
     MAX_TRAJECTORY_LENGTH: int = field(
         default=60,

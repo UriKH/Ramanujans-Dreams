@@ -326,7 +326,9 @@ class TestPolish:
             return [(-1.0, True)] * len(zs)
         sb.polish(z0, 0.0, evaluate=ev, geom=geom, max_norm=float(np.linalg.norm(z0)) + 0.5, norm="l2", order=3,
                   double=True, threshold=0.0)
-        assert asked and all(float(np.linalg.norm(z)) <= np.linalg.norm(z0) + 0.5 for z in asked)
+        # the ray's length (primitive, as orthogonal_neighbours): 2z + m can be a multiple of a short ray
+        assert asked and all(geom.traj_norm(z, "l2") <= np.linalg.norm(z0) + 0.5 for z in asked)
+        assert any(float(np.linalg.norm(z)) > np.linalg.norm(z0) + 0.5 for z in asked)   # such a multiple was asked
 
     def test_run_reports_polish_walks(self, shard3, cmf3, monkeypatch):
         m, _, _ = _scenario("momentum_kicks2", shard3, cmf3, monkeypatch, SPSA_POLISH=2)

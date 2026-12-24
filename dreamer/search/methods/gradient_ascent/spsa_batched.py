@@ -67,6 +67,11 @@ class BatchedResult:
     seeds: List[List[int]] = field(default_factory=list)
     #: One entry per local search: seed δ, δ at its certified local maximum, walks used so far, final length.
     local_maxima: List[dict] = field(default_factory=list)
+    #: Chains run side by side (SPSA_CHAINS) and chains stopped by culling (SPSA_CHAIN_CULL).
+    chains: int = 1
+    culled: int = 0
+    #: Distinct rays the final polish (SPSA_POLISH) asked for; they are included in ``walks``.
+    polish_walks: int = 0
 
 
 class _Walks:
@@ -151,6 +156,9 @@ def ridge_direction(units: List[np.ndarray]) -> Optional[np.ndarray]:
 #: SPSA_BATCHED_UPDATE values.
 BATCHED_UPDATES = ("momentum", "adam", "ridge")
 
+#: SPSA_SEED_ORDER values.
+SEED_ORDERS = ("best", "diverse")
+
 
 def _unit(v: np.ndarray) -> np.ndarray:
     n = float(np.linalg.norm(v))
@@ -193,13 +201,20 @@ def batched_spsa_ascent(
     update = cfg.SPSA_BATCHED_UPDATE
     if update not in BATCHED_UPDATES:
         raise ValueError(f"SPSA_BATCHED_UPDATE must be one of {BATCHED_UPDATES}, got {update!r}")
+    n_chains = int(cfg.SPSA_CHAINS)
+    if n_chains < 1:
+        raise ValueError(f"SPSA_CHAINS must be at least 1, got {n_chains!r}")
+    cull_every = max(0, int(cfg.SPSA_CHAIN_CULL))
+    polish_order = int(cfg.SPSA_POLISH)
+    if polish_order not in POLISH_ORDERS:
+        raise ValueError(f"SPSA_POLISH must be one of {POLISH_ORDERS}, got {polish_order!r}")
     ridge_top = max(2, int(cfg.SPSA_RIDGE_TOP))
     top: List[Tuple[float, tuple, np.ndarray]] = []      # (δ, ray key, unit direction) of the best rays so far
     patience = max(1, int(cfg.SPSA_PATIENCE))
     max_steps = int(cfg.SPSA_MAX_STEPS)
     d = geom.d_flat
     walks = _Walks(geom)
-    res = BatchedResult()
+    res = BatchedResult(chains=n_chains)
     if visited is None:
         visited = set()
 
@@ -210,6 +225,9 @@ def batched_spsa_ascent(
         if len(zs) == 1:
             return [evaluate_in_flatland(zs[0], **eval_ctx)]
         return evaluate_batch(zs, eval_ctx=eval_ctx, pool=pool)
+
+    def over_budget() -> bool:
+        return budget > 0 and len(walks) >= budget
 
     def note(z: np.ndarray, delta: float) -> None:
         if update == "ridge":
@@ -223,14 +241,17 @@ def batched_spsa_ascent(
 
     merge = bool(cfg.SPSA_MERGE_BASINS)
     trodden: set = set()                    # positions of the finished local searches
+    paths: dict = {}                        # chain id -> positions of its running local search
     n_kicks = max(0, int(cfg.SPSA_KICKS))
     kick_moves = max(0, int(cfg.SPSA_KICK_MOVES))
     kick_lo = float(cfg.SPSA_KICK_LO)
-    state = dict(kicks_left=n_kicks, best_at_start=float("-inf"))
+    state = dict(kicks_left=n_kicks)
+    seed_iter = iter(seeds)
 
-    def kick() -> Optional[Tuple[np.ndarray, float]]:
+    def kick():
         """One kick batch around the best ray: B random realisations at random lengths (coarser and finer rational
-        approximations of the best direction), start from the best identified one."""
+        approximations of the best direction). Generator: yields the batch, receives its results, returns the best
+        identified ``(z, δ)`` (or ``None``)."""
         p = reduce_to_primitive(np.asarray(res.best_z, dtype=np.int64))
         plen = raw_length(geom, p, norm_name)
         if plen <= 0.0:
@@ -252,7 +273,7 @@ def batched_spsa_ascent(
                 continue
             keys.add(k)
             cands.append(zk)
-        out = evaluate(cands)
+        out = yield cands
         best = None
         for zk, (dlt, ident) in zip(cands, out):
             if ident and np.isfinite(dlt):
@@ -261,191 +282,398 @@ def batched_spsa_ascent(
                     best = (zk, float(dlt))
         return best
 
-    def starts():
-        """Local-search starts: up to SPSA_KICKS kick batches around the best ray after every local search (the
-        count is reset when a local search raised the best δ), then the next seed."""
-        seed_iter = iter(seeds)
-        first = True
+    def next_start(first: bool):
+        """The next local-search start: up to SPSA_KICKS kick batches around the best ray after every local search
+        (the count is reset when a local search raised the best δ, and when a seed is drawn), then the next seed.
+        A chain's first start is always a seed. ``None`` when the seeds are used up."""
+        if not first and res.best_z is not None and state["kicks_left"] > 0:
+            state["kicks_left"] -= 1
+            res.kicks += 1
+            return "kick", None
+        try:
+            z0, d0 = next(seed_iter)
+        except StopIteration:
+            return None
+        state["kicks_left"] = n_kicks
+        return "seed", (z0, d0)
+
+    def chain(cid: int, status: dict, first: bool = True):
+        """One chain: local searches from successive starts until the budget or the seeds run out. Generator: every
+        ``yield`` hands the driver a list of rays to walk and receives their ``(δ, identified)``. *status* exposes the
+        chain's phase and current δ (for culling)."""
         while True:
-            if not first and res.best_z is not None and state["kicks_left"] > 0:
-                state["kicks_left"] -= 1
-                res.kicks += 1
-                k = kick()
-                if k is not None:
-                    yield k, "kick"
-                continue
-            first = False
-            try:
-                z0, d0 = next(seed_iter)
-            except StopIteration:
+            status["phase"] = "start"
+            st = next_start(first)
+            if st is None:
                 return
-            state["kicks_left"] = n_kicks
-            yield (z0, d0), "seed"
-
-    for (seed_z, seed_delta), kind in starts():
-        if budget > 0 and len(walks) >= budget:
-            res.end = "walk_budget"
-            break
-        if kind == "seed":
-            if res.seeds:
-                res.restarts += 1
-            res.seeds.append([int(x) for x in geom.lift_primitive(np.asarray(seed_z, dtype=np.int64))])
-        state["best_at_start"] = res.best_delta
-        walks.add([seed_z])
-        visited.add(primitive_ray_key(np.asarray(seed_z, dtype=np.int64), geom))
-        z = np.asarray(seed_z, dtype=np.int64)
-        cur = float(seed_delta)
-        note(z, cur)
-        m: Optional[np.ndarray] = None
-        adam = (Adam(d, beta1=cfg.SPSA_BETA1, beta2=cfg.SPSA_BETA2, epsilon=cfg.SPSA_EPSILON)
-                if update == "adam" else None)
-        r = 1.0
-        stale = 0
-        merged = False
-        here = {primitive_ray_key(z, geom)}
-        for _ in range(max_steps):
-            if budget > 0 and len(walks) >= budget:
-                break
-            res.steps += 1
-            zf = z.astype(np.float64)
-            zlen = float(np.linalg.norm(zf))
-            u = zf / zlen
-            pixel = 1.0 / zlen
-            cap = min(max_norm, raw_length(geom, z, norm_name))
-            z_key = primitive_ray_key(z, geom)
-            q, n_line = batch_layout(cfg.SPSA_BATCH_SIZE, cfg.SPSA_PAIRS, d, m is not None)
-
-            cands: List[np.ndarray] = []
-            index = {}
-
-            def add(v: np.ndarray) -> Optional[int]:
-                zz = snap_to_trajectory(v, geom, cap, norm_name)
-                if zz is None:
-                    return None
-                k = primitive_ray_key(zz, geom)
-                if k == z_key:
-                    return -1                       # snapped back onto the current ray: δ known
-                if k not in index:
-                    index[k] = len(cands)
-                    cands.append(zz)
-                return index[k]
-
-            c = probe_px * pixel
-            pairs = []
-            for _p in range(q):
-                delta_vec = rng.choice(np.array([-1.0, 1.0]), size=d) / np.sqrt(d)
-                pairs.append((delta_vec, add(u + c * delta_vec), add(u - c * delta_vec)))
-            lines = []
-            both = False
-            if m is not None:
-                v = m
-                if update == "ridge":
-                    rv = ridge_direction([t[2] for t in top])
-                    if rv is not None:
-                        v, both = rv, True          # along the ridge of the best rays, both ways
-                for j in range(n_line):
-                    if both:
-                        sign = 1.0 if j % 2 == 0 else -1.0
-                        lines.append(add(u + sign * r * (2.0 ** (j // 2)) * pixel * v))
-                    else:
-                        lines.append(add(u + r * (2.0 ** j) * pixel * v))
-
-            results = evaluate(cands)
-
-            def val(i: Optional[int]) -> Optional[float]:
-                if i is None:
-                    return None
-                if i == -1:
-                    return cur
-                dlt, ident = results[i]
-                return float(dlt) if ident and np.isfinite(dlt) else None
-
-            g = np.zeros(d)
-            n_ok = 0
-            for delta_vec, ip, im in pairs:
-                vp, vm = val(ip), val(im)
-                if vp is None or vm is None:
+            kind, payload = st
+            if kind == "kick":
+                k = yield from kick()
+                if k is None:
                     continue
-                g += (vp - vm) / (2.0 * c) * delta_vec
-                n_ok += 1
-            if n_ok and np.linalg.norm(g) > 0.0:
-                if adam is not None:
-                    # Adam on the averaged gradient; only its direction is used, the step length stays the line
-                    # search's radii in pixels (1/|z|), so no ~1 rad first jump as in the classic loop.
-                    m = _unit(adam.step(g / n_ok))
-                else:
-                    gh = _unit(g / n_ok)
-                    m = gh if m is None else _unit(beta * m + (1.0 - beta) * gh)
-
-            best_i, best_v = None, cur + thr
-            for i, (dlt, ident) in enumerate(results):
-                if ident and np.isfinite(dlt) and dlt > best_v:
-                    best_i, best_v = i, float(dlt)
-            for i, (dlt, ident) in enumerate(results):
-                if ident and np.isfinite(dlt):
-                    note(cands[i], dlt)
-
-            if best_i is not None:
-                z, cur = cands[best_i], best_v
-                key = primitive_ray_key(z, geom)
-                visited.add(key)
-                here.add(key)
-                if merge and key in trodden:
-                    merged = True                   # an earlier local search went through here: known basin
-                    break
-                stale = 0
-                if best_i in lines:
-                    j = lines.index(best_i)
-                    last = len(lines) - 1
-                    if update == "ridge" and both:
-                        j, last = j // 2, (len(lines) - 1) // 2
-                    r = max(1.0, r * 2.0 ** j) * (2.0 if j == last else 1.0)
-                else:
-                    r = max(1.0, r / 2.0)
+                seed_z, seed_delta = k
             else:
-                if r > 1.0:
-                    r = 1.0
-                    continue
-                stale += 1
-                if stale < patience:
-                    continue
-                z2 = 2 * z
-                if raw_length(geom, z2, norm_name) <= max_norm:
-                    z = z2                          # same ray, finer angular resolution
-                    stale = 0
-                    continue
-                break
-            if on_step is not None:
-                on_step(len(walks), res.best_delta)
+                first = False
+                seed_z, seed_delta = payload
+            if over_budget():
+                res.end = "walk_budget"
+                return
+            if kind == "seed":
+                if res.seeds:
+                    res.restarts += 1
+                res.seeds.append([int(x) for x in geom.lift_primitive(np.asarray(seed_z, dtype=np.int64))])
+            best_at_start = res.best_delta
+            walks.add([seed_z])
+            visited.add(primitive_ray_key(np.asarray(seed_z, dtype=np.int64), geom))
+            z = np.asarray(seed_z, dtype=np.int64)
+            cur = float(seed_delta)
+            note(z, cur)
+            status.update(phase="search", cur=cur)
+            m: Optional[np.ndarray] = None
+            adam = (Adam(d, beta1=cfg.SPSA_BETA1, beta2=cfg.SPSA_BETA2, epsilon=cfg.SPSA_EPSILON)
+                    if update == "adam" else None)
+            r = 1.0
+            stale = 0
+            merged = False
+            here = {primitive_ray_key(z, geom)}
+            paths[cid] = here
+            for _ in range(max_steps):
+                if over_budget():
+                    break
+                res.steps += 1
+                zf = z.astype(np.float64)
+                zlen = float(np.linalg.norm(zf))
+                u = zf / zlen
+                pixel = 1.0 / zlen
+                cap = min(max_norm, raw_length(geom, z, norm_name))
+                z_key = primitive_ray_key(z, geom)
+                q, n_line = batch_layout(cfg.SPSA_BATCH_SIZE, cfg.SPSA_PAIRS, d, m is not None)
 
-        if budget > 0 and len(walks) >= budget:
-            res.end = "walk_budget"
-            break
-        # ±1 certificate at the finest resolution reached (the shared discrete_hill_climb rule, with its walks on
-        # the budget clock), then restart. A search that merged into an earlier one's path skips it (that basin's
-        # maximum is already known).
-        while not merged:
-            nbs = orthogonal_neighbours(z, geom, max_norm, norm_name)
-            if not nbs:
-                break
-            nres = evaluate(nbs)
-            best_i, best_v = None, cur + thr
-            for i, (dlt, ident) in enumerate(nres):
-                if ident and np.isfinite(dlt) and dlt > best_v:
-                    best_i, best_v = i, float(dlt)
-            if best_i is None:
-                break
-            z, cur = nbs[best_i], best_v
-            visited.add(primitive_ray_key(z, geom))
-            here.add(primitive_ray_key(z, geom))
-        note(z, cur)
-        trodden.update(here)
-        res.local_maxima.append(dict(start=kind, merged=merged, seed_delta=float(seed_delta), delta=float(cur), walks=len(walks),
-                                     length=raw_length(geom, z, norm_name)))
-        if res.best_delta > state["best_at_start"] + thr:
-            state["kicks_left"] = n_kicks           # the best moved: kick around the new best again
-        Logger(f"Batched SPSA local maximum — {label}: δ={cur:.6g} after {len(walks)} walks.",
-               Logger.Levels.debug).log()
+                cands: List[np.ndarray] = []
+                index = {}
+
+                def add(v: np.ndarray) -> Optional[int]:
+                    zz = snap_to_trajectory(v, geom, cap, norm_name)
+                    if zz is None:
+                        return None
+                    k = primitive_ray_key(zz, geom)
+                    if k == z_key:
+                        return -1                       # snapped back onto the current ray: δ known
+                    if k not in index:
+                        index[k] = len(cands)
+                        cands.append(zz)
+                    return index[k]
+
+                c = probe_px * pixel
+                pairs = []
+                for _p in range(q):
+                    delta_vec = rng.choice(np.array([-1.0, 1.0]), size=d) / np.sqrt(d)
+                    pairs.append((delta_vec, add(u + c * delta_vec), add(u - c * delta_vec)))
+                lines = []
+                both = False
+                if m is not None:
+                    v = m
+                    if update == "ridge":
+                        rv = ridge_direction([t[2] for t in top])
+                        if rv is not None:
+                            v, both = rv, True          # along the ridge of the best rays, both ways
+                    for j in range(n_line):
+                        if both:
+                            sign = 1.0 if j % 2 == 0 else -1.0
+                            lines.append(add(u + sign * r * (2.0 ** (j // 2)) * pixel * v))
+                        else:
+                            lines.append(add(u + r * (2.0 ** j) * pixel * v))
+
+                results = yield cands
+
+                def val(i: Optional[int]) -> Optional[float]:
+                    if i is None:
+                        return None
+                    if i == -1:
+                        return cur
+                    dlt, ident = results[i]
+                    return float(dlt) if ident and np.isfinite(dlt) else None
+
+                g = np.zeros(d)
+                n_ok = 0
+                for delta_vec, ip, im in pairs:
+                    vp, vm = val(ip), val(im)
+                    if vp is None or vm is None:
+                        continue
+                    g += (vp - vm) / (2.0 * c) * delta_vec
+                    n_ok += 1
+                if n_ok and np.linalg.norm(g) > 0.0:
+                    if adam is not None:
+                        # Adam on the averaged gradient; only its direction is used, the step length stays the line
+                        # search's radii in pixels (1/|z|), so no ~1 rad first jump as in the classic loop.
+                        m = _unit(adam.step(g / n_ok))
+                    else:
+                        gh = _unit(g / n_ok)
+                        m = gh if m is None else _unit(beta * m + (1.0 - beta) * gh)
+
+                best_i, best_v = None, cur + thr
+                for i, (dlt, ident) in enumerate(results):
+                    if ident and np.isfinite(dlt) and dlt > best_v:
+                        best_i, best_v = i, float(dlt)
+                for i, (dlt, ident) in enumerate(results):
+                    if ident and np.isfinite(dlt):
+                        note(cands[i], dlt)
+
+                if best_i is not None:
+                    z, cur = cands[best_i], best_v
+                    status["cur"] = cur
+                    key = primitive_ray_key(z, geom)
+                    visited.add(key)
+                    here.add(key)
+                    if merge and (key in trodden or any(key in p for c_id, p in paths.items() if c_id != cid)):
+                        merged = True                   # an earlier or running local search went through here
+                        break
+                    stale = 0
+                    if best_i in lines:
+                        j = lines.index(best_i)
+                        last = len(lines) - 1
+                        if update == "ridge" and both:
+                            j, last = j // 2, (len(lines) - 1) // 2
+                        r = max(1.0, r * 2.0 ** j) * (2.0 if j == last else 1.0)
+                    else:
+                        r = max(1.0, r / 2.0)
+                else:
+                    if r > 1.0:
+                        r = 1.0
+                        continue
+                    stale += 1
+                    if stale < patience:
+                        continue
+                    z2 = 2 * z
+                    if raw_length(geom, z2, norm_name) <= max_norm:
+                        z = z2                          # same ray, finer angular resolution
+                        stale = 0
+                        continue
+                    break
+                if on_step is not None:
+                    on_step(len(walks), res.best_delta)
+
+            if over_budget():
+                res.end = "walk_budget"
+                paths.pop(cid, None)
+                return
+            # ±1 certificate at the finest resolution reached (the shared discrete_hill_climb rule, with its walks on
+            # the budget clock), then restart. A search that merged into an earlier one's path skips it (that basin's
+            # maximum is already known).
+            status["phase"] = "certificate"
+            while not merged:
+                nbs = orthogonal_neighbours(z, geom, max_norm, norm_name)
+                if not nbs:
+                    break
+                nres = yield nbs
+                best_i, best_v = None, cur + thr
+                for i, (dlt, ident) in enumerate(nres):
+                    if ident and np.isfinite(dlt) and dlt > best_v:
+                        best_i, best_v = i, float(dlt)
+                if best_i is None:
+                    break
+                z, cur = nbs[best_i], best_v
+                status["cur"] = cur
+                visited.add(primitive_ray_key(z, geom))
+                here.add(primitive_ray_key(z, geom))
+            note(z, cur)
+            trodden.update(here)
+            paths.pop(cid, None)
+            res.local_maxima.append(dict(start=kind, merged=merged, seed_delta=float(seed_delta), delta=float(cur),
+                                         walks=len(walks), length=raw_length(geom, z, norm_name), chain=cid))
+            if res.best_delta > best_at_start + thr:
+                state["kicks_left"] = n_kicks       # the best moved: kick around the new best again
+            Logger(f"Batched SPSA local maximum — {label}: δ={cur:.6g} after {len(walks)} walks.",
+                   Logger.Levels.debug).log()
+
+    if n_chains == 1:
+        # one chain: every batch is walked as soon as it is asked for (the original sequential loop)
+        gen = chain(0, {})
+        try:
+            req = next(gen)
+            while True:
+                req = gen.send(evaluate(req))
+        except StopIteration:
+            pass
+    else:
+        _drive_chains(chain, n_chains, cull_every, evaluate, geom, res, paths, thr)
+
+    if polish_order >= 1 and res.best_z is not None:
+        before = len(walks)
+        z_pol, d_pol, _ = polish(res.best_z, res.best_delta, evaluate=evaluate, geom=geom, max_norm=max_norm,
+                                 norm=norm_name, order=polish_order, double=bool(cfg.SPSA_POLISH_DOUBLE),
+                                 threshold=thr, rounds=int(cfg.SPSA_POLISH_ROUNDS))
+        note(z_pol, d_pol)
+        res.polish_walks = len(walks) - before
 
     res.walks = len(walks)
     return res
+
+
+def _drive_chains(chain, n_chains: int, cull_every: int, evaluate, geom: FlatlandGeometry, res: BatchedResult,
+                  paths: dict, thr: float) -> None:
+    """
+    Run *n_chains* chains in lock step: every round collects each running chain's next request, walks their union as
+    ONE batch (a ray asked by two chains is walked once), and hands every chain its results. A chain that ends (budget,
+    seeds used up) leaves; the run ends when none is left. With ``cull_every = n > 0``, every n rounds the chain with the
+    lowest current δ, if it is in a local search and below the best by more than *thr*, is stopped and replaced by a
+    new chain that takes the next start (a kick at the best ray while kicks are left, else the next seed).
+
+    :param chain: The chain generator factory ``chain(cid, status, first=True)``.
+    :param n_chains: Number of chains (>= 2).
+    :param cull_every: Rounds between culls (0 = never).
+    :param evaluate: Batch evaluator (counts the walks).
+    :param geom: Flatland geometry (ray keys).
+    :param res: The run's result (``culled`` is counted).
+    :param paths: Running chains' positions (a culled chain's path is dropped).
+    :param thr: Improvement threshold.
+    """
+    running = {}
+    next_id = 0
+
+    def launch(first: bool) -> None:
+        nonlocal next_id
+        status: dict = {}
+        gen = chain(next_id, status, first)
+        try:
+            running[next_id] = [gen, status, next(gen)]
+        except StopIteration:
+            pass
+        next_id += 1
+
+    for _ in range(n_chains):
+        launch(True)
+    rounds = 0
+    while running:
+        rounds += 1
+        if cull_every and rounds % cull_every == 0 and len(running) > 1:
+            searching = [c for c in running if running[c][1].get("phase") == "search"]
+            if searching:
+                worst = min(searching, key=lambda c: (running[c][1]["cur"], c))
+                if running[worst][1]["cur"] < res.best_delta - thr:
+                    running.pop(worst)[0].close()
+                    paths.pop(worst, None)
+                    res.culled += 1
+                    launch(False)
+        batch, index, maps = [], {}, {}
+        for cid, (_, _, req) in running.items():
+            idx = []
+            for z in req:
+                k = primitive_ray_key(z, geom)
+                if k not in index:
+                    index[k] = len(batch)
+                    batch.append(z)
+                idx.append(index[k])
+            maps[cid] = idx
+        out = evaluate(batch)
+        for cid in list(running):
+            gen = running[cid][0]
+            try:
+                running[cid][2] = gen.send([out[i] for i in maps[cid]])
+            except StopIteration:
+                running.pop(cid)
+
+
+#: SPSA_POLISH values: 0 = off, k = moves changing up to k flatland coordinates by ±1.
+POLISH_ORDERS = (0, 1, 2, 3)
+
+
+def polish_moves(d: int, order: int) -> List[np.ndarray]:
+    """
+    The integer moves of a polish neighbourhood: every vector of ``{−1, 0, 1}^d`` with 1 to *order* non-zero
+    coordinates (``2d`` single moves, ``4·C(d,2)`` pairs, ``8·C(d,3)`` triples).
+
+    :param d: Flatland dimension.
+    :param order: Most coordinates changed by one move.
+    :return: The moves, fewest coordinates first.
+    """
+    from itertools import combinations, product
+    out = []
+    for k in range(1, order + 1):
+        for idx in combinations(range(d), k):
+            for signs in product((1, -1), repeat=k):
+                mv = np.zeros(d, dtype=np.int64)
+                mv[list(idx)] = signs
+                out.append(mv)
+    return out
+
+
+def polish(z: np.ndarray, delta: float, *, evaluate: Callable[[List[np.ndarray]], List[Tuple[float, bool]]],
+           geom: FlatlandGeometry, max_norm: float, norm: str, order: int, double: bool, threshold: float,
+           rounds: int = 20) -> Tuple[np.ndarray, float, int]:
+    """
+    Steepest-ascent polish of a ray in the 1..*order*-coordinate ±1 neighbourhood (``SPSA_POLISH``).
+
+    The ±1 certificate of a local search only tries single-coordinate moves; on the kite the best ray of a basin can
+    be a 3-coordinate move away from a certified ±1 maximum (R88: (7,3,7,8,−8,−14) δ 0.1621 → (7,3,6,7,−7,−14) δ
+    0.1626). Every round walks the whole neighbourhood of the current vector (and, with *double*, of ``2z``: the finer
+    rays between z's neighbours) as one batch, inside the cone and within the length cap, skipping rays already asked
+    for, and moves to the best identified ray if it beats the current δ by more than *threshold*; at most *rounds*
+    moves.
+
+    :param z: Integer flatland vector to polish.
+    :param delta: Its δ.
+    :param evaluate: Batch evaluator ``list of z -> list of (δ, identified)``.
+    :param geom: Flatland geometry (cone, lengths, ray keys).
+    :param max_norm: Length cap (``SEARCH_MAX_TRAJ_LEN``).
+    :param norm: Length norm (``SEARCH_TRAJ_NORM``).
+    :param order: Most coordinates changed by one move (1–3).
+    :param double: Also search the neighbourhood of ``2z``.
+    :param threshold: Improvement needed to move.
+    :param rounds: Most moves.
+    :return: ``(z, δ, distinct rays asked for)``.
+    """
+    z = np.asarray(z, dtype=np.int64)
+    if order < 1:
+        return z, float(delta), 0
+    moves = np.asarray(polish_moves(geom.d_flat, order), dtype=np.int64)
+    asked = {primitive_ray_key(z, geom)}
+    n_asked = 0
+    for _ in range(max(0, int(rounds))):
+        bases = [z, 2 * z] if double else [z]
+        cand = np.concatenate([b[None, :] + moves for b in bases])
+        keep = geom.is_inside_many(cand) & (geom.traj_norm_many(cand, norm) <= max_norm)
+        batch = []
+        for v in cand[np.nonzero(keep)[0]]:
+            k = primitive_ray_key(v, geom)
+            if k not in asked:
+                asked.add(k)
+                batch.append(v)
+        if not batch:
+            break
+        n_asked += len(batch)
+        out = evaluate(batch)
+        best_i, best_v = None, float(delta) + threshold
+        for i, (dlt, ident) in enumerate(out):
+            if ident and np.isfinite(dlt) and dlt > best_v:
+                best_i, best_v = i, float(dlt)
+        if best_i is None:
+            break
+        z, delta = batch[best_i], best_v
+    return z, float(delta), n_asked
+
+
+def farthest_point_order(units: List[np.ndarray]) -> List[int]:
+    """
+    Farthest-point (max–min angle) order of unit directions: the first one, then repeatedly the one whose smallest
+    angle to those already taken is largest (ties: lowest index). Used by ``SPSA_SEED_ORDER='diverse'`` so the first
+    seeds of a run (and the first starts of several chains) cover the cone instead of one region.
+
+    :param units: Unit vectors (one per candidate), in their preference order.
+    :return: Permutation of ``range(len(units))``.
+    """
+    n = len(units)
+    if n == 0:
+        return []
+    X = np.asarray(units, dtype=np.float64)
+    order = [0]
+    cos_max = X @ X[0]                       # largest cosine to the chosen set (= smallest angle)
+    taken = np.zeros(n, dtype=bool)
+    taken[0] = True
+    for _ in range(n - 1):
+        c = np.where(taken, np.inf, cos_max)
+        i = int(np.argmin(c))
+        order.append(i)
+        taken[i] = True
+        cos_max = np.maximum(cos_max, X @ X[i])
+    return order

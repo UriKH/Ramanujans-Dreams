@@ -75,7 +75,8 @@ from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.discrete_local_max import primitive_ray_key
 from dreamer.search.methods.flatland.seed import resolve_injected_seed, stored_seed_candidates
 from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
-from dreamer.search.methods.gradient_ascent.spsa_batched import batch_layout, batched_spsa_ascent
+from dreamer.search.methods.gradient_ascent.spsa_batched import (SEED_ORDERS, batch_layout, batched_spsa_ascent,
+                                                                   farthest_point_order)
 from dreamer.search.methods.gradient_ascent.lattice import snap_to_trajectory
 from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.constants.constant import Constant
@@ -430,6 +431,25 @@ class HybridSPSASearch(SearchMethod):
         def usable(z) -> bool:
             return bool(np.any(z)) and geom.is_inside(z) and primitive_ray_key(z, geom) not in visited
 
+        order = search_config.SPSA_SEED_ORDER
+        if order not in SEED_ORDERS:
+            raise ValueError(f"SPSA_SEED_ORDER must be one of {SEED_ORDERS}, got {order!r}")
+        q, n_line = batch_layout(search_config.SPSA_BATCH_SIZE, search_config.SPSA_PAIRS, geom.d_flat, True)
+        width = 2 * q + n_line
+
+        def reservoir():
+            trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
+                search_config.SPSA_RESTART_RESERVOIR)
+            return [geom.to_flatland(t) for _, _, t in sorted(
+                ((float(np.linalg.norm([float(t[s]) for s in geom.symbols])), i, t)
+                 for i, t in enumerate(trajectories)), key=lambda x: (x[0], x[1]))]
+
+        def walk_chunk(chunk):
+            out = (evaluate_batch(chunk, eval_ctx=eval_ctx, pool=pool) if len(chunk) > 1
+                   else [evaluate_in_flatland(chunk[0], **eval_ctx)])
+            visited.update(primitive_ray_key(z, geom) for z in chunk)
+            return out
+
         def seeds():
             # injected seed and stored rows: one at a time, in order (stored rows cost no walk)
             for z in ([injected] if injected is not None else []) + list(stored):
@@ -440,13 +460,7 @@ class HybridSPSASearch(SearchMethod):
                 if identified and np.isfinite(delta):
                     yield z, float(delta)
             # reservoir (shortest first): walked SPSA_BATCH_SIZE at a time as one parallel batch, best δ first
-            trajectories = ShardSamplingOrchestrator(self.space).sample_trajectories(
-                search_config.SPSA_RESTART_RESERVOIR)
-            ranked = [geom.to_flatland(t) for _, _, t in sorted(
-                ((float(np.linalg.norm([float(t[s]) for s in geom.symbols])), i, t)
-                 for i, t in enumerate(trajectories)), key=lambda x: (x[0], x[1]))]
-            q, n_line = batch_layout(search_config.SPSA_BATCH_SIZE, search_config.SPSA_PAIRS, geom.d_flat, True)
-            width = 2 * q + n_line
+            ranked = reservoir()
             while ranked:
                 chunk, keys = [], set()
                 while ranked and len(chunk) < width:
@@ -456,16 +470,44 @@ class HybridSPSASearch(SearchMethod):
                         chunk.append(z)
                 if not chunk:
                     continue
-                out = (evaluate_batch(chunk, eval_ctx=eval_ctx, pool=pool) if len(chunk) > 1
-                       else [evaluate_in_flatland(chunk[0], **eval_ctx)])
-                visited.update(keys)
+                out = walk_chunk(chunk)
                 good = sorted(((float(dl), i) for i, (dl, ok) in enumerate(out) if ok and np.isfinite(dl)),
                               key=lambda x: (-x[0], x[1]))
                 for dl, i in good:
                     yield chunk[i], dl
 
+        def diverse_seeds():
+            # injected seed first; then stored rows + reservoir in farthest-point order from the best stored row,
+            # walked a batch at a time in that order (stored rows cost no walk), identified ones yielded in order
+            if injected is not None and usable(injected):
+                delta, identified = evaluate_in_flatland(injected, **eval_ctx)
+                visited.add(primitive_ray_key(injected, geom))
+                if identified and np.isfinite(delta):
+                    yield injected, float(delta)
+            pool_z, keys = [], set()
+            for z in list(stored) + reservoir():
+                k = primitive_ray_key(z, geom)
+                if usable(z) and k not in keys:
+                    keys.add(k)
+                    pool_z.append(z)
+            units = [np.asarray(geom.lift(np.asarray(z, dtype=np.int64)), dtype=np.float64) for z in pool_z]
+            units = [u / np.linalg.norm(u) for u in units]
+            ranked = [pool_z[i] for i in farthest_point_order(units)]
+            while ranked:
+                chunk = []
+                while ranked and len(chunk) < width:
+                    z = ranked.pop(0)
+                    if usable(z):
+                        chunk.append(z)
+                if not chunk:
+                    continue
+                out = walk_chunk(chunk)
+                for z, (dl, ok) in zip(chunk, out):
+                    if ok and np.isfinite(dl):
+                        yield z, float(dl)
+
         result = batched_spsa_ascent(
-            geom=geom, eval_ctx=eval_ctx, seeds=seeds(), rng=self._rng, visited=visited, pool=pool,
+            geom=geom, eval_ctx=eval_ctx, seeds=seeds() if order == "best" else diverse_seeds(), rng=self._rng, visited=visited, pool=pool,
             label=f"shard {shard_id}, constant {constant.name}",
         )
         if result.best_z is None:
@@ -475,7 +517,8 @@ class HybridSPSASearch(SearchMethod):
         self.macro_steps = result.steps
         self.used_discrete_fallback = False
         self.diagnostics = dict(steps=result.steps, restarts=result.restarts, kicks=result.kicks, walks=result.walks,
-                                end=result.end, seeds=result.seeds, local_maxima=result.local_maxima)
+                                end=result.end, seeds=result.seeds, local_maxima=result.local_maxima,
+                                chains=result.chains, culled=result.culled, polish_walks=result.polish_walks)
         Logger(
             f"Batched SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
             f"{result.walks} walks, {result.steps} steps, {result.restarts} restarts, end={result.end}.",
