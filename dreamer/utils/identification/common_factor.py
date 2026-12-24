@@ -44,11 +44,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import List, Optional, Sequence, Tuple
 
+from dreamer.configs.identification import COMMON_FACTOR_SEARCH_CHOICES
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification.scoring import IntegerColumn, log10_int
 
 #: Allowed values of ``identification.COMMON_FACTOR_SEARCH``: "off" (default) | "cells" (this module).
-MODES: Tuple[str, ...] = ("off", "cells")
+MODES: Tuple[str, ...] = COMMON_FACTOR_SEARCH_CHOICES
 
 #: Digits of one large-prime block (≈ 200: the investigation's value; a block resolves x = N/ℓ to a few %).
 BLOCK_DIGITS = 200

@@ -188,6 +188,24 @@ class TestSetting:
         with pytest.raises(ValueError, match="common_factor_search"):
             pl.identify(lambda d: {}, sp.log(2), pl.IdentifySettings(common_factor_search="bad"))
 
+    @pytest.mark.parametrize("bad", ["on", "Cells", "", None, True])
+    def test_configure_rejects_a_bad_value(self, bad):
+        """Fail fast (``Configurable.validate``, R90 mechanism): configure() raises, names the knob, keeps the value."""
+        from dreamer.configs import config, identification_config
+        before = identification_config.COMMON_FACTOR_SEARCH
+        with pytest.raises(ValueError) as err:
+            config.configure(identification={"COMMON_FACTOR_SEARCH": bad})
+        assert "identification.COMMON_FACTOR_SEARCH" in str(err.value) and "'cells'" in str(err.value)
+        assert identification_config.COMMON_FACTOR_SEARCH == before
+
+    def test_configure_accepts_cells(self):
+        from dreamer.configs import config, identification_config
+        try:
+            config.configure(identification={"COMMON_FACTOR_SEARCH": "cells"})
+            assert identification_config.COMMON_FACTOR_SEARCH == "cells"
+        finally:
+            config.configure(identification={"COMMON_FACTOR_SEARCH": "off"})
+
     def test_off_by_default_and_never_called(self, monkeypatch):
         from dreamer.configs import config
         assert pl.IdentifySettings().common_factor_search == "off"

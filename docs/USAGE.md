@@ -282,6 +282,10 @@ Call `config.configure(...)` before `System(...).run()`. Settings that take a fu
 `NUM_TRAJECTORIES_FROM_DIM`) need a function defined at module level, not a `lambda`, because worker processes
 receive it by pickling.
 
+A mistyped or out-of-range value fails at once: `config.configure(...)` raises `ValueError` naming the setting, the
+bad value and the allowed values (and keeps the old value), and `System(...).run()` checks every setting again before
+its first stage, so a value set directly (`config.search.X = ...`) fails there too, not hours into a run.
+
 ### The settings you are most likely to change
 
 | Setting | Default | Meaning |
@@ -291,6 +295,9 @@ receive it by pickling.
 | `system.EXPORT_CMFS` | `None` | Folder to export the CMFs and their shards to (for reloading). |
 | `system.EXPORT_ANALYSIS_PRIORITIES` | `None` | Folder to export the shard ranking to (to skip analysis next time). |
 | `system.TOTAL_CORES` | `None` | Cores to use; `None` = what the machine or batch job gives. |
+| `search.ANNEAL_ELASTIC_CORES` | `True` | Elastic cores: when shards run concurrently and none is queued, a finished shard's cores are lent to the shards still running (never more workers than the shard plan's total). Rows are unchanged. Needs a start method that can add workers (the default `'auto'`); with `system.POOL_START_METHOD='fork'` it does nothing and `System.run` warns. |
+| `system.POOL_BORROW_INTERVAL_S` | `2.0` | Elastic cores: a pool asks for more workers at most once per this many seconds (a number ≥ 0; 0 = no limit). |
+| `system.POOL_BORROW_IDLE_S` | `10.0` | Elastic cores: a pool gives borrowed cores back once its unfinished tasks stayed at or below its own workers this long (a number ≥ 0; 0 = only when the pool closes). |
 | `system.REUSE_POLICY` | `'strict'` | How stored results are reused ([section 8](#8-running-again-reuse-and-resume)). |
 | `extraction.STRATEGY` | `'heuristic'` | Shard extraction method ([section 5](#5-choosing-the-stage-modules)). |
 | `extraction.IGNORE_DUPLICATE_SEARCHABLES` | `False` | Keep one shard per symmetry class of the CMF family. Recommended for pFq and Meijer G. |
@@ -299,16 +306,17 @@ receive it by pickling.
 | `analysis.IDENTIFY_THRESHOLD` | `-1` (off) | Drop shards where fewer than this fraction of the samples identify the constant. |
 | `analysis.IDENTIFICATION_DEPTH_LADDER` | `None` (= the search's ladder) | Fit depths of the analysis stage only. By default the analysis walks as deep as the search (fit 800, δ at 1000), so the search reuses its rows; a tuple such as `(600, 1200, 2400)` makes the analysis cheaper, but the search then recomputes those rows. |
 | `analysis.IDENTIFICATION_REQUIRED_DIGITS` | `None` (= the search's value) | Digits a formula must hold during the analysis stage. |
-| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). |
+| `analysis.IDENTIFICATION_REQUIRED_DIGITS_AT` | `None` (= the search's value) | Where those digits are counted during the analysis stage (`'delta'` or `'fit'`). Each `analysis.IDENTIFICATION_*` override is `None` or follows the rule of its `identification.*` setting. |
 | `search.NUM_TRAJECTORIES_FROM_DIM` | `10 ** dim` | The same for the hedgehog searcher. |
 | `search.MAX_TRAJECTORY_LENGTH` | `60` | Largest length of a sampled direction. |
 | `search.DEFAULT_USES_INV_T` | `True` | Global walk type (type 1). |
 | `search.TIER2_ATTRIBUTES` | eigenvalues, … | Extra attributes computed during search ([section 7.2](#72-attributes-tier-1-2-and-3)). |
 | `search.GLOBAL_SEED` | `42` | Seed of every random choice; `None` for a different run each time. |
-| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. |
-| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. |
-| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). |
-| `identification.COMMON_FACTOR_SEARCH` | `'off'` | `'cells'` also looks for a better formula of the same convergence rate whose numerator and denominator share a large factor (a much better δ), measured from the walk itself, for any CMF; costs a few % of the search (identification). Changing it recomputes stored rows. |
+| `search.MICRO_CLIMB_MAX_TIES` | `50` | Micro-climb: at most this many rays tied with a shard's best score are climbed (`0`/`None` = all; a cut is reported as a `micro_climb_ties_capped` event). A negative value is an error. |
+| `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
+| `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
+| `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
+| `identification.COMMON_FACTOR_SEARCH` | `'off'` | `'cells'` also looks for a better formula of the same convergence rate whose numerator and denominator share a large factor (a much better δ), measured from the walk itself, for any CMF; costs a few % of the search (identification). Changing it recomputes stored rows. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
@@ -455,6 +463,9 @@ memory, and warns before the walltime runs out. You don't need to set `TOTAL_COR
 - Watch a running job from your own machine with `runmon watch <run dir> --ssh <login node>`.
 - Worker memory is managed by RD: it starts fewer workers when memory is short, and restarts a worker that dies
   without losing the rows already written.
+- With several shards at a time (`search.ANNEAL_CONCURRENT_SHARDS`), the cores of finished shards go to the shards
+  still running (`search.ANNEAL_ELASTIC_CORES`, on by default), so the tail of a run keeps the job's cores busy without
+  using more than it was given.
 
 ---
 
@@ -521,6 +532,8 @@ Every warning is also an event in `runs/<run id>/events.jsonl`.
 
 ### Errors that stop a run
 
+- **`ValueError: bad setting <category>.<KNOB> = …; allowed: …`.** A setting is mistyped or out of range (raised by
+  `config.configure` or at the start of `System.run`, before any work). Use one of the allowed values in the message.
 - **`SelectedSeedError`.** With `only_selected=True`, a seed cannot be walked (frozen start, frozen side, or an
   unwalkable type-2 seed). The message says what is wrong. Fix the seed, or run with `only_selected=False`.
 - **`ValueError` about `selected_shard_rays`.** The shard ray you gave also lies inside the wall, or points into a

@@ -257,7 +257,8 @@ def score(column: IntegerColumn, form: Form, constant: sp.Expr, hint: int,
         P *= 2
 
 
-def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> bool:
+def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]],
+                           column: Optional[IntegerColumn] = None, digits: Optional[float] = None) -> bool:
     """
     Whether p·v/q·v tends to a rational number because of the column's dependences: rank[p; q; D] = rank D + 1.
     Basis: needed for rational targets (exact relations of a rational column pass every other check), which are now
@@ -266,16 +267,59 @@ def is_rational_limit_form(form: Form, dependences: Sequence[Sequence[int]]) -> 
     it never decided an outcome on 275 trajectories (``context/investigations/identify_lll/rank_safeguard/``).  Its
     verdict depends on the dependence set D being right (see :func:`is_column_dependence`).
 
-    With D the dependences (d·v → 0), p and q spanning one dimension beyond D means p = a·u + D-part,
-    q = b·u + D-part for one vector u, so p·v/q·v → a/b (rational).  Forms with p, q ∈ span D (extra rank 0, "0/0")
-    are kept: they can carry the constant at the next order (3F2 row 27).
+    With D the dependences (d·v → 0), p and q spanning one dimension beyond D means α·p + β·q ∈ span D for one
+    (α, β) ≠ 0, so p·v/q·v → r = −β/α (rational) — PROVIDED the D-part (α·p + β·q)·v is negligible against α·q·v.
+    That fails when D is incomplete: a dependence plane of which the finder found only some vectors, with q (and p)
+    in the plane too (kite job 5031402 at depth 1000, R92 item 3: D = {(2,−1,0,0)} of the plane u₁^⊥, F = ((4,4,6,3),
+    (2,1,2,1)) = 3q − d holds 3061 digits of π and was rejected).  So, given the column and the form's digits, the
+    premise is checked on the column: the form is rational-limit only when its ratio is at least as close to r as to L
+    (|p·v/q·v − r| ≤ 10^−digits); a ratio holding L to ``digits`` digits and further from r converges to L, not to r.
+    When q itself is in span D (α = 0: "q·v → 0, the ratio diverges"), the form is rejected only when it holds no digit
+    of L (digits ≤ 0).
+    Without the column the structural verdict is returned.  Forms with p, q ∈ span D (extra rank 0, "0/0") are kept:
+    they can carry the constant at the next order (3F2 row 27).
     :param form: (p, q).
     :param dependences: Column dependences D.
+    :param column: The column the form is scored on (None: structural verdict only).
+    :param digits: The form's correct digits of L on ``column`` (needed with ``column``).
     :return: True for a rational-limit form (reject).
     """
     deps = tuple(tuple(int(c) for c in d) for d in dependences)
     rows = [[int(c) for c in form[0]], [int(c) for c in form[1]]] + [list(d) for d in deps]
-    return _int_rank(rows) == _deps_rank(deps) + 1
+    if _int_rank(rows) != _deps_rank(deps) + 1:
+        return False
+    if column is None or digits is None:
+        return True
+    ab = _limit_combination(rows)
+    if ab is None:
+        return True
+    alpha, beta = ab
+    if alpha == 0:
+        # q ∈ span D: the structural claim is q·v → 0, a diverging ratio — false when p lies in the same (partly
+        # found) dependence plane (kite shard 60dabb8e: q = 15·d, 17 143 digits of π).  A diverging ratio holds no
+        # digit of L.
+        return digits <= 0
+    off = abs(alpha * column.dot(form[0]) + beta * column.dot(form[1]))      # |α|·|q·v|·|p·v/q·v − r|
+    den = abs(alpha * column.dot(form[1]))
+    if off == 0 or den == 0:
+        return True
+    return log10_int(off) - log10_int(den) <= -digits
+
+
+def _limit_combination(rows: Sequence[Sequence[int]]) -> Optional[Tuple[int, int]]:
+    """
+    (α, β) ≠ (0, 0) with α·p + β·q ∈ span D, from the left kernel of [p; q; D] (exact, FLINT).
+    :param rows: [p, q, d_1, …].
+    :return: (α, β), or None when no kernel vector involves p or q.
+    """
+    import flint
+    kernel, nullity = flint.fmpz_mat([list(r) for r in rows]).transpose().nullspace()
+    for j in range(int(nullity)):
+        alpha, beta = int(kernel[0, j]), int(kernel[1, j])
+        if alpha or beta:
+            g = math.gcd(alpha, beta)
+            return alpha // g, beta // g
+    return None
 
 
 def _int_rank(rows: Sequence[Sequence[int]]) -> int:
@@ -582,10 +626,10 @@ class _Search:
         digits, excess = [], []
         for mem, p in zip(self.members, ps):
             form = (p, q)
-            if lt._parallel(p, q) or is_rational_limit_form(form, self.deps):
+            if lt._parallel(p, q):
                 return None
             s = score(self.ic, form, mem.expr, hint)
-            if s is None:
+            if s is None or is_rational_limit_form(form, self.deps, column=self.ic, digits=s.digits):
                 return None
             e = sg.excess_from_score(self.ic, form, s.digits, s.den_abs, mem.value)
             H = max(abs(int(c)) for c in list(p) + list(q))
