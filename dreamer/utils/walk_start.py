@@ -444,6 +444,18 @@ MAX_PREFIX_STEPS = 64
 #: Longest the trajectory handler spends building an exact prefix after a failed walk (then the walk fails as before).
 WALK_PREFIX_SECONDS = 60
 
+#: Largest ``k`` the handler tries when it names the nearest start ``start + k·direction`` on a ray whose own start
+#: cannot be walked (R93).  The start itself is never moved; this is only the suggestion in the warning event.
+MAX_SUGGEST_STEPS = 3
+
+#: Depth of the short walk that decides whether a suggested start walks (R93): it passes the exact prefix (when there
+#: is one) by this many steps, enough to see a pole, a frozen prefix or a product that collapses at a singular step.
+START_PROBE_DEPTH = 20
+
+#: Longest one suggested start may spend on its exact prefix (R93); the trajectory's own prefix keeps
+#: :data:`WALK_PREFIX_SECONDS`.
+SUGGEST_PREFIX_SECONDS = 10
+
 
 def bad_steps(traj_matrix, walk_type: int) -> Tuple[List[int], bool]:
     """Steps ``n ≥ 0`` at which RD's numeric walk breaks.
