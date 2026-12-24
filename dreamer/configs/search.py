@@ -723,11 +723,13 @@ class SearchConfig(Configurable):
         tie rule, R94).
         :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
             ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
-            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`).
+            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`), or a bad deep re-walk setting
+            (``DEEP_REWALK*``, :func:`validate_deep_rewalk`, R96).
         """
         require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
         validate_micro_climb_ties(self)
+        validate_deep_rewalk(self)
 
 
 def validate_micro_climb_ties(cfg: "SearchConfig") -> None:
