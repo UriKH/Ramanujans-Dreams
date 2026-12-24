@@ -589,7 +589,9 @@ def build_summary_markdown(
             )
         )
 
-    return "\n".join(header + [overview_md, "", "---", ""] + sections)
+    from dreamer.search.searchers.deep_rewalk import render_deep_rewalk_section
+    deep = render_deep_rewalk_section(search_results_root, this_run_shards)       # R96; "" when the step was off
+    return "\n".join(header + [overview_md, "", "---", ""] + sections + ([deep] if deep else []))
 
 
 def write_summary(
