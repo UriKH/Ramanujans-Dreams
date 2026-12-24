@@ -44,6 +44,7 @@ from dreamer.utils.storage.optimization_objectives import (
 from dreamer.utils.storage.trajectory_attributes import (
     TrajectoryAttributesHandler,
     derive_cmf_and_shard_ids,
+    fresh_rows,
 )
 from dreamer.graphing.bumpiness import (
     empirical_semivariogram,
@@ -85,6 +86,7 @@ class Grapher:
         self._dir = sys_config.EXPORT_SEARCH_RESULTS
         self._suffix = "." + Formats.JSONL.value
         self._out = sys_config.EXPORT_GRAPHS
+        self._shard_of_path: Dict[str, object] = {}   # filled by _group: the shard of each JSONL
 
     # ------------------------------------------------------------------
     # Entry point
@@ -146,7 +148,17 @@ class Grapher:
                     key, {"constant": constant, "cmf_id": cmf_id, "shards": []}
                 )
                 grp["shards"].append((enc, path))
+                self._shard_of_path[path] = shard
         return groups
+
+    def _rows(self, path: str) -> dict:
+        """
+        The merged rows of one shard file that hold under the current Tier-1 settings (R92 item 9: a stale row's δ is
+        not graphed nor picked as the best).
+        :param path: A shard JSONL from :meth:`_group`.
+        :return: ``{trajectory_id: {constant: row}}``.
+        """
+        return fresh_rows(load_seen_trajectories(path), self._shard_of_path[path])
 
     # ------------------------------------------------------------------
     # (2) δ histograms
@@ -249,7 +261,7 @@ class Grapher:
         rows: List[dict] = []
         for (const_name, cmf_id), grp in groups.items():
             for enc, path in grp["shards"]:
-                records = load_seen_trajectories(path)  # {tid: {const: record}}
+                records = self._rows(path)  # {tid: {const: record}}, fresh rows
                 directions: List[list] = []
                 deltas: List[float] = []
                 seqs: List[list] = []
@@ -351,7 +363,7 @@ class Grapher:
         :param const_name: The constant.
         :return: The δ values.
         """
-        records = load_seen_trajectories(path)  # {tid: {const: record}}
+        records = self._rows(path)  # {tid: {const: record}}, fresh rows
         out: List[float] = []
         for by_const in records.values():
             rec = by_const.get(const_name)
@@ -381,7 +393,7 @@ class Grapher:
         best_score = -float("inf")
         best: Optional[Tuple[float, dict]] = None
         for _enc, path in shards:
-            for by_const in load_seen_trajectories(path).values():
+            for by_const in self._rows(path).values():
                 rec = by_const.get(const_name)
                 if rec is None:
                     continue
