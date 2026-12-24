@@ -187,7 +187,7 @@ class TestWalkBudget:
 class TestAutoWalkBudget:
     def test_budget_scales_with_the_neighbourhood(self, whole_space_shard, monkeypatch):
         """ANNEAL_WALK_BUDGET = 0: the budget is ANNEAL_BUDGET_STEPS full neighbourhoods, 2·d_flat walks each
-        (kite d_flat 6, 150 steps: 1800), so it scales with the dimension instead of being one number for all CMFs."""
+        (kite d_flat 6, 200 steps: 2400), so it scales with the dimension instead of being one number for all CMFs."""
         monkeypatch.setattr(ann, "evaluate_in_flatland", lambda z, **kw: (0.0, True))
         _reservoir(monkeypatch, whole_space_shard, (1, 0))
         _configure(monkeypatch, ANNEAL_SCHEDULE="target", ANNEAL_WALK_BUDGET=0, ANNEAL_BUDGET_STEPS=5,
@@ -313,8 +313,9 @@ def test_defaults_are_the_tuned_schedule():
     assert defaults.ANNEAL_SCHEDULE == "target"
     # The values every family check ran (Zeus 5058472 / 5058494 / 5063345; audit finding 4): p 0.9 -> 0.01, power 4.
     assert (defaults.ANNEAL_P0, defaults.ANNEAL_P_END, defaults.ANNEAL_P_POWER) == (0.9, 0.01, 4.0)
-    # Budget: 150 neighbourhoods (auto: 150 · 2 d_flat; kite 1800) until the user picks 150 or 200 (R87, open).
-    assert (defaults.ANNEAL_WALK_BUDGET, defaults.ANNEAL_BUDGET_STEPS) == (0, 150)
+    # Budget: 200 neighbourhoods (auto: 200 · 2 d_flat; kite 2400) — user 2026-12-25: the better results; on the kite
+    # 200 >= 150 on every shard checked, better on 3.
+    assert (defaults.ANNEAL_WALK_BUDGET, defaults.ANNEAL_BUDGET_STEPS) == (0, 200)
     assert defaults.ANNEAL_SCALE_MODE == "next"
     assert defaults.ANNEAL_MAX_DOUBLINGS == 3
     assert defaults.ANNEAL_KICKS == 2
