@@ -283,7 +283,8 @@ Call `config.configure(...)` before `System(...).run()`. Settings that take a fu
 receive it by pickling.
 
 A mistyped or out-of-range value fails at once: `config.configure(...)` raises `ValueError` naming the setting, the
-bad value and the allowed values (and keeps the old value), and `System(...).run()` checks every setting again before
+bad value and the allowed values (and keeps the old value). A mistyped setting or section name (`COMMON_FACTOR_SERACH`,
+`identifcation`) raises too, with the closest real names, before anything is changed; and `System(...).run()` checks every setting again before
 its first stage, so a value set directly (`config.search.X = ...`) fails there too, not hours into a run.
 
 ### The settings you are most likely to change
