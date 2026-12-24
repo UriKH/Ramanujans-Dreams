@@ -6,15 +6,16 @@ identification process)."  Study: ``context/investigations/search_speed/r97_form
 The "level" choice keeps RD's rule inside each convergence level (smallest reduced denominator at 1.25N, else the
 smallest coefficients; in a level that rule never lost δ deep) and then takes the level representative with the
 highest δ at 1.25N.  A slower level can have the higher δ: its P, Q share a large common factor, so its reduced
-denominator grows more slowly (kite …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506).  Among the
-representatives within ``delta_window`` (``identification.FORM_CHOICE_DELTA_WINDOW``, 0.005) of the best δ the
-smallest coefficients win: the only cross-level picks that close were forms with huge coefficients (10^139 against
-10^3 for +0.0001) that tie deep.
+denominator grows more slowly (kite …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506).  The smaller
+coefficients break only an exact tie of δ — no δ window (user 2026-12-24: "Coefficients of 11 digits are completely
+fine. We need to choose the best delta ones. The LLL identification should already remove the 1000s of digits of
+coefficients forms we want to ignore"; the δ windows are for the shard best and the micro-climb only).
 
 The planted column below has two levels: form A (entries 3, 4) holds 5 digits per step, its P, Q are coprime and its
 denominator grows 7 digits per step (δ ≈ 5/7 − 1 = −0.29); form B (entries 1, 2, which share the factor 10^(4d)) holds
 3 digits per step with a denominator of 3 digits per step (δ ≈ 0).
 """
+import dataclasses
 import math
 import random
 from types import SimpleNamespace
@@ -103,11 +104,10 @@ class TestAcrossLevels:
         r = pl.identify(planted, sp.log(2), _settings(), eigen=eigen)
         assert r.reason == pl.Reason.IDENTIFIED and r.form == SLOW
 
-    def test_inside_the_window_the_smallest_coefficients(self, planted):
-        """Window 1 (both levels within it): the smallest height wins, A (height 1) against B (height 2), although B's
-        δ is higher by ≈ 0.28."""
-        r = pl.identify(planted, sp.log(2), _settings(delta_window=1.0))
-        assert r.reason == pl.Reason.IDENTIFIED and r.form == FAST
+    def test_the_smaller_coefficients_never_beat_a_better_delta(self, planted):
+        """A (height 1, δ ≈ −0.28) against B (height 2, δ ≈ 0): B, however small the coefficients of A."""
+        r = pl.identify(planted, sp.log(2), _settings())
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == SLOW
 
 
 def _rep(joint_q, joint_p, delta):
@@ -115,90 +115,83 @@ def _rep(joint_q, joint_p, delta):
     return SimpleNamespace(joint=(tuple(joint_q), (tuple(joint_p),))), SimpleNamespace(delta=delta)
 
 
-class TestWindow:
-    """:func:`pipeline._best_delta_across_levels` alone (the last step of the choice)."""
+class TestTieBreak:
+    """:func:`pipeline._best_delta_across_levels` alone (the last step of the choice): the best δ; the smaller
+    coefficients only for an exact tie."""
 
     @staticmethod
-    def _choose(pairs, window):
+    def _choose(pairs):
         held = {id(c): h for c, h in pairs}
-        return pl._best_delta_across_levels([c for c, _ in pairs], lambda c: held[id(c)], window)
+        return pl._best_delta_across_levels([c for c, _ in pairs], lambda c: held[id(c)])
 
-    def test_best_delta_outside_the_window(self):
-        small = _rep((1, 1), (1, 2), -0.30)
-        big = _rep((10 ** 5, 1), (1, 2), -0.20)
-        assert self._choose([small, big], 0.005) is big[0]
-
-    def test_inside_the_window_the_smallest_height(self):
+    def test_best_delta_wins_by_any_amount(self):
         small = _rep((1, 1), (1, 2), -0.2040)
-        big = _rep((10 ** 139, 1), (1, 2), -0.2039)
-        assert self._choose([big, small], 0.005) is small[0]
+        big = _rep((10 ** 11, 1), (1, 2), -0.2039)
+        assert self._choose([small, big]) is big[0]
 
-    def test_zero_window_is_plain_best_delta(self):
+    def test_4f3_19_like_gap(self):
+        """The 4F3(½) #19 pair (seeded cache, cells off): δ −0.11893 at H 10^11.06 against −0.12376 at H 10^10.1 —
+        the better δ, not the smaller coefficients."""
+        better = _rep((10 ** 11, 1), (1, 2), -0.11893)
+        smaller = _rep((10 ** 10, 1), (1, 2), -0.12376)
+        assert self._choose([smaller, better]) is better[0]
+
+    def test_exact_tie_goes_to_the_smaller_height(self):
         small = _rep((1, 1), (1, 2), -0.2040)
-        big = _rep((10 ** 139, 1), (1, 2), -0.2039)
-        assert self._choose([small, big], 0.0) is big[0]
+        big = _rep((10 ** 5, 1), (1, 2), -0.2040)
+        assert self._choose([big, small]) is small[0]
 
     def test_no_delta_never_wins(self):
         none = _rep((1, 1), (1, 2), None)
         some = _rep((10 ** 9, 1), (1, 2), -0.9)
-        assert self._choose([none, some], 0.005) is some[0]
-        assert self._choose([none], 0.005) is none[0]
-
-    def test_equal_height_ties_go_to_the_better_delta(self):
-        a = _rep((7, 1), (1, 2), -0.2040)
-        b = _rep((7, 2), (1, 2), -0.2030)
-        assert self._choose([a, b], 0.005) is b[0]
+        assert self._choose([none, some]) is some[0]
+        assert self._choose([none]) is none[0]
 
 
-class TestSetting:
-    def test_defaults(self):
-        """Pipeline and config default: 0.005 (the study's window)."""
-        assert pl.IdentifySettings().delta_window == 0.005
-        assert config.identification.FORM_CHOICE_DELTA_WINDOW == 0.005
-        assert config.identification.get_configuration_descriptions()["FORM_CHOICE_DELTA_WINDOW"]
+class TestNoWindowKnob:
+    def test_the_knob_is_gone(self):
+        """No δ window in the form choice: no setting, no pipeline field."""
+        assert not hasattr(config.identification, "FORM_CHOICE_DELTA_WINDOW")
+        assert "delta_window" not in {f.name for f in dataclasses.fields(pl.IdentifySettings)}
+        from dreamer.utils.storage import attribute_fingerprints as af
+        assert "identification.FORM_CHOICE_DELTA_WINDOW" not in af.ATTRIBUTE_META[af.TIER1].config
+        assert "identification.FORM_CHOICE_DELTA_WINDOW" not in af.KEEP_STORED_KNOBS
 
-    @pytest.mark.parametrize("bad", [-0.001, "0.005", None, True, math.nan, math.inf])
-    def test_validation(self, monkeypatch, bad):
-        monkeypatch.setattr(config.identification, "FORM_CHOICE_DELTA_WINDOW", bad)
-        with pytest.raises(ValueError, match="FORM_CHOICE_DELTA_WINDOW"):
-            config.identification.validate()
 
-    @pytest.mark.parametrize("good", [0, 0.0, 0.01, 1])
-    def test_valid_values(self, monkeypatch, good):
-        monkeypatch.setattr(config.identification, "FORM_CHOICE_DELTA_WINDOW", good)
-        config.identification.validate()
+class TestRealRow:
+    """4F3(½) wp #19 (``context/investigations/search_speed/r97_form_choice/impl/shortcut/``): with the shard cache
+    holding main's form (δ −0.11893, H 10^11.06) and the common-factor cells off, the certified-cache path also offers
+    a form with δ −0.12376 (H 10^10.1); a 0.005 window stored that one.  The best δ must be kept."""
 
-    def test_handler_reads_the_knob(self, monkeypatch):
-        """The handler's pipeline settings carry the configured window."""
+    def test_4f3_19_keeps_the_better_delta(self, monkeypatch):
+        from ramanujantools import Position
+        from ramanujantools.cmf import pFq as rt_pFq
+        from dreamer.utils.schemes.searchable import FrequencyList
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
-        monkeypatch.setattr(config.identification, "FORM_CHOICE_DELTA_WINDOW", 0.02)
-        assert TrajectoryAttributesHandler._identify_settings(None).delta_window == 0.02
+        monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")
+        seed = ((7788091, 158631113, 3450944031, 79902122689), (11235840, 228856320, 4978659840, 115274396160))
+        cache = FrequencyList(max_size=100)
+        cache.append(tuple(tuple(sp.Integer(x) for x in v) for v in seed))
+        shard = SimpleNamespace(cache=cache, joint_forms_cache={})
+        cmf = rt_pFq(4, 3, sp.Rational(1, 2))
+        syms = list(cmf.matrices.keys())
+        h = TrajectoryAttributesHandler.from_cmf(
+            cmf, Position(dict(zip(syms, map(sp.Integer, (0, 0, 1, 6, 0, -1, -6))))),
+            Position(dict(zip(syms, map(sp.Integer, (1, 1, 2, 7, 2, 0, -5))))), constant=sp.log(2), walk_type=2,
+            searchable=shard)
+        r = h._identification()
+        assert r.reason == pl.Reason.IDENTIFIED
+        assert r.delta == pytest.approx(-0.118926, abs=2e-4)
 
 
 class TestStoredRows:
     """Rows identified before R97 are not recomputed by a normal run (user 2026-12-24: "Do it only on a rerun. We don't
-    want to generally always recompute"; option (b)): the Tier-1 version is unchanged and the window is not hashed
-    (``KEEP_STORED_KNOBS``) — only a rerun (``system.REUSE_POLICY = 'recompute'``) re-identifies them."""
+    want to generally always recompute"; option (b)): the Tier-1 version is unchanged — only a rerun
+    (``system.REUSE_POLICY = 'recompute'``) re-identifies them."""
 
-    def test_stored_rows_keep_their_fingerprint(self):
-        from dataclasses import replace
+    def test_tier1_version_not_bumped(self):
         from dreamer.utils.storage import attribute_fingerprints as af
-        knob = "identification.FORM_CHOICE_DELTA_WINDOW"
-        meta = af.ATTRIBUTE_META[af.TIER1]
-        assert knob in meta.config
-        now = af.tier1_fingerprint(1000)
-        old_meta = replace(meta, config=tuple(k for k in meta.config if k != knob))
-        with pytest.MonkeyPatch.context() as m:
-            m.setitem(af.ATTRIBUTE_META, af.TIER1, old_meta)
-            before = af.tier1_fingerprint(1000)
-        assert str(now) == str(before) and now.base == before.base
-
-    def test_another_window_keeps_it_too(self, monkeypatch):
-        from dreamer.utils.storage import attribute_fingerprints as af
-        assert "identification.FORM_CHOICE_DELTA_WINDOW" in af.KEEP_STORED_KNOBS
-        now = af.tier1_fingerprint(1000)
-        monkeypatch.setattr(config.identification, "FORM_CHOICE_DELTA_WINDOW", 0.01)
-        assert str(af.tier1_fingerprint(1000)) == str(now)
+        assert af.ATTRIBUTE_META[af.TIER1].version == 9
 
     def test_a_rerun_recomputes_them(self, monkeypatch):
         """REUSE_POLICY='recompute' folds the run id in: a row stored by an earlier run is stale."""
