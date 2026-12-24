@@ -17,6 +17,7 @@ Coverage:
 import json
 import math
 import os
+import time
 
 import mpmath
 import pytest
@@ -440,7 +441,8 @@ def test_end_to_end_small_cmf(tmp_path, monkeypatch):
 
 class TestHeadline:
     """The run's headline "Best δ" shows the shard's deep pick (user 2026-12-24, on "should the run's headline 'Best δ'
-    show the deep re-walk's pick?": "yes"), with the search best kept next to it; OFF: unchanged."""
+    show the deep re-walk's pick?": "yes"), with the search best kept next to it; it ranks only deep picks, shards
+    without one are listed apart as "not deep-checked" (user 2026-12-24: "I agree"); OFF or no pick: unchanged."""
 
     C = "log-2"
 
@@ -494,14 +496,22 @@ class TestHeadline:
         assert h["delta"] == pytest.approx(0.3033) and h["deep"] is not None
         assert h["search_best"]["row"]["trajectory_id"] == "s1__a"
         assert h["search_best"]["delta"] == pytest.approx(0.3051)
+        assert [(u["shard_id"], u["delta"]) for u in h["unchecked"]] == [("s2", pytest.approx(0.3020))]
 
-    def test_run_headline_other_shard_when_its_search_delta_is_higher(self, tmp_path, on):
+    def test_run_headline_ranks_only_deep_picks(self, tmp_path, on):
+        """A shard without a pick never wins, even with a higher search δ: it is listed as not deep-checked."""
         from dreamer.utils.multi_processing import load_seen_trajectories
         self._write(tmp_path, other_delta=0.3040)
         rows = {s: load_seen_trajectories(str(tmp_path / f"{s}.jsonl")) for s in ("s1", "s2")}
         h = dr.run_headline(str(tmp_path), rows, self.C)
-        assert h["shard_id"] == "s2" and h["deep"] is None and h["delta"] == pytest.approx(0.3040)
-        assert h["search_best"]["row"]["trajectory_id"] == "s1__a"
+        assert h["shard_id"] == "s1" and h["delta"] == pytest.approx(0.3033)
+        assert [(u["shard_id"], u["delta"]) for u in h["unchecked"]] == [("s2", pytest.approx(0.3040))]
+
+    def test_run_headline_none_without_any_pick(self, tmp_path, on):
+        from dreamer.utils.multi_processing import load_seen_trajectories
+        self._write(tmp_path, patches=False, record=False)
+        rows = {s: load_seen_trajectories(str(tmp_path / f"{s}.jsonl")) for s in ("s1", "s2")}
+        assert dr.run_headline(str(tmp_path), rows, self.C) is None
 
     def test_log_message_names_the_pick_its_depths_form_and_the_search_best(self, tmp_path, on):
         from dreamer.utils.multi_processing import load_seen_trajectories
@@ -511,7 +521,8 @@ class TestHeadline:
         assert msg.startswith(f'Best δ for "{self.C}" is 0.303300 (deep re-walk pick: mean δ over depths 1000…4000)')
         assert "s1__b" in msg and "(2, 1)" in msg and "p = [5, 6], q = [7, 8]" in msg
         assert "δ at depth 4000: 0.303600" in msg
-        assert "Search best δ:  0.305100" in msg and "s1__a" in msg
+        assert "Search best δ of its shard: 0.305100" in msg and "s1__a" in msg
+        assert "* Not deep-checked: 1 shard(s), search δ: s2 0.302000 (trajectory s2__c)" in msg
 
     @staticmethod
     def _md(tmp_path):
@@ -530,13 +541,23 @@ class TestHeadline:
         self._write(tmp_path)
         md = self._md(tmp_path)
         assert ("| `log-2` | 2 | 2 | 3 | 3 | 3 | **0.3033** (deep re-walk pick, mean δ over depths 1000…4000; "
-                "search best 0.3051) |") in md
+                "its shard's search best 0.3051; not deep-checked: 1 shard(s), best search δ 0.3020) |") in md
         assert "**Overall best δ**: 0.3033 (deep re-walk pick: mean δ over depths 1000…4000; δ at depth 4000: 0.3036)" in md
         assert "- form: p = `[5, 6]`, q = `[7, 8]`" in md
         assert "- trajectory: `s1__b`" in md
-        assert "- search best δ: 0.3051 (shard `s1`, trajectory `s1__a`)" in md
-        assert "- Best δ within CMF: **0.3033** (deep re-walk pick, mean δ over depths 1000…4000; search best 0.3051)" in md
+        assert "- its shard's search best δ: 0.3051 (trajectory `s1__a`)" in md
+        assert "- not deep-checked: 1 shard(s), best search δ 0.3020 (shard `s2`)" in md
+        assert ("- Best δ within CMF: **0.3033** (deep re-walk pick, mean δ over depths 1000…4000; "
+                "its shard's search best 0.3051)") in md
+        assert "- Best δ within CMF: **—** (not deep-checked: 1 shard(s), best search δ 0.3020)" in md
         assert "| 0.3033 (deep 1000…4000; search 0.3051) | `[0, 0]` → `[2, 1]`" in md
+        assert "| 0.3020 (not deep-checked) | `[0, 0]` → `[1, 1]`" in md
+
+    def test_summary_on_a_higher_unchecked_shard_does_not_win(self, tmp_path, on):
+        self._write(tmp_path, other_delta=0.3040)
+        md = self._md(tmp_path)
+        assert "**Overall best δ**: 0.3033 (deep re-walk pick" in md
+        assert "not deep-checked: 1 shard(s), best search δ 0.3040" in md
 
     def test_summary_on_without_picks_is_unchanged(self, tmp_path, monkeypatch):
         self._write(tmp_path, patches=False, record=False)
@@ -586,4 +607,121 @@ class TestSystemHeadlineLine:
         monkeypatch.setattr(config.search, "DEEP_REWALK", True)
         msg = self._msg(tmp_path, monkeypatch)
         assert msg.startswith('Best δ for "log-2" is 0.303300 (deep re-walk pick')
-        assert "Search best δ:  0.305100" in msg
+        assert "Search best δ of its shard: 0.305100" in msg and "Not deep-checked: 1 shard(s)" in msg
+
+
+# --------------------------------------------------------------------------------------------- audit finding 7
+
+
+class _Const:
+    name = "log-2"
+    value_sympy = sp.log(2)
+
+
+class TestShardRewalkState:
+    """Audit finding 7 (``context/investigations/audit_pre_r99/README.md`` row 7; D3 / C10 / A6): finalists come
+    from fresh rows only (stale rows and orphan patch lines without a base row are not finalists); a resumed shard
+    (search time ≈ 0) keeps the shard's search seconds and does not overwrite a deeper result; at most one row of a
+    constant carries ``deep_rewalk_pick`` True."""
+
+    C = "log-2"
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path, monkeypatch):
+        from dreamer.configs.system import sys_config
+        from dreamer.utils.storage import trajectory_attributes as ta
+        monkeypatch.setattr(config.search, "DEEP_REWALK", True)
+        monkeypatch.setattr(config.search, "DEEP_REWALK_FINALISTS", 2)
+        monkeypatch.setattr(config.search, "DEEP_REWALK_DEPTHS", (1000, 2000, 4000))
+        monkeypatch.setattr(config.search, "DEEP_REWALK_SHARD_BUDGET", 1.0)
+        monkeypatch.setattr(config.search, "DEEP_REWALK_RUN_BUDGET", 1.0)
+        monkeypatch.setattr(sys_config, "RUN_ID", "run-a")
+        # fresh = has a direction (a base row) and is not marked stale
+        monkeypatch.setattr(ta, "tier1_row_fresh_in_shard",
+                            lambda rec, shard: bool(rec and rec.get("direction")) and not rec.get("stale"))
+        self.walked, self.scores, self.depths_reached = [], {}, 3
+        self.path = tmp_path / "cmf__s1.jsonl"
+
+        def fake_ray(task):
+            _shard, row, _value, depths, _cap, _alpha = task
+            self.walked.append(row["trajectory_id"])
+            score = self.scores.get(row["trajectory_id"], row["delta"])
+            return {"trajectory_id": row["trajectory_id"], "build_s": 0.0, "used_s": 0.0, "walk_s": 0.0,
+                    "stop": "complete", "ladder": [(d, score) for d in depths[:self.depths_reached]]}
+        monkeypatch.setattr(dr, "_rewalk_ray", fake_ray)
+
+    def _append(self, *rows):
+        with open(self.path, "a") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+
+    def _filler(self):
+        """Fresh unidentified rows: the shard's walk count, so the first-depth estimate fits the budget."""
+        self._append(*[dict(_row(f"cmf__s1__u{i}", None, const=self.C, direction=(i + 3, 1)), identified=False)
+                       for i in range(20)])
+
+    def _run(self, search_s):
+        return dr.deep_rewalk_shard(object(), [_Const()], str(self.path), started=time.monotonic() - search_s)
+
+    def _rows(self):
+        return {tid: bc[self.C] for tid, bc in _merged(self.path).items() if self.C in bc}
+
+    def test_stale_and_orphan_rows_are_not_finalists(self):
+        self._filler()
+        self._append(dict(_row("cmf__s1__stale", 0.40, const=self.C, direction=(9, 1)), stale=True),
+                     {"trajectory_id": "cmf__s1__orphan", "constant": self.C, "identified": True, "delta": 0.39,
+                      "p_vector": [1, 1], "q_vector": [1, 2]},                        # consolidation patch, no base
+                     _row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        (d,) = self._run(1000.0)
+        assert d["status"] == "rewalked"
+        assert sorted(self.walked) == ["cmf__s1__a", "cmf__s1__b"]
+
+    def test_resume_keeps_the_search_seconds_and_the_deeper_result(self):
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        (d1,) = self._run(1000.0)
+        assert d1["status"] == "rewalked" and d1["depths"] == [1000, 2000, 4000]
+        self.walked.clear()
+        self.depths_reached = 1                                      # a resume could only walk the first depth
+        (d2,) = self._run(0.01)
+        assert d2["status"] == "rewalked" and d2["depths"] == [1000, 2000, 4000]
+        assert self.walked == []                                     # same finalists and settings: nothing re-walked
+        rows = self._rows()
+        assert rows["cmf__s1__a"]["deep_delta_depths"] == [1000, 2000, 4000]
+        rec = json.loads((self.path.parent / dr.DEEP_REWALK_DIR / "cmf__s1.json").read_text())
+        assert rec["search_seconds"] >= 1000.0
+
+    def test_resume_with_new_finalists_has_the_shards_budget(self):
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        self._run(1000.0)
+        self._append(_row("cmf__s1__c", 0.3095, const=self.C, p=(7, 8), direction=(3, 2)))
+        (d2,) = self._run(0.01)
+        assert d2["budget_s"] >= 1000.0 * 0.99                        # the shard's search share, not of ≈ 0 s
+        assert d2["status"] == "rewalked"
+
+    def test_one_pick_per_constant(self):
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        (d1,) = self._run(1000.0)
+        assert d1["pick"] == "cmf__s1__a"
+        self._append(_row("cmf__s1__c", 0.320, const=self.C, p=(7, 8), direction=(3, 2)),
+                     _row("cmf__s1__d", 0.318, const=self.C, p=(9, 8), direction=(3, 1)))
+        (d2,) = self._run(1000.0)
+        assert d2["pick"] == "cmf__s1__c"
+        picks = [tid for tid, r in self._rows().items() if r.get("deep_rewalk_pick") is True]
+        assert picks == ["cmf__s1__c"]
+
+    def test_a_skipped_shard_keeps_no_old_pick(self):
+        self._filler()
+        self._append(_row("cmf__s1__a", 0.310, const=self.C, direction=(1, 0)),
+                     _row("cmf__s1__b", 0.309, const=self.C, p=(5, 6), direction=(2, 1)))
+        self._run(1000.0)
+        self._append(_row("cmf__s1__c", 0.400, const=self.C, p=(7, 8), direction=(3, 2)))   # now a clear winner
+        (d2,) = self._run(1000.0)
+        assert d2["status"] == "skipped" and d2["reason"] == "clear_winner"
+        assert not any(r.get("deep_rewalk_pick") is True for r in self._rows().values())
