@@ -472,6 +472,8 @@ def _rewalk_reused_rows(output_path: str, constants: Sequence, shard, shard_enco
                                             f"stored δ {float(r['delta']):.4f}")
             lines.append(json.dumps(line))
     if lines:
+        from dreamer.utils.multi_processing import repair_trailing_fragment
+        repair_trailing_fragment(output_path)              # not glued onto a torn last line (R102 #15)
         with open(output_path, "a") as fh:
             for line in lines:
                 fh.write(line + "\n")
