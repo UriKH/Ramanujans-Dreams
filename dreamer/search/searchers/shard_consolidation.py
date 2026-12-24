@@ -278,6 +278,8 @@ def consolidate_shard(output_path: str, constants: Sequence, pool=None) -> int:
                 node.metric(changed=len(patches), failed=errors)
         if patches:
             patches.sort(key=lambda r: (r["trajectory_id"], r["constant"]))     # same file for any pool order
+            from dreamer.utils.multi_processing import repair_trailing_fragment
+            repair_trailing_fragment(output_path)          # not glued onto a torn last line (R102 #15)
             with open(output_path, "a") as fh:
                 for patch in patches:
                     fh.write(json.dumps(patch) + "\n")

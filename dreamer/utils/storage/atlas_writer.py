@@ -302,10 +302,13 @@ def append_dtos_jsonl(
     :param path: Destination JSONL file. Its parent directory must exist.
     :param dtos: Iterable of dataclass DTOs that expose ``to_json_line()``.
     :param id_field: Field name to dedup on (e.g. ``"cmf_id"``, ``"shard_id"``).
-    :return: Number of records actually appended (newcomers only).
+    :return: Number of records actually appended (newcomers only). A torn last line (a write cut by a killed process)
+        is cut first, so the first new record is not glued onto it (R102 #15).
     """
+    from dreamer.utils.multi_processing import repair_trailing_fragment
     existing = _load_existing_ids(path, id_field)
     written = 0
+    repair_trailing_fragment(path)
     with open(path, "a") as f:
         for dto in dtos:
             value = getattr(dto, id_field, None)
