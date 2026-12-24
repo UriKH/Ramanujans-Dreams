@@ -605,16 +605,25 @@ class _Search:
         self.seen: Dict[JointForm, _Candidate] = {}
         #: Every weight :meth:`lll` ran (R55): the eigen rungs skip these — same column, same weight, same lattice.
         self.weights_run: set = set()
+        #: Every accepted candidate by (form, starting precision) (R98): the ladder and the window steps return accepted
+        #: forms again, and a re-score at the same precision repeats the same computation.  Keyed by the precision too:
+        #: a form's digits depend on P in the last bits, and :attr:`seen` keeps the latest score.
+        self._accepted: Dict[Tuple[JointForm, int], _Candidate] = {}
 
     def accept(self, joint: JointForm, hint: int) -> Optional[_Candidate]:
         """
         Structural checks → rank safeguard → significance, for EVERY member's form (p_j, q) (rule S: a genuine member
-        must not carry a chance one — ``significance/`` §11).  An accepted candidate is recorded in :attr:`seen`.
+        must not carry a chance one — ``significance/`` §11).  An accepted candidate is recorded in :attr:`seen`; a form
+        already accepted at the same ``hint`` is returned without scoring it again (R98).
         :param joint: (q, (p_1, …, p_m)) (canonicalised first).
         :param hint: Starting precision of the scoring (speed only: P doubles until the score is resolved).
         :return: The scored candidate, or None when a check fails.
         """
         joint = _canonical(joint)
+        known = self._accepted.get((joint, int(hint)))
+        if known is not None:
+            self.seen[joint] = known
+            return known
         q, ps = joint
         if len(ps) != self.m or self.ic.dot(q) == 0:
             return None
@@ -634,7 +643,7 @@ class _Search:
             digits.append(s.digits)
             excess.append(e)
         cand = _Candidate(joint, min(digits), min(excess), tuple(digits))
-        self.seen[joint] = cand
+        self.seen[joint] = self._accepted[(joint, int(hint))] = cand
         return cand
 
     def _generate(self, weight: int) -> List[JointForm]:
