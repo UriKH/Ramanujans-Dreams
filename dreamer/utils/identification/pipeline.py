@@ -1271,12 +1271,13 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        margin.
     6. **Best δ across the levels** (R97, user 2026-12-24: "We always want to store the form which gives the best
        delta for the ray (provided by the LLL identification process)").  Every slower convergence level of the passing
-       candidates that hold the required digits (:func:`holds_required`) gets its own representative by steps 4 and 5
+       candidates that hold the required digits (:func:`holds_required`) gets its own representative by step 4
        (levels: the exact eigen level, else rate clusters — a new level when the gain over N → 1.25N falls more than
        the margin below the cluster's fastest member, as in step 3).  The stored form is the representative with the
-       highest δ at 1.25N; within ``delta_window`` of it the smallest coefficients (:func:`_best_delta_across_levels`).
-       A slower level can have the higher δ: a large gcd(P, Q) makes its reduced denominator grow more slowly (kite
-       …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506; genuine to depth 8000).  Step 4 stays inside
+       highest δ at 1.25N; within ``delta_window`` of it the smallest coefficients (:func:`_best_delta_across_levels`);
+       a slower level's pick then gets step 5 (kept if it still holds the required digits, and compared with the top
+       level's representative once more).  A slower level can have the higher δ: a large gcd(P, Q) makes its reduced
+       denominator grow more slowly (kite …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506; genuine to depth 8000).  Step 4 stays inside
        a level: there a smaller-δ form with the smaller denominator never lost δ deep (0 of 141 picks; the δ-first
        picks had coefficients 10^15–10^36 and a shallow advantage decaying as 1/N).  The top level's representative
        is always a choice, so a row's δ never drops by more than the window; a trajectory with one level is unchanged.
@@ -1392,16 +1393,21 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
             if any(v[m:]):
                 search.accept((tuple(v[m:]), (tuple(v[:m]),)), hint)
         level = top_level()
-    def represent(cands: Sequence[_Candidate]) -> _Candidate:
+    def smallest(cands: Sequence[_Candidate]) -> _Candidate:
         """
-        Steps 4 and 5 for the candidates of one level: the smallest reduced denominator, then size; then one fixed
-        representative along the absorbed dependences and the canonical member modulo the exact ones.
+        Step 4 for the candidates of one level: the smallest reduced denominator, then size.
         :param cands: The level's candidates (non-empty, all passing).
-        :return: The level's representative.
+        :return: The chosen candidate.
         """
-        # 4. reduced denominator, then size
-        win = _smallest(cands, held, m_digits, key=lambda c: (_height(c), _flat(c)))
-        # 5. one fixed representative
+        return _smallest(cands, held, m_digits, key=lambda c: (_height(c), _flat(c)))
+
+    def represent(win: _Candidate) -> _Candidate:
+        """
+        Step 5: one fixed representative along the absorbed dependences, then the canonical member modulo the exact
+        ones.
+        :param win: The level's step-4 choice.
+        :return: The representative.
+        """
         absorbed = [list(d) for d in search.deps if _dep_digits(search.ic, d) >= win.digits - m_digits]
         if absorbed:
             basis = lt.reduce_rows(absorbed)
@@ -1435,14 +1441,21 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
                 groups.append([c])
         return groups
 
-    win = represent(level)
-    # 6. best δ across the levels (R97)
+    # 4. reduced denominator, then size; 5. one fixed representative
+    win = represent(smallest(level))
+    # 6. best δ across the levels (R97): step 4 per slower level, step 5 on the pick only (the study's rule LV; step 5
+    # on every level would add ≈ 2 s of scoring to a 27 s kite row and changed no pick there)
     top = {c.joint for c in top_level()} | {win.joint}
     pool = [c for c in list(search.seen.values())
             if c.joint not in top and passes(c) and holds_required(settings, c.digits, held(c).digits)]
     if pool:
-        reps = [win] + [represent(g) for g in slower_levels(pool)]
-        win = _best_delta_across_levels(reps, held, settings.delta_window)
+        pick = _best_delta_across_levels([win] + [smallest(g) for g in slower_levels(pool)], held,
+                                         settings.delta_window)
+        if pick is not win:
+            rep = represent(pick)
+            if not holds_required(settings, rep.digits, held(rep).digits):
+                rep = pick
+            win = _best_delta_across_levels([win, rep], held, settings.delta_window)
     return win, held(win)
 
 
