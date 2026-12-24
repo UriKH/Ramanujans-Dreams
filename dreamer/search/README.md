@@ -43,7 +43,7 @@ point and δ is the landscape:
 |-----------------|--------|------|
 | `SmallAngleSearchMod` | small-angle hill-climb | nudge the direction by the smallest resolvable angle. **Deprecated** (oscillates, ignores the length cap). |
 | `GeneticSearchModV2` | genetic algorithm | evolve a population of directions. |
-| `SimulatedAnnealingMod` | simulated annealing | temperature-controlled random walk over directions; idle eval workers pre-walk the next step's candidates (`ANNEAL_LOOKAHEAD`) without changing the search path. Independent shards run concurrently, each in its own process with its own eval pool of max(D + 1, cores // #shards) workers (`ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE`, `searchers/shard_concurrency.py`); once no shard is queued, the cores of finished shards are lent to the running shards' eval pools when they have queued walks, e.g. the micro-climb's wide batches (`ANNEAL_ELASTIC_CORES`, `dreamer/utils/elastic_cores.py`; never more than K × W workers in total; an idle pool gives them back after `POOL_BORROW_IDLE_S`) — every shard's rows match a one-after-another run — also after a shard process is killed (only that shard restarts, at once, from the rows it had before, with a pool that starts at one worker and grows with memory; its old workers exit with it), except where a trajectory's identification depends on which (p, q) forms its shard had cached by then (a known, rare order effect). |
+| `SimulatedAnnealingMod` | simulated annealing | temperature-controlled random walk over directions; idle eval workers pre-walk the next step's candidates (`ANNEAL_LOOKAHEAD`) without changing the search path. Independent shards run concurrently, each in its own process with its own eval pool of max(D + 1, cores // #shards) workers (`ANNEAL_CONCURRENT_SHARDS`, `ANNEAL_WORKERS_PER_SHARD`, `ANNEAL_OVERSUBSCRIBE`, `searchers/shard_concurrency.py`); once no shard is queued, the cores of finished shards are lent to the running shards' eval pools when they have queued walks, e.g. the micro-climb's wide batches (`ANNEAL_ELASTIC_CORES`, `dreamer/utils/elastic_cores.py`; never more than K × W workers in total; an idle pool gives them back after `POOL_BORROW_IDLE_S`) — every shard's rows match a one-after-another run — also after a shard process is killed, by any signal including a SIGTERM sent to that process alone (only that shard restarts, at once, from the rows it had before, with a pool that starts at one worker and grows with memory; its old workers exit with it), except where a trajectory's identification depends on which (p, q) forms its shard had cached by then (a known, rare order effect). |
 | `GradientAscentMod` | gradient ascent (Adam) | follow a finite-difference δ-gradient. **Deprecated** (mis-scaled differences; use SPSA). |
 | `HybridSPSAMod` | SPSA + Adam + discrete fallback | 2-evaluation stochastic gradient, good at high dimension. |
 
@@ -91,8 +91,50 @@ offered the forms the shard's other trajectories found (all of them by default;
 `config.search.CONSOLIDATION_MAX_FORMS` caps them to the best-δ ones). A form
 enters only if it passes every identification check on that trajectory's own
 columns, and the best of them replaces the trajectory's form only when its δ is
-higher — a δ never drops. The rows run on the searcher's process pool, and the
+higher — a δ never drops. Only trajectories with a written row take part: a
+speculative look-ahead walk that SA drops unclaimed leaves no row and gets no
+patch line. The rows run on the searcher's process pool, and the
 pass shows in the run monitor as a "consolidation shard …" task.
+
+Last, the **deep re-walk of the finalists** (`searchers/deep_rewalk.py`, ledger
+R96; off by default, on with `config.search.DEEP_REWALK = True`): per constant
+the top `DEEP_REWALK_FINALISTS` (5) distinct finalists by search δ (same form
+and δ within `DEEP_REWALK_DUPLICATE_TOL`: one finalist, e.g. permutation
+copies) are walked through `DEEP_REWALK_DEPTHS` (1000 … 4000) with a handler
+seeded with the stored form (no LLL; each depth continues the previous walk),
+and the shard best is chosen by the mean δ over the depths every walked finalist
+reached. Skipped when fewer than 2 finalists are within `DEEP_REWALK_GATE_BAND`
+(0.005) of the best. Budget: `DEEP_REWALK_SHARD_BUDGET` (1 %) of the shard's own
+search wall time, within the whole-run cap `DEEP_REWALK_RUN_BUDGET` (1 %, read
+from the other shards' records in `EXPORT_SEARCH_RESULTS/deep_rewalk/` of the
+same `system.RUN_ID`). The finalists run in parallel on the eval pool (the
+hedgehog scan: in its own process), each with the budget divided by the number
+of waves; a ray predicts its next depth's cost from its own measured cost
+(∝ depth^`DEEP_REWALK_COST_EXPONENT`, 1.4) and stops before a depth that does not
+fit, or after a depth that overran (hard stop). A shard whose budget cannot pay
+the first depth (estimated from the shard's mean walk) is skipped. The search
+rows stay unchanged; the walked finalists get patch lines with `deep_delta`,
+`deep_delta_depths`, `deep_delta_values`, `deep_delta_ladder` and
+`deep_rewalk_pick`. A `deep_rewalk` event per shard and constant reports what was
+walked or skipped (`reason`: `clear_winner`, `too_few_finalists`, `budget`,
+`run_cap`, `too_few_walked`, `objective`) and the time used; `summary.md` lists
+the decisions. The settings are checked when each shard starts
+(`validate_deep_rewalk`). With it on (objective δ), the run's headline best δ
+is ranked only among the picks (`headline_active`, `deep_pick`, `run_headline`):
+by mean δ over the deep depths (labelled with them), with the pick's shard's
+search best δ next to it; shards without a pick are listed apart as "not
+deep-checked" (their search best), never ranked with the picks — in the System's "Best δ for …" log line
+(`format_headline_log`: ray, form, δ at the deepest depth), the `summary.md`
+overview / per-CMF / per-shard tables and "Overall best δ" block, and a separate
+"deep δ" board per CMF in the run monitor (`monitoring.deep_pick_delta`; the
+search δ board keeps improvements only). Off, or no pick: all unchanged.
+Finalists come from fresh rows only (`fresh_rows`: no stale row, no orphan
+patch line); a resumed shard keeps the record's search seconds and reuses an
+earlier decision of the same settings and finalists; earlier picks that are not
+the current one get `deep_rewalk_pick: False` (one pick per constant). Patches
+carry `deep_run_id` and `deep_base` (`deep_stamp`: fingerprint, δ, form);
+readers use deep fields only while `deep_fields_valid` and only from this run's
+record (`system.RUN_ID`).
 
 ### Process pools: stage pool vs eval pool
 
@@ -143,7 +185,7 @@ see `utils/storage/attribute_fingerprints.py`); also `on a cached walk`, `failed
 
 | Path | What it contains |
 |------|------------------|
-| `searchers/` | The **stage modules** (one per method) — the external interface wired into `System`: `hedgehog_scan_mod.py`, `small_angle_mod.py`, `genetic_search_mod.py`, `annealing_mod.py`, `gradient_ascent_mod.py`, `spsa_adam_mod.py`, plus the shared `micro_climb_finalize.py` and `shard_concurrency.py` (concurrent shard scheduler, used by simulated annealing). |
+| `searchers/` | The **stage modules** (one per method) — the external interface wired into `System`: `hedgehog_scan_mod.py`, `small_angle_mod.py`, `genetic_search_mod.py`, `annealing_mod.py`, `gradient_ascent_mod.py`, `spsa_adam_mod.py`, plus the shared `micro_climb_finalize.py`, `shard_consolidation.py`, `deep_rewalk.py` (R96) and `shard_concurrency.py` (concurrent shard scheduler, used by simulated annealing). |
 | `methods/` | The **algorithms** themselves. `hedgehog_scan.py` (the `SerialSearcher` reused by analysis), and one sub-package per optimiser: `small_angle/`, `genetic_search/`, `annealing/`, `gradient_ascent/`. |
 | `methods/flatland/` | Shared direction-space machinery: `geometry.py`, `lattice.py`, `seed.py`, `discrete_local_max.py`, `evaluator.py`, `parallel_eval.py`. |
 

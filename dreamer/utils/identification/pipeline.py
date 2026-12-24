@@ -59,6 +59,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import sympy as sp
 
+from dreamer.configs.identification import ENGINE_CHOICES, RANKING_CHOICES
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification import significance as sg
 from dreamer.utils.identification.constants import worker_cache
@@ -914,6 +915,9 @@ def _certified_top_level(cand: _Candidate, search: "_Search", source: ColumnSour
 
 
 REQUIRED_DIGITS_AT = ("fit", "delta")
+#: Identification engines and rankings (the config's allowed values, ``identification.ENGINE`` / ``RANKING``).
+ENGINES = ENGINE_CHOICES
+RANKINGS = RANKING_CHOICES
 
 
 def required_digits_depth(settings: IdentifySettings, depth: int) -> int:
@@ -1740,9 +1744,9 @@ def identify(source: ColumnSource, constant, settings: IdentifySettings,
     :raises ValueError: For an unknown ``engine``, ``ranking``, ``required_digits_at`` or ``common_factor_search``.
     :return: The identification (``form``/``joint_form``/``delta`` only when ``reason`` is ``IDENTIFIED``).
     """
-    if settings.engine not in ("lll", "lirec"):
+    if settings.engine not in ENGINES:
         raise ValueError(f"unknown identification engine {settings.engine!r} (use 'lll' or 'lirec')")
-    if settings.ranking not in ("level", "excess", "digits", "held_out_digits", "delta"):
+    if settings.ranking not in RANKINGS:
         raise ValueError(f"unknown ranking {settings.ranking!r}")
     if settings.required_digits_at not in REQUIRED_DIGITS_AT:
         raise ValueError(f"unknown required_digits_at {settings.required_digits_at!r} (use 'fit' or 'delta')")
