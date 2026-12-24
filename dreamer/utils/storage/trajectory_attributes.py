@@ -2542,7 +2542,6 @@ class TrajectoryAttributesHandler:
             common_factor_search=str(identification_config.COMMON_FACTOR_SEARCH),
             common_factor_ladder=bool(identification_config.COMMON_FACTOR_LADDER),
             lll_backend=str(identification_config.LLL_BACKEND),
-            delta_window=float(identification_config.FORM_CHOICE_DELTA_WINDOW),
         )
 
     def _identification(self):

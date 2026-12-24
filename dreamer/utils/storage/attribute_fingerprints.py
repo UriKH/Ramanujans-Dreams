@@ -101,18 +101,13 @@ EXEMPT_KNOBS: Dict[str, str] = {
 #: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
 #: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
 #: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
-#: wrong.  Shared by every such knob (R95, R97).  Each entry needs a
-#: justification.
+#: wrong.  Shared by every such knob.  Each entry needs a justification.
 KEEP_STORED_KNOBS: Dict[str, str] = {
     "identification.COMMON_FACTOR_SEARCH": (
         "R95: 'cells' only adds candidates (every one passes the same checks and level choice); a row stored without "
         "it is a valid identification, possibly with a worse delta, recomputed only on an explicit rerun."),
     "identification.COMMON_FACTOR_LADDER": (
         "R95: the cells' relation-weight ladder (cost only; measured: the same delta on every compared row)."),
-    "identification.FORM_CHOICE_DELTA_WINDOW": (
-        "R97: the best-delta choice across convergence levels and its tie window only choose among forms that pass the "
-        "same checks; a row stored before R97 (fastest level's form) or with another window is a valid identification, "
-        "possibly with a worse delta, recomputed only on an explicit rerun (user 2026-12-24, option (b))."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -181,8 +176,6 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             # Common-factor cells (R95, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
             "identification.COMMON_FACTOR_SEARCH",
             "identification.COMMON_FACTOR_LADDER",
-            # Best δ across convergence levels (R97, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
-            "identification.FORM_CHOICE_DELTA_WINDOW",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form
@@ -227,8 +220,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # of the hash (KEEP_STORED_KNOBS): stored rows keep their fingerprint whatever their value.
         # Not bumped (R97, 2026-12-24): the "level" choice stores the best-δ form across convergence levels (was: the
         # fastest level's).  Stored rows stay fresh (user: "Do it only on a rerun"): their form passed every check and
-        # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The new
-        # knob FORM_CHOICE_DELTA_WINDOW is left out of the hash (KEEP_STORED_KNOBS).
+        # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The rule
+        # has no knob (the best δ; the smaller coefficients only break an exact tie).
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},

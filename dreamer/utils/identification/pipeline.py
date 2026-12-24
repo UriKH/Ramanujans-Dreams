@@ -36,8 +36,8 @@ Flow (decisions of 2026-11-20, ``context/investigations/identify_lll/TODO.md``):
    tuned to N fails the line rule and points to the weight of the genuine form it was tuned from (one more LLL there);
    the lattice of all candidates adds short members.  Then, inside each convergence level (digits gained N → N_δ),
    the smallest reduced denominator, the smallest coefficients, as one fixed representative along the
-   dependences — so the form does not depend on N; across the levels the best δ at N_δ, the smallest coefficients
-   within ``delta_window`` of it (R97; a slower level counts only if it holds ``required_digits``).  It must hold
+   dependences — so the form does not depend on N; across the levels the best δ at N_δ (R97; a slower level counts
+   only if it holds ``required_digits``; the smallest coefficients break only an exact tie).  It must hold
    ``required_digits`` (else deeper).  The other
    rankings (``excess``: digits beyond a chance relation of the same coefficient size; ``digits``;
    ``held_out_digits``; ``delta``) — and joint targets — choose on the fit column first and run the held-out check in
@@ -152,12 +152,6 @@ class IdentifySettings:
     #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
     #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
     lll_backend: Optional[str] = None
-    #: δ tie window of the "level" choice across convergence levels (R97, user 2026-12-24: "We always want to store
-    #: the form which gives the best delta for the ray"): among the level representatives within this much of the best
-    #: δ at 1.25N, the smallest coefficients win (:func:`_best_delta_across_levels`).  0.005: the only cross-level
-    #: picks that close in the study were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep
-    #: (``context/investigations/search_speed/r97_form_choice/``).  0 = the best δ alone.
-    delta_window: float = 0.005
 
 
 @dataclass(frozen=True)
@@ -1289,13 +1283,15 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        candidates that hold the required digits (:func:`holds_required`) gets its own representative by step 4
        (levels: the exact eigen level, else rate clusters — a new level when the gain over N → 1.25N falls more than
        the margin below the cluster's fastest member, as in step 3).  The stored form is the representative with the
-       highest δ at 1.25N; within ``delta_window`` of it the smallest coefficients (:func:`_best_delta_across_levels`);
-       a slower level's pick then gets step 5 (kept if it still holds the required digits, and compared with the top
+       highest δ at 1.25N, the smallest coefficients only for an exact tie (:func:`_best_delta_across_levels`; user
+       2026-12-24: "Coefficients of 11 digits are completely fine. We need to choose the best delta ones. The LLL
+       identification should already remove the 1000s of digits of coefficients forms we want to ignore" — the held-out
+       check, line rule and significance do); a slower level's pick then gets step 5 (kept if it still holds the required digits, and compared with the top
        level's representative once more).  A slower level can have the higher δ: a large gcd(P, Q) makes its reduced
        denominator grow more slowly (kite …d4a04: 11.57 against 12.74 digits/step, δ −0.394 against −0.506; genuine
        to depth 8000).  Step 4 stays inside a level: there a smaller-δ form with the smaller denominator never lost δ deep (0 of 141 picks; the δ-first
        picks had coefficients 10^15–10^36 and a shallow advantage decaying as 1/N).  The top level's representative
-       is always a choice, so a row's δ never drops by more than the window; a trajectory with one level is unchanged.
+       is always a choice, so a row's δ never drops; a trajectory with one level is unchanged.
        Study: ``context/investigations/search_speed/r97_form_choice/README.md`` (rule ``LV``).
     :param search: The search at the fit depth (its accepted candidates; more LLL calls run through it).
     :param ics: depth → integer column of the checked depths.
@@ -1486,33 +1482,29 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
     pool = [c for c in list(search.seen.values())
             if c.joint not in top and passes(c) and holds_required(settings, c.digits, held(c).digits)]
     if pool:
-        pick = _best_delta_across_levels([win] + [smallest(g) for g in slower_levels(pool)], held,
-                                         settings.delta_window)
+        pick = _best_delta_across_levels([win] + [smallest(g) for g in slower_levels(pool)], held)
         if pick is not win:
             rep = represent(pick)
             if not holds_required(settings, rep.digits, held(rep).digits):
                 rep = pick
-            win = _best_delta_across_levels([win, rep], held, settings.delta_window)
+            win = _best_delta_across_levels([win, rep], held)
     return win, held(win)
 
 
-def _best_delta_across_levels(reps: Sequence[_Candidate], held: Callable, window: float) -> _Candidate:
+def _best_delta_across_levels(reps: Sequence[_Candidate], held: Callable) -> _Candidate:
     """
-    The last step of the "level" choice (R97): the level representative with the highest δ at 1.25N; among those
-    within ``window`` of it, the smallest height, then the higher δ, then a fixed order.  A representative without a δ
-    is never preferred to one with a δ.
+    The last step of the "level" choice (R97): the level representative with the highest δ at 1.25N; an exact tie of δ
+    goes to the smallest height, then a fixed order.  A representative without a δ is never preferred to one with a δ.
+    No δ window (user 2026-12-24: "We need to choose the best delta ones"; δ windows belong to the shard best and the
+    micro-climb only).
     :param reps: The level representatives (non-empty; the top level's first).
     :param held: Candidate → held-out scores (``delta``).
-    :param window: The δ tie window (≥ 0).
     :return: The chosen representative.
     """
-    deltas = [held(c).delta for c in reps]
-    known = [(c, d) for c, d in zip(reps, deltas) if d is not None]
+    known = [(c, held(c).delta) for c in reps if held(c).delta is not None]
     if not known:
         return reps[0]
-    best = max(d for _, d in known)
-    near = [(c, d) for c, d in known if d >= best - window]
-    return min(near, key=lambda t: (_height(t[0]), -t[1], _flat(t[0])))[0]
+    return min(known, key=lambda t: (-t[1], _height(t[0]), _flat(t[0])))[0]
 
 
 def _faster_level_unresolved(per_step: float, unit_levels: Sequence[float], depth: int, margin: float) -> bool:

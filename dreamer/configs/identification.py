@@ -5,7 +5,7 @@ so a user can tune identification for their CMF without touching the search conf
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from .configurable import Configurable, require_choice, require_int, require_increasing_ints, require_number
+from .configurable import Configurable, require_choice, require_int, require_increasing_ints
 
 #: Allowed values of ``REQUIRED_DIGITS_AT`` (and of ``analysis.IDENTIFICATION_REQUIRED_DIGITS_AT``).
 REQUIRED_DIGITS_AT_CHOICES: Tuple[str, ...] = ("delta", "fit")
@@ -114,8 +114,8 @@ class IdentificationConfig(Configurable):
                   "'level' (default) — a form independent of the fit depth: inside each convergence level (digits "
                   "gained per step N -> delta depth) the smallest reduced denominator (when smaller by > 10 digits), "
                   "then the smallest coefficients, as one fixed representative along the column dependences; across "
-                  "the levels the best delta (FORM_CHOICE_DELTA_WINDOW; scalar targets; a joint target uses "
-                  "'excess'); 'excess' — digits beyond a chance relation of "
+                  "the levels the best delta (R97; the smaller coefficients only break an exact tie; scalar targets; a "
+                  "joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
                   "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
                   "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
                   "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS where "
@@ -182,28 +182,13 @@ class IdentificationConfig(Configurable):
                   "context/investigations/search_speed/r89_parity)."},
     )
 
-    FORM_CHOICE_DELTA_WINDOW: float = field(
-        default=0.005,
-        metadata={"description": "The 'level' ranking stores the form with the best delta across convergence levels "
-                  "(R97, user 2026-12-24: \"We always want to store the form which gives the best delta for the "
-                  "ray\"): inside each level the smallest reduced denominator, then the smallest coefficients; across "
-                  "the levels (a slower level only if it holds REQUIRED_DIGITS) the highest delta at the delta depth, "
-                  "and among the level representatives within this window of it the smallest coefficients. A number "
-                  ">= 0; 0 = the best delta alone. Default 0.005: the only cross-level picks that close in the study "
-                  "were forms with huge coefficients (10^139 against 10^3 for +0.0001) that tie deep. Stored rows "
-                  "(before R97: the fastest level's form; or another window) are kept: the rule and this window apply "
-                  "to rows computed from now on and to an explicit rerun (system.REUSE_POLICY='recompute'). Study: "
-                  "context/investigations/search_speed/r97_form_choice/."},
-    )
-
     def validate(self) -> None:
         """
         Check the knobs whose bad values would otherwise fail only inside the identification workers.
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
             not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
             ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), ``COMMON_FACTOR_SEARCH`` outside
-            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95), or
-            ``FORM_CHOICE_DELTA_WINDOW`` not a finite number >= 0 (R97).
+            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95).
         """
         require_choice("identification", "REQUIRED_DIGITS_AT", self.REQUIRED_DIGITS_AT, REQUIRED_DIGITS_AT_CHOICES)
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
@@ -211,8 +196,6 @@ class IdentificationConfig(Configurable):
         require_choice("identification", "COMMON_FACTOR_SEARCH", self.COMMON_FACTOR_SEARCH, COMMON_FACTOR_SEARCH_CHOICES)
         require_choice("identification", "COMMON_FACTOR_LADDER", self.COMMON_FACTOR_LADDER, (True, False))
         require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
-        require_number("identification", "FORM_CHOICE_DELTA_WINDOW", self.FORM_CHOICE_DELTA_WINDOW, minimum=0,
-                       finite=True)
 
 
 identification_config: IdentificationConfig = IdentificationConfig()
