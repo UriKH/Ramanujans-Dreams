@@ -316,7 +316,7 @@ its first stage, so a value set directly (`config.search.X = ...`) fails there t
 | `identification.DEPTH_LADDER` | `(800, 1600, 3200)` | Fit depths of the search (δ is read at 1.25 × the fit depth, so at 1000); a deeper rung only when the formula does not yet hold its digits. Strictly increasing positive ints. |
 | `identification.REQUIRED_DIGITS` | `1000` | Digits a formula must hold before RD stores it; the walk goes deeper until it does. An int > 0. |
 | `identification.REQUIRED_DIGITS_AT` | `'delta'` | Where those digits are counted: `'delta'` = at the depth δ is read (1000 with the default ladder), `'fit'` = at the fit depth (800). Any other value is an error. |
-| `identification.COMMON_FACTOR_SEARCH` | `'off'` | `'cells'` also looks for a better formula of the same convergence rate whose numerator and denominator share a large factor (a much better δ), measured from the walk itself, for any CMF; costs a few % of the search (identification). Changing it recomputes stored rows. Any other value is an error. |
+| `identification.COMMON_FACTOR_SEARCH` | `'off'` | `'cells'` also looks for a better formula of the same convergence rate whose numerator and denominator share a large factor (a much better δ), measured from the walk itself, for any CMF. Measured cost: 2–9 % of the walk + identification time per formula, about 3–4 % of a small whole search. Changing it recomputes stored rows. Any other value is an error. |
 | `post_process.VERIFY_FORMS` | `True` | The deep-walk check of every identified formula. |
 | `logging.GENERATE_LOGS` | `False` | Also write a log file with every message. |
 | `monitor.ENABLED` | `True` | The live run monitor. |
