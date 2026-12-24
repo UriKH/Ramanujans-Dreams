@@ -304,7 +304,12 @@ class SimulatedAnnealingSearch(SearchMethod):
             raise ValueError(f"ANNEAL_SCHEDULE must be one of {SCHEDULES}, got {schedule!r}")
         target = schedule == "target"
         max_iters = search_config.ANNEAL_MAX_ITERS
-        walk_budget = search_config.ANNEAL_WALK_BUDGET
+        walk_budget = int(search_config.ANNEAL_WALK_BUDGET or 0)
+        if walk_budget <= 0:
+            # Auto: ANNEAL_BUDGET_STEPS full neighbourhoods (2·d_flat walks each), so the budget follows the dimension.
+            walk_budget = int(search_config.ANNEAL_BUDGET_STEPS) * 2 * int(geom.d_flat)
+        #: The walk budget of the last run (for diagnostics and tests).
+        self.walk_budget = walk_budget
         p0, p_end = search_config.ANNEAL_P0, search_config.ANNEAL_P_END
         p_power = search_config.ANNEAL_P_POWER
         temp_window = search_config.ANNEAL_TEMP_WINDOW

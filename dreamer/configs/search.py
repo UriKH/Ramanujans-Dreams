@@ -234,8 +234,12 @@ class SearchConfig(Configurable):
         metadata={"description": "Legacy schedules only: accepted moves after which the run stops (their primary stop). 'target' stops on ANNEAL_WALK_BUDGET."},
     )
     ANNEAL_WALK_BUDGET: int = field(
-        default=1200,
-        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated (walked or served from a stored row) — the cost, and the cooling clock. R87 tuning on the kite: 1200 reached every shard's best δ tried (the legacy schedule used ~2000 per shard)."},
+        default=0,
+        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated (walked or served from a stored row) — the cost, and the cooling clock. 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 1200."},
+    )
+    ANNEAL_BUDGET_STEPS: int = field(
+        default=100,
+        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each)."},
     )
     ANNEAL_P0: float = field(
         default=0.5,

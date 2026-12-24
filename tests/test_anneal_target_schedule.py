@@ -284,7 +284,7 @@ def test_defaults_are_the_tuned_schedule():
     defaults = type(search_config)()
     assert defaults.ANNEAL_SCHEDULE == "target"
     assert (defaults.ANNEAL_P0, defaults.ANNEAL_P_END) == (0.5, 0.01)
-    assert defaults.ANNEAL_WALK_BUDGET == 1200
+    assert (defaults.ANNEAL_WALK_BUDGET, defaults.ANNEAL_BUDGET_STEPS) == (0, 100)   # auto: 100 · 2 d_flat
     assert defaults.ANNEAL_SCALE_MODE == "next"
     assert defaults.ANNEAL_MAX_DOUBLINGS == 3
     assert defaults.ANNEAL_KICKS == 2
