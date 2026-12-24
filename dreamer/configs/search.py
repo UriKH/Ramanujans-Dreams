@@ -226,7 +226,7 @@ class SearchConfig(Configurable):
     # ============================== Simulated Annealing settings ==============================
     ANNEAL_SCHEDULE: str = field(
         default="target",
-        metadata={"description": "Cooling schedule. 'target' (default, R87): T = median |Δδ| of the last ANNEAL_TEMP_WINDOW worsening best-neighbour moves / ln(1/p), the target acceptance p of a typical worsening move falling geometrically from ANNEAL_P0 to ANNEAL_P_END over ANNEAL_WALK_BUDGET new walks; the run ends on the walk budget. Legacy: 'log' (T0/log(k+1)) or 'linear' (T0/(k+1)), k = accepted moves, ending on ANNEAL_MAX_ITERS / ANNEAL_TMIN (see LEGACY_ANNEAL_SETTINGS)."},
+        metadata={"description": "Cooling schedule. 'target' (default, R87): T = median |Δδ| of the last ANNEAL_TEMP_WINDOW worsening best-neighbour moves / ln(1/p), the target acceptance p of a typical worsening move falling from ANNEAL_P0 to ANNEAL_P_END (shape ANNEAL_P_POWER) over the walk budget (ANNEAL_WALK_BUDGET distinct rays evaluated); the run ends on the walk budget. Legacy: 'log' (T0/log(k+1)) or 'linear' (T0/(k+1)), k = accepted moves, ending on ANNEAL_MAX_ITERS / ANNEAL_TMIN (see LEGACY_ANNEAL_SETTINGS)."},
     )
     ANNEAL_T0: float = field(
         default=1.0,
@@ -242,15 +242,15 @@ class SearchConfig(Configurable):
     )
     ANNEAL_WALK_BUDGET: int = field(
         default=0,
-        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated (walked or served from a stored row) — the cost, and the cooling clock. 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 1200."},
+        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated — the cooling clock and the stop. A ray counts once per run whether it is walked or served from a stored row (a resumed shard therefore takes the same path as an uninterrupted one), so it bounds the new walks from above (at most one neighbourhood, 2 d_flat walks, past it). 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 1800."},
     )
     ANNEAL_BUDGET_STEPS: int = field(
         default=150,
-        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each)."},
+        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each). 150 = the value the family checks used (Zeus 5058472 / 5058494, 5 pFq families + G4244: equal to the old schedule on 4 of 5, 200 never better after the micro-climb but up to 3.6x the time; on the kite 200 >= 150 on every shard checked, better on 3); 150 vs 200 is still the user's choice (R87, pending the SA vs SPSA comparison)."},
     )
     ANNEAL_P0: float = field(
         default=0.9,
-        metadata={"description": "'target' schedule: acceptance probability of a typical (median) worsening move at the start of the walk budget."},
+        metadata={"description": "'target' schedule: acceptance probability of a typical (median) worsening move at the start of the walk budget. 0.9 (with ANNEAL_P_POWER 4): validated on the kite (Zeus 5063345, 200 neighbourhoods: better than the old schedule on 9 of 15 shards, worse on 3) and on 6 other families (150 and 200 neighbourhoods); 0.5 / power 1 cooled too fast on hard kite shards (R87 tuning README §5)."},
     )
     ANNEAL_P_END: float = field(
         default=0.01,
@@ -258,7 +258,7 @@ class SearchConfig(Configurable):
     )
     ANNEAL_P_POWER: float = field(
         default=4.0,
-        metadata={"description": "'target' schedule: shape of the cooling, p = ANNEAL_P0 (ANNEAL_P_END/ANNEAL_P0)^((walks/budget)^ANNEAL_P_POWER); 1 = geometric, > 1 stays hot longer and cools at the end."},
+        metadata={"description": "'target' schedule: shape of the cooling, p = ANNEAL_P0 (ANNEAL_P_END/ANNEAL_P0)^((walks/budget)^ANNEAL_P_POWER); 1 = geometric, > 1 stays hot longer and cools at the end. Default 4 (with P0 0.9, P_END 0.01): p = 0.88 / 0.68 / 0.50 / 0.22 / 0.05 at 25 / 50 / 60 / 75 / 90 % of the budget."},
     )
     ANNEAL_TEMP_WINDOW: int = field(
         default=100,

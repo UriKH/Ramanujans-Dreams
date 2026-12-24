@@ -253,12 +253,22 @@ objective, measured during the run, not from a constant. Let $m$ be the median o
 \code{ANNEAL_TEMP_WINDOW} $=100$ \emph{worsening} best-neighbour proposals ($J'<J$, finite), and let $w$ be the
 number of distinct rays evaluated so far (walked or read from a stored row). After every evaluated step
 \begin{equation}\label{eq:search-target}
-  T = \frac{m}{\ln(1/p_w)},\qquad p_w = p_0\Bigl(\frac{p_{\mathrm{end}}}{p_0}\Bigr)^{\min(1,\,w/W)},
+  T = \frac{m}{\ln(1/p_w)},\qquad p_w = p_0\Bigl(\frac{p_{\mathrm{end}}}{p_0}\Bigr)^{\min(1,\,w/W)^{\gamma}},
 \end{equation}
-with $p_0=$ \code{ANNEAL_P0} $=0.5$, $p_{\mathrm{end}}=$ \code{ANNEAL_P_END} $=0.01$ and the walk budget $W=$
-\code{ANNEAL_WALK_BUDGET} $=1200$; before the first worsening proposal $T=T_0$. By construction
-$\exp(-m/T)=p_w$: a \emph{typical} worsening move is accepted with probability $1/2$ at the start and $1/100$ at the
-end of the budget, whatever the CMF, the depth or the angular resolution. The run ends when $w\ge W$ (the step in
+with $p_0=$ \code{ANNEAL_P0} $=0.9$, $p_{\mathrm{end}}=$ \code{ANNEAL_P_END} $=0.01$, the shape
+$\gamma=$ \code{ANNEAL_P_POWER} $=4$ and the walk budget $W=$ \code{ANNEAL_BUDGET_STEPS}$\cdot2\chsdflat$ with
+\code{ANNEAL_BUDGET_STEPS} $=150$ full neighbourhoods (kite, $\chsdflat=6$: $W=1800$; a fixed $W$ is set with
+\code{ANNEAL_WALK_BUDGET}); before the first worsening proposal $T=T_0$. By construction $\exp(-m/T)=p_w$: a
+\emph{typical} worsening move is accepted with probability $0.9$ at the start and $1/100$ at the end of the budget,
+whatever the CMF, the depth or the angular resolution. With $\gamma=4$ the run stays hot for most of the budget and
+cools at the end: $p_w=0.88,\ 0.68,\ 0.50,\ 0.22,\ 0.05$ at $w/W=0.25,\ 0.5,\ 0.6,\ 0.75,\ 0.9$.
+
+\emph{The clock $w$ counts rays, not new walks.} A ray counts once per run, whether it is walked or served from a
+stored row (the analysis stage's rows, or an earlier attempt's). So the cooling, and with it the path, does not depend
+on what is already stored: a shard re-run after a killed attempt takes the same path as an uninterrupted run, and the
+tuning simulator (which counted the same way) is reproduced move for move. A clock of new walks would restart the
+cooling on every resume. The price is that a run seeded in an explored region spends clock on cheap stored rays; the
+new walks are at most $w$. The run ends when $w\ge W$ (the step in
 progress finishes its neighbourhood); \code{ANNEAL_TMIN} does not stop it, since $T$ can legitimately be
 $\sim10^{-4}$.
 \impl{dreamer/search/methods/annealing/annealing_scan.py::_target_temp}
@@ -270,6 +280,17 @@ $\exp(-0.0011/0.18)=0.994$: 97.5\,\% of the worsening moves were accepted, and S
 median 56\,\% of a shard's walks after its last improvement. Any fixed $T_0$ breaks on the next CMF, because the
 $\delta$ differences scale with the CMF, the depth and the step size; \eqref{eq:search-target} measures them.
 (\code{context/investigations/search_speed/r87_sa_schedule/}.)
+
+\paragraph{Why these values.} $p_0$, $p_{\mathrm{end}}$, $\gamma$ and the budget are tuned, not derived; the
+temperature scale $m$ is the derived part. A faster cooling ($p_0=0.5$, $\gamma=1$, 100 neighbourhoods) lost the best
+$\delta$ on hard kite shards whose best rays lie on a narrow ridge: the old schedule had found them, so the cause was
+the cooling, not the budget. $p_0=0.9$, $\gamma=4$ was then checked on 15 kite shards with 200 neighbourhoods (better than the
+old schedule on 9, equal on 3, worse on 3; a partial run found 200 $\ge$ 150 on every kite shard, better on 3) and,
+without per-family tuning, with 150 and 200 neighbourhoods on 2F1 $\log2$, two 3F2 families, $S$ $\log3$, 4F3
+Catalan and a Meijer-$G$ $G^{4,2}_{4,4}$ shard (3 seeds each): with 150 equal to the old schedule on 4 of 5 pFq
+families; 200 never better than 150 there after the micro-climb, at up to $3.6\times$ the time. Whether the default
+budget is 150 or 200 neighbourhoods is still open (December 2026); the default is 150 until it is decided.
+(\code{context/investigations/search_speed/r87_sa_schedule/tuning/}.)
 
 \paragraph{Legacy schedules.} With \code{ANNEAL_SCHEDULE} $=$ \code{log} or \code{linear}, $T$ changes only after an
 \emph{accepted} move. After $k$ accepted moves
@@ -400,8 +421,10 @@ doubled and reseeded without end).
 Knob (\code{config.search}) & Default & Effect\\
 \midrule
 \code{ANNEAL_SCHEDULE} & \code{target} & \eqref{eq:search-target}; legacy \code{log} or \code{linear} \eqref{eq:search-schedule}\\
-\code{ANNEAL_WALK_BUDGET} & $1200$ & $W$, distinct rays evaluated; the stop of \code{target}\\
-\code{ANNEAL_P0}, \code{ANNEAL_P_END} & $0.5$, $0.01$ & target acceptance of a typical worsening move at the start / end\\
+\code{ANNEAL_BUDGET_STEPS} & $150$ & $W/(2\chsdflat)$, the budget in full neighbourhoods (150 vs 200: open)\\
+\code{ANNEAL_WALK_BUDGET} & $0$ & a fixed $W$ (distinct rays evaluated) instead; $0$ = from \code{ANNEAL_BUDGET_STEPS}\\
+\code{ANNEAL_P0}, \code{ANNEAL_P_END} & $0.9$, $0.01$ & target acceptance of a typical worsening move at the start / end\\
+\code{ANNEAL_P_POWER} & $4$ & $\gamma$, shape of the cooling ($1$ = geometric)\\
 \code{ANNEAL_TEMP_WINDOW} & $100$ & worsening moves that set the $|\Delta\delta|$ scale $m$\\
 \code{ANNEAL_T0} & $1.0$ & $T_0$ (\code{target}: only before the first worsening move)\\
 \code{ANNEAL_MAX_ITERS} & $500$ & legacy: accepted moves $k_{\max}$, the stop condition\\

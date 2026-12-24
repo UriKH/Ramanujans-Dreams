@@ -11,9 +11,11 @@ The algorithm follows the lab's reference implementation (``annealing.py`` /
 * Temperature (``ANNEAL_SCHEDULE``): ``'target'`` (default, R87) sets T from the
   measured scale of the objective — ``T = median |Δδ| of the recent worsening
   best-neighbour moves / ln(1/p)``, the target acceptance ``p`` of a typical
-  worsening move falling geometrically from ``ANNEAL_P0`` to ``ANNEAL_P_END`` over
-  ``ANNEAL_WALK_BUDGET`` new walks (distinct rays evaluated), which is also the
-  stop.  Legacy ``'log'`` / ``'linear'``: ``T0/ln(k+1)`` / ``T0/(k+1)`` on the
+  worsening move falling from ``ANNEAL_P0`` (0.9) to ``ANNEAL_P_END`` (0.01), shaped
+  by ``ANNEAL_P_POWER`` (4: hot for most of the run, cooling at the end), over the
+  walk budget, which is also the stop.  The budget counts distinct rays evaluated,
+  walked or served from a stored row: an upper bound on the new walks, and the same
+  clock whether or not a ray is already stored, so a resumed shard repeats its path.  Legacy ``'log'`` / ``'linear'``: ``T0/ln(k+1)`` / ``T0/(k+1)`` on the
   accepted-move count k (reference), stopping after ``ANNEAL_MAX_ITERS`` moves.
   On the kite the legacy T was ~150× the typical |Δδ|: 97.5 % of worsening moves
   were accepted and SA was a random walk (see :func:`_target_temp`).

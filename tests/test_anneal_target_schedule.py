@@ -187,7 +187,7 @@ class TestWalkBudget:
 class TestAutoWalkBudget:
     def test_budget_scales_with_the_neighbourhood(self, whole_space_shard, monkeypatch):
         """ANNEAL_WALK_BUDGET = 0: the budget is ANNEAL_BUDGET_STEPS full neighbourhoods, 2·d_flat walks each
-        (kite d_flat 6, 100 steps: 1200), so it scales with the dimension instead of being one number for all CMFs."""
+        (kite d_flat 6, 150 steps: 1800), so it scales with the dimension instead of being one number for all CMFs."""
         monkeypatch.setattr(ann, "evaluate_in_flatland", lambda z, **kw: (0.0, True))
         _reservoir(monkeypatch, whole_space_shard, (1, 0))
         _configure(monkeypatch, ANNEAL_SCHEDULE="target", ANNEAL_WALK_BUDGET=0, ANNEAL_BUDGET_STEPS=5,
