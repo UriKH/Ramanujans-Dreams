@@ -53,10 +53,15 @@ endgame, `config.search.ENABLE_MICRO_HILL_CLIMB`) that certifies the reported
 best trajectory is a true lattice local maximum. They are reproducible from
 `config.search.GLOBAL_SEED`.
 
-The micro-climb refines the shard's best trajectory and those tied with it to
-2 decimal places, at most `config.search.MICRO_CLIMB_MAX_TIES` of them (default
-50; 0 = all): the top ones by exact score, then shorter direction, then
-trajectory id. When the cap cuts a tie set, a `micro_climb_ties_capped` event
+The micro-climb refines the shard's best trajectory and those tied with it —
+score ≥ best − `config.search.MICRO_CLIMB_TIE_BAND` (default 0.01) — at most
+`config.search.MICRO_CLIMB_MAX_TIES` of them (default 50; 0 = all): the top ones
+by exact score, then shorter direction, then trajectory id. The band replaced
+rounding to 2 decimals (R94): rounding has boundaries (0.3451 and 0.3449 were not
+tied, 0.3449 and 0.3351 were), and a ray's δ moves by ±0.002 with the read depth,
+so the tie set jumped. Band 0.01 keeps every 2-dp tie. The old rule stays
+available: `MICRO_CLIMB_TIE_BAND = None` rounds to `MICRO_CLIMB_TIE_DECIMALS`
+decimals (default 2). When the cap cuts a tie set, a `micro_climb_ties_capped` event
 (run log and run-monitor events) gives the number of ties, kept and cut, the
 kept score range and the best score among the cut ties. The tied climbs run together, one batch per round, and share one
 walk cache, so no ray is walked twice. Climbs that reach the same ±1 local
