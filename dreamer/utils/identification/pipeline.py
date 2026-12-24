@@ -145,6 +145,8 @@ class IdentifySettings:
     #: (:func:`~dreamer.utils.identification.common_factor.search_cells`), at the same place and weight as the
     #: congruence calls: same-level forms with a large gcd(P, Q), so a smaller reduced denominator and a better δ.
     common_factor_search: str = "off"
+    #: The cells' relation-weight ladder (:func:`~dreamer.utils.identification.common_factor.cell_weights`).
+    common_factor_ladder: bool = True
 
 
 @dataclass(frozen=True)

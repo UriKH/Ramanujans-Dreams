@@ -83,7 +83,8 @@ computes). How each use of `required_digits` follows the mode (`required_digits_
 
 ### Common-factor cells (R95)
 
-`IdentifySettings.common_factor_search` (`identification.COMMON_FACTOR_SEARCH`, default `'off'`). Some trajectories
+`IdentifySettings.common_factor_search` (`identification.COMMON_FACTOR_SEARCH`, config default `'cells'`, user
+2026-12-24; the dataclass default is `'off'`). Some trajectories
 have two genuine forms in one convergence level; the better one has P = p·a and Q = q·a sharing a large factor, so a
 much smaller reduced denominator and a higher δ. The relation lattice returns the *short* members of a level and finds
 it only by chance. With `'cells'` the level choice (`_choose_by_level`, after the congruence calls) runs
@@ -104,7 +105,8 @@ it only by chance. With `'cells'` the level choice (`_choose_by_level`, after th
 
 Every form still goes through `_Search.accept` and the rest of the level choice, so the step only adds candidates; it
 cannot create a false form. CMF-independent (no lcm(1..kN) assumption, unlike `modular_lcm_factors`). `'off'` never
-enters the module, and the knob is left out of the Tier-1 fingerprint at `'off'`
-(`attribute_fingerprints.NEUTRAL_KNOB_VALUES`), so stored rows stay fresh; `'cells'` recomputes them. Study and
+enters the module. The knob (and `COMMON_FACTOR_LADDER`, the relation-weight ladder of step 5: low weights first,
+false = the level's weight only) is in `attribute_fingerprints.KEEP_STORED_KNOBS`: changing it does not recompute
+stored rows; they keep their form until an explicit rerun (`system.REUSE_POLICY = 'recompute'`). Study and
 measurements: `context/investigations/search_speed/r95_highgcd_forms/` (arm `lampc`).
 

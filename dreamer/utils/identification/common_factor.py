@@ -539,7 +539,7 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
         basis = exact_cell_basis(cell.vecs, a, M)
         if basis is None:
             continue
-        for w in cell_weights(weight, len(basis)) if CELL_WEIGHT_LADDER else (weight,):
+        for w in cell_weights(weight, len(basis), ladder=search.settings.common_factor_ladder):
             calls += 1
             search.lattices += 1
             P = w + 1
@@ -554,12 +554,7 @@ def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
     return calls
 
 
-#: Relation weights of a cell call (:func:`cell_weights`): True — a ladder from low weights up to the level's weight,
-#: stopping at the first that returns a form of the level; False — the level's weight only (the investigation's arm).
-CELL_WEIGHT_LADDER = True
-
-
-def cell_weights(weight: int, r: int) -> List[int]:
+def cell_weights(weight: int, r: int, ladder: bool = True) -> List[int]:
     """
     The weights of one cell call: w_j = 2r·(h_j + 30) for h_j = 20, 80, 320, … (log10 of the largest height a form of
     Λ's level can have and still be among the short vectors of the 2r-dimensional relation lattice at w_j: a vector of
@@ -572,8 +567,11 @@ def cell_weights(weight: int, r: int) -> List[int]:
     the single call.
     :param weight: The level's weight w.
     :param r: Λ's rank.
+    :param ladder: False — the level's weight only (``identification.COMMON_FACTOR_LADDER``).
     :return: Ascending weights ending with ``weight``.
     """
+    if not ladder:
+        return [weight]
     out, h = [], 20
     while 2 * r * (h + 30) * LADDER_RATIO <= weight:
         out.append(2 * r * (h + 30))

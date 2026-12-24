@@ -2259,6 +2259,7 @@ class TrajectoryAttributesHandler:
             digit_margin=float(identification_config.DIGIT_MARGIN),
             modular_lcm_factors=tuple(int(k) for k in identification_config.MODULAR_LCM_FACTORS),
             common_factor_search=str(identification_config.COMMON_FACTOR_SEARCH),
+            common_factor_ladder=bool(identification_config.COMMON_FACTOR_LADDER),
         )
 
     def _identification(self):

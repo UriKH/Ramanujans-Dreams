@@ -147,17 +147,26 @@ class IdentificationConfig(Configurable):
     )
 
     COMMON_FACTOR_SEARCH: str = field(
-        default="off",
+        default="cells",
         metadata={"description": "Common-factor search of the 'level' ranking (LLL engine, scalar targets; R95): "
-                  "'off' (default) or 'cells' — the column's common-factor structure is measured from the walk column "
+                  "'cells' (default, user 2026-12-24) or 'off' — the column's common-factor structure is measured from the walk column "
                   "itself (primes <= N/2 as lcm(1..N/2) and prime powers, larger primes in blocks of ~200 digits, each "
                   "tested for short kernel vectors that cannot be chance at ALPHA; blocks with one rational span "
                   "merge into a cell) and one relation LLL runs inside each cell's exact lattice {v : v.a = 0 mod "
                   "M_cell}, unless the level's best candidate already shares M_cell. Finds same-level forms with a "
                   "large gcd(P, Q) (much better delta) without assuming the pFq lcm structure of MODULAR_LCM_FACTORS. "
-                  "Every form still passes the usual checks and level choice. 'off' leaves rows and their "
-                  "fingerprints unchanged; 'cells' recomputes stored Tier-1 rows. Study: "
+                  "Every form still passes the usual checks and level choice. Changing it does NOT recompute stored "
+                  "rows (they keep their form until an explicit rerun, system.REUSE_POLICY='recompute'). Study: "
                   "context/investigations/search_speed/r95_highgcd_forms/."},
+    )
+
+    COMMON_FACTOR_LADDER: bool = field(
+        default=True,
+        metadata={"description": "COMMON_FACTOR_SEARCH='cells': run each cell's relation LLL first at small weights "
+                  "2r*(h+30) digits (h = 20, 80, 320, ..., at most the level's weight / 8), stopping at the first that "
+                  "returns an accepted form of the level, then at the level's weight (True, default: 3-70 % cheaper "
+                  "on fast-converging columns, the same delta on every compared row) | False: the level's weight only. "
+                  "Not part of the stored rows' fingerprint."},
     )
 
     def validate(self) -> None:
@@ -171,6 +180,7 @@ class IdentificationConfig(Configurable):
         require_int("identification", "REQUIRED_DIGITS", self.REQUIRED_DIGITS, minimum=1)
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
         require_choice("identification", "COMMON_FACTOR_SEARCH", self.COMMON_FACTOR_SEARCH, COMMON_FACTOR_SEARCH_CHOICES)
+        require_choice("identification", "COMMON_FACTOR_LADDER", self.COMMON_FACTOR_LADDER, (True, False))
 
 
 identification_config: IdentificationConfig = IdentificationConfig()

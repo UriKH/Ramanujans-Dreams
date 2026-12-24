@@ -239,6 +239,9 @@ class TestFingerprints:
                 _bump(m, knob)
                 after = {n: attribute_fingerprint(n, 1000) for n in ATTRIBUTE_META}
             changed = {n for n in base if base[n] != after[n]}
+            if knob in af.KEEP_STORED_KNOBS:          # by design: stored rows are kept (only an explicit rerun)
+                assert not changed, knob
+                continue
             assert TIER1 in changed and "delta_prediction" in changed, knob
             if knob != af.WALK_TYPE_KNOB:
                 assert "eigenvalues" not in changed and "order" not in changed, knob
@@ -435,7 +438,7 @@ class TestDeeperRowsStayFresh:
                 m.setattr(config.identification, knob.split(".")[1], value)
                 assert tier1_fingerprint(1000).base == base
         for knob in ATTRIBUTE_META[TIER1].config:
-            if knob in af.DEPTH_KNOBS:
+            if knob in af.DEPTH_KNOBS or knob in af.KEEP_STORED_KNOBS:
                 continue
             with monkeypatch.context() as m:
                 _bump(m, knob)

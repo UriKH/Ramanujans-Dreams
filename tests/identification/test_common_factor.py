@@ -198,13 +198,15 @@ class TestSetting:
         assert "identification.COMMON_FACTOR_SEARCH" in str(err.value) and "'cells'" in str(err.value)
         assert identification_config.COMMON_FACTOR_SEARCH == before
 
-    def test_configure_accepts_cells(self):
+    @pytest.mark.parametrize("mode", ["off", "cells"])
+    def test_configure_accepts_both_modes(self, mode):
         from dreamer.configs import config, identification_config
+        before = identification_config.COMMON_FACTOR_SEARCH
         try:
-            config.configure(identification={"COMMON_FACTOR_SEARCH": "cells"})
-            assert identification_config.COMMON_FACTOR_SEARCH == "cells"
+            config.configure(identification={"COMMON_FACTOR_SEARCH": mode})
+            assert identification_config.COMMON_FACTOR_SEARCH == mode
         finally:
-            config.configure(identification={"COMMON_FACTOR_SEARCH": "off"})
+            config.configure(identification={"COMMON_FACTOR_SEARCH": before})
 
     def test_cells_by_default_for_new_rows(self):
         """User 2026-12-24 (option b): 'cells' is the config default; the pure pipeline's dataclass default stays 'off'."""

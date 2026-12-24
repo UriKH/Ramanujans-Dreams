@@ -91,13 +91,18 @@ EXEMPT_KNOBS: Dict[str, str] = {
     # none at present
 }
 
-#: Knobs left out of the hash while they hold their neutral value: a knob that adds an optional step, introduced after
-#: rows were stored, whose neutral value runs exactly the code without the step.  Rows written before the knob existed
-#: then stay fresh (and byte-identical) while it is neutral; any other value changes the fingerprint.  Each entry
-#: needs a justification (and a test that the neutral value never enters the step).
-NEUTRAL_KNOB_VALUES: Dict[str, object] = {
-    # R95 (2026-12-24): "off" never calls ``identification.common_factor`` (tests/identification/test_common_factor.py)
-    "identification.COMMON_FACTOR_SEARCH": "off",
+#: Knobs the code reads, declared in their attribute's ``config`` (so the dependency test sees them), that are left
+#: OUT of the hash: changing one does not recompute stored rows (user 2026-12-24, R95: "Do it only on a rerun. We don't
+#: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
+#: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
+#: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
+#: wrong.  Shared by every such knob (R97's form-choice rule may add its own).  Each entry needs a justification.
+KEEP_STORED_KNOBS: Dict[str, str] = {
+    "identification.COMMON_FACTOR_SEARCH": (
+        "R95: 'cells' only adds candidates (every one passes the same checks and level choice); a row stored without "
+        "it is a valid identification, possibly with a worse delta, recomputed only on an explicit rerun."),
+    "identification.COMMON_FACTOR_LADDER": (
+        "R95: the cells' relation-weight ladder (cost only; measured: the same delta on every compared row)."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -163,8 +168,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
             "identification.MODULAR_LCM_FACTORS",
-            # Common-factor cells (R95, 2026-12-24); hashed only when not "off" (NEUTRAL_KNOB_VALUES).
+            # Common-factor cells (R95, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
             "identification.COMMON_FACTOR_SEARCH",
+            "identification.COMMON_FACTOR_LADDER",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form
@@ -205,8 +211,8 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
         # Not bumped (R85 scope 4, 2026-12-23): identification.REQUIRED_DIGITS_AT is a new knob of this group (the hash
         # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
-        # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH is new; at "off" it is left out of the hash
-        # (NEUTRAL_KNOB_VALUES), so stored rows keep their fingerprint; "cells" changes it.
+        # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH / COMMON_FACTOR_LADDER are new and left out
+        # of the hash (KEEP_STORED_KNOBS): stored rows keep their fingerprint whatever their value.
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
@@ -337,9 +343,8 @@ def _attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Opti
         knobs, deps, uses_depth, version = _all_knobs(), (TIER1,), True, 0
     else:
         knobs, deps, uses_depth, version = meta.config, meta.deps, meta.uses_depth, meta.version
-    values = tuple((k, json.dumps(_canonical(v), sort_keys=True))
-                   for k, v in ((k, _knob_value_for(k, walk_type)) for k in sorted(knobs) if k not in exclude)
-                   if not (k in NEUTRAL_KNOB_VALUES and v == NEUTRAL_KNOB_VALUES[k]))
+    values = tuple((k, json.dumps(_canonical(_knob_value_for(k, walk_type)), sort_keys=True))
+                   for k in sorted(knobs) if k not in exclude and k not in KEEP_STORED_KNOBS)
     if reuse_policy() == "recompute":
         values += (("@run", str(getattr(config.system, "RUN_ID", None))),)
     return _fingerprint_for(
