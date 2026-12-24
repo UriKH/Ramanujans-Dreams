@@ -21,7 +21,8 @@ its checks and what each rule rests on are described in `pipeline.py` (module do
 
 The pipeline does not know the CMF kind. It needs only:
 
-- **a column source** — `source(depths) -> {depth: [exact rational column entries] or None}` (None = the walk failed).
+- **a column source** — `source(depths) -> {depth: [exact rational column entries] or None}` (None = the walk failed);
+  entries may be sympy Rationals or FLINT `fmpq` (the handler passes a numeric walk's column as `fmpq`, R89).
   The handler (`TrajectoryAttributesHandler._identification`) builds it from any ramanujantools CMF through
   `cmf.trajectory_matrix`; a walk may serve several depths in one pass and continue from a stored product;
 - **optionally, exact eigen data** — `EigenInfo(top_tie, unit_levels)`: whether the top characteristic root is
@@ -58,7 +59,7 @@ significance, convergence, held-out check, line rule) and the same choice, whate
 
 The `identification` config section (`dreamer/configs/identification.py`, documented in `dreamer/configs/README.md`):
 engine, required digits and where they are counted, depth ladder, δ depth factor, α, the lattice bound, ranking,
-line margin, digit margin.
+line margin, digit margin, LLL backend.
 
 ### Where the required digits are counted (R85)
 
@@ -79,3 +80,18 @@ computes). How each use of `required_digits` follows the mode (`required_digits_
 | reason when nothing is identified | `low precision` when the digits are short | the same; a candidate with the digits that fails the held-out check, the line rule, convergence or δ → `held-out check failed` |
 | cached forms (precision hint 2R) | unchanged | unchanged (a precision start, not a bar) |
 | LIReC engine | R at N; the call at R digits | the same: LIReC reads δ at N, so N_δ = N |
+
+## Arithmetic and LLL backend (R89)
+
+- **LLL.** Every lattice reduction goes through `lattice.lll_reduce`: fpylll (default) or python-flint
+  `fmpz_mat.lll()` (slower than fpylll with python-flint 0.8 as on Zeus, faster with 0.9), chosen by `identification.LLL_BACKEND`, both with δ = 0.99, η = 0.51 (fpylll's defaults). Both return an
+  LLL-reduced basis of the same lattice; the bases can differ, so the backend is a switch and the parity runs are in
+  `context/investigations/search_speed/r89_parity` (main checkout).
+- **Big integers.** `IntegerColumn` keeps its entries as Python ints and mirrors them as FLINT `fmpz`
+  (`fmpz_entries`); `dot`, `from_rationals`, `lint_from_mpf` (cached 10^P), the lattice entries, the significance
+  residual, the frozen-walk test and `walk_correct_digits` (`fmpq` instead of `Fraction`) compute in FLINT and return
+  Python ints — bit-identical to the pure-Python formulas (`tests/identification/test_fmpz_arithmetic.py`).
+- **Walk column.** For a numeric walk the handler's source reads the projection column straight from the FLINT walk
+  product (`TrajectoryAttributesHandler._flint_walk_column`, both walk types): no `to_rt` of the whole product, no
+  sympy `Rational` round trip; `_effective_walk_values` converts only that column for its other callers. Values are
+  equal to the previous sympy route (`tests/test_flint_walk_column.py`).

@@ -222,7 +222,9 @@ def test_release_walks(shard):
     h = _handler(shard, depth=400)
     h._constant = LOG2.value_sympy
     delta = h.delta()
-    assert h._checkpoints and any(k.startswith("walked_") for k in h._utility_cache)
+    # walk-derived caches exist (R89: a numeric walk caches its FLINT column, ``effective_walk_flint_<d>``, and no
+    # longer a sympy ``walked_<d>`` matrix)
+    assert h._checkpoints and any(k.startswith(("walked_", "effective_walk_")) for k in h._utility_cache)
     h.release_walks()
     assert not h._checkpoints and not h._rt_checkpoints
     assert not any(k.startswith(("walked_", "effective_walk_")) for k in h._utility_cache)
