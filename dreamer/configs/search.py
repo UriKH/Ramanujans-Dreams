@@ -790,7 +790,7 @@ class SearchConfig(Configurable):
         shard's SA run, or not at all (p = 1 divides by ln 1 = 0 in the temperature; a negative budget ends every
         run at once).
         :raises ValueError: For a schedule / scale / kick mode outside its choices, ``ANNEAL_P0`` / ``ANNEAL_P_END``
-            not in (0, 1), ``ANNEAL_P_POWER`` not a finite number > 0, ``ANNEAL_KICK_LO`` not > 0, a budget, window
+            not in (0, 1), ``ANNEAL_P_POWER`` or ``ANNEAL_T0`` not a finite number > 0, ``ANNEAL_KICK_LO`` not > 0, a budget, window
             or count of the wrong type or below its minimum, or ``ANNEAL_KICK_SCALES`` not increasing positive ints.
         """
         s = "search"
@@ -802,6 +802,7 @@ class SearchConfig(Configurable):
         require_number(s, "ANNEAL_P0", self.ANNEAL_P0, above=0, below=1)
         require_number(s, "ANNEAL_P_END", self.ANNEAL_P_END, above=0, below=1)
         require_number(s, "ANNEAL_P_POWER", self.ANNEAL_P_POWER, above=0, finite=True)
+        require_number(s, "ANNEAL_T0", self.ANNEAL_T0, above=0, finite=True)   # exp(Δδ / T0): T0 = 0 divides by 0
         require_int(s, "ANNEAL_TEMP_WINDOW", self.ANNEAL_TEMP_WINDOW, minimum=1)
         for knob in ("ANNEAL_MAX_DOUBLINGS", "ANNEAL_KICKS", "ANNEAL_KICK_MOVES", "ANNEAL_RESERVOIR_SIZE"):
             require_int(s, knob, getattr(self, knob), minimum=0)
