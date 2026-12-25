@@ -489,6 +489,8 @@ def deep_rewalk_shard(shard, identified_consts: Sequence, output_path: str, *, s
             node.advance(1)
     if patches:
         patches.sort(key=lambda p: (p["constant"], p["trajectory_id"]))
+        from dreamer.utils.multi_processing import repair_trailing_fragment
+        repair_trailing_fragment(output_path)          # not glued onto a torn last line (R102 #15)
         with open(output_path, "a") as fh:
             for p in patches:
                 fh.write(json.dumps(p) + "\n")
