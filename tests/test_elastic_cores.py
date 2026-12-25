@@ -870,6 +870,13 @@ def _log2_setup(monkeypatch):
     monkeypatch.setattr(config.identification, "DEPTH_LADDER", (200,))
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    # A short SA of a fixed shape: the legacy schedule stopped after 6 accepted moves (R87's 'target' default runs
+    # to its walk budget, ~2x longer here, and its shard timing no longer leaves the last shard alone with queued
+    # micro-climb walks on slow CI runners, so nothing is borrowed).  These tests check pools and rows, not the
+    # schedule (tests/test_anneal_target_schedule.py).
+    from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+        monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 20)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)

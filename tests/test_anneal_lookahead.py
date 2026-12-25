@@ -33,6 +33,7 @@ from ramanujantools.cmf import pFq as rt_pFq
 
 from dreamer import e, log
 from dreamer.configs import config
+from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
 from dreamer.configs.system import sys_config
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
@@ -436,9 +437,19 @@ def _shallow_identification(monkeypatch):
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
 
-def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8):
-    """Run one SA search (real walks, inline pool); return its observable outputs."""
+def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8, schedule="legacy"):
+    """Run one SA search (real walks, inline pool); return its observable outputs.  ``schedule='legacy'``: the
+    pre-R87 schedule, *t0* and *iters* accepted moves; ``'target'``: the default schedule kept cool (rejections,
+    resolution steps and kicks happen) with a walk budget of ``5 * iters``."""
     _shallow_identification(monkeypatch)
+    if schedule == "legacy":
+        for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+            monkeypatch.setattr(config.search, knob, value)
+    else:
+        for knob, value in (("ANNEAL_SCHEDULE", "target"), ("ANNEAL_WALK_BUDGET", 5 * iters),
+                            ("ANNEAL_P0", 1e-3), ("ANNEAL_P_END", 1e-4), ("ANNEAL_SCALE_MODE", "next"),
+                            ("ANNEAL_MAX_DOUBLINGS", 2), ("ANNEAL_KICKS", 2)):
+            monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", iters)
     monkeypatch.setattr(config.search, "ANNEAL_T0", t0)
@@ -478,11 +489,13 @@ def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8):
     return _lines(sink), seen, method._rng_py.getstate(), method.lookahead_stats, draws[0]
 
 
-def test_annealing_identical_with_and_without_lookahead(monkeypatch):
-    """SA on a real log(2) shard at low temperature (rejections, Metropolis draws, length doubling) emits the
-    same rows in the same order, the same ``seen`` cache and the same RNG state with the look-ahead on and off."""
-    rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=1e-3)
-    rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=1e-3)
+@pytest.mark.parametrize("schedule", ["legacy", "target"])
+def test_annealing_identical_with_and_without_lookahead(monkeypatch, schedule):
+    """SA on a real log(2) shard at low temperature (rejections, Metropolis draws, resolution steps; kicks with the
+    'target' schedule) emits the same rows in the same order, the same ``seen`` cache and the same RNG state with
+    the look-ahead on and off."""
+    rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=1e-3, schedule=schedule)
+    rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=1e-3, schedule=schedule)
     assert stats_off is None and stats_on is not None
     assert draws_off > 0, "low-T run made no Metropolis draw — reject branch untested"
     assert draws_on == draws_off
@@ -500,6 +513,8 @@ def test_annealing_mod_real_pool_lookahead_matches(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
     _shallow_identification(monkeypatch)
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():   # a short run: 4 accepted moves
+        monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 4)
     monkeypatch.setattr(config.search, "ANNEAL_NUM_EVAL_WORKERS", 2)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)

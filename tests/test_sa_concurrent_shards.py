@@ -257,6 +257,12 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    # A short SA of a fixed shape (6 accepted moves, legacy schedule): R87's 'target' default, even at a 24-ray budget,
+    # took 42-60 s here and timed out on CI.  Sequential == concurrent rows does not depend on the schedule (shards are
+    # independent); the target schedule's reproducibility is tested in tests/test_anneal_target_schedule.py.
+    from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+        monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 20)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)

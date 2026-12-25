@@ -26,6 +26,7 @@ from dreamer import e
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.configs import config
+from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.annealing.annealing_scan import (
     SimulatedAnnealingSearch,
@@ -34,6 +35,14 @@ from dreamer.search.methods.annealing.annealing_scan import (
 )
 
 search_config = config.search
+
+
+def _legacy_schedule(monkeypatch):
+    """These tests pin the legacy schedule (log cooling on accepted moves, doubling, no kicks): they test its
+    rules (ANNEAL_T0 ≈ 0 = never accept a worse move, ANNEAL_MAX_ITERS, ANNEAL_TMIN).  The 'target' schedule is
+    tested in test_anneal_target_schedule.py."""
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+        monkeypatch.setattr(config.search, knob, value, raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +227,7 @@ class TestSASeedQueue:
 class TestMetropolis:
     def test_always_accepts_improvement(self, whole_space_shard, monkeypatch):
         """When new_delta >= cur_delta the move must be accepted."""
+        _legacy_schedule(monkeypatch)
         method = SimulatedAnnealingSearch(whole_space_shard, e, use_LIReC=False)
         positions_visited = []
 
@@ -273,6 +283,7 @@ class TestMetropolis:
 
 class TestSAStoppingConditions:
     def _common_patches(self, monkeypatch, whole_space_shard):
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -339,6 +350,7 @@ class TestSAStallFixes:
         Metropolis never accepts → iter_left stays at max_iters. Without
         the ceiling the loop would run indefinitely; with it, it must stop.
         """
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -382,6 +394,7 @@ class TestSAStallFixes:
     def test_tabu_cleared_on_reseed(self, whole_space_shard, monkeypatch):
         """After a reseed the old region's tabu is gone: the new seed's neighbour (1,0), the first seed and so in
         the old tabu, is evaluated again (63919f1: stale tabu blocked the reseeded neighbourhood)."""
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -475,6 +488,7 @@ class TestSeedFilter:
         """After ANNEAL_MAX_RESEEDS consecutive failed reseeds, the run must terminate
         cleanly instead of looping forever calling the expensive PT sampler.
         """
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 

@@ -141,6 +141,20 @@ def test_system_run_logs_section_warnings(monkeypatch):
     assert any("toy warning" in m for m in logged)
 
 
+@pytest.mark.parametrize("value, kw, ok", [
+    (0.5, {"above": 0, "below": 1}, True), (0, {"above": 0}, False), (1, {"below": 1}, False),
+    (1e-9, {"above": 0}, True), (float("inf"), {"above": 0}, True), (float("inf"), {"above": 0, "finite": True}, False),
+    (2, {"minimum": 0, "below": 3}, True), (-1, {"minimum": 0, "below": 3}, False),
+])
+def test_require_number_strict_bounds(value, kw, ok):
+    """Optional strict bounds (``above`` < value < ``below``) and ``finite``, also named in the message."""
+    if ok:
+        require_number("s", "X", value, **kw)
+    else:
+        with pytest.raises(ValueError, match=r"s\.X"):
+            require_number("s", "X", value, **kw)
+
+
 def test_search_validate_checks_deep_rewalk():
     """``SearchConfig.validate`` (``config.configure``, ``System.run``) also rejects a bad ``DEEP_REWALK*`` value (R96)."""
     from dreamer.configs.search import SearchConfig
