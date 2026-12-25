@@ -28,8 +28,9 @@ so the search works at the seed's resolution — short rays are cheap to walk an
 smallest radius the resolution is doubled (``z → 2z``, finer angular steps, as SA's doubling) while the length stays
 within ``SEARCH_MAX_TRAJ_LEN``; at the finest resolution the shared ±1 hill-climb certifies the local maximum and
 the search **restarts** from the next seed: the shard's stored identified rows (usually the analysis stage's), best
-δ first, then ``SPSA_RESTART_RESERVOIR`` sampler trajectories (shortest first), skipping rays already visited.  The run
-ends when ``SPSA_WALK_BUDGET`` distinct rays were walked (checked between steps) or the seeds run out.
+δ first, then ``SPSA_RESTART_RESERVOIR`` sampler trajectories (shortest first, walked one batch at a time, best δ of a
+batch first), skipping rays already visited.  The run ends when ``SPSA_WALK_BUDGET`` distinct rays were walked
+(checked between steps; the reservoir's batches are on the same clock, :class:`WalkClock`) or the seeds run out.
 
 Every evaluation goes through :func:`evaluate_batch` / :func:`evaluate_in_flatland` (walk cache, sink, Tier-1 rows),
 so revisiting a ray costs no walk and every walked ray is written, exactly as in the other methods.
@@ -71,7 +72,7 @@ class BatchedResult:
     polish_walks: int = 0
 
 
-class _Walks:
+class WalkClock:
     """Distinct primitive rays requested by the run (the walk-budget clock; a revisit is free)."""
 
     def __init__(self, geom: FlatlandGeometry):
@@ -169,6 +170,7 @@ def batched_spsa_ascent(
     pool=None,
     label: str = "",
     on_step: Optional[Callable[[int, float], None]] = None,
+    walks: Optional["WalkClock"] = None,
 ) -> BatchedResult:
     """
     Run the batched SPSA ascent with restarts over *seeds* (see the module docstring).
@@ -183,6 +185,8 @@ def batched_spsa_ascent(
     :param pool: The shard's eval pool (``None``: serial; the batches are the same).
     :param label: ``"shard …, constant …"`` for the log lines.
     :param on_step: Optional callback ``(walks, best δ)`` after every step (progress).
+    :param walks: The walk-budget clock (``SPSA_WALK_BUDGET``); pass the one the *seeds* iterator adds its own walks
+        to (the reservoir's restart batches), so every ray the run walks is on it. ``None`` = a private clock.
     :return: :class:`BatchedResult` (best ray over all restarts, counters, end reason).
     """
     cfg = search_config
@@ -203,7 +207,7 @@ def batched_spsa_ascent(
     patience = max(1, int(cfg.SPSA_PATIENCE))
     max_steps = int(cfg.SPSA_MAX_STEPS)
     d = geom.d_flat
-    walks = _Walks(geom)
+    walks = WalkClock(geom) if walks is None else walks
     res = BatchedResult()
     if visited is None:
         visited = set()

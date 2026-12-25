@@ -75,7 +75,7 @@ from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.discrete_local_max import primitive_ray_key
 from dreamer.search.methods.flatland.seed import resolve_injected_seed, stored_seed_candidates
 from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
-from dreamer.search.methods.gradient_ascent.spsa_batched import batch_layout, batched_spsa_ascent
+from dreamer.search.methods.gradient_ascent.spsa_batched import WalkClock, batch_layout, batched_spsa_ascent
 from dreamer.search.methods.gradient_ascent.lattice import snap_to_trajectory
 from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.constants.constant import Constant
@@ -427,6 +427,10 @@ class HybridSPSASearch(SearchMethod):
             identify_fn=lambda z: evaluate_in_flatland(z, **eval_ctx)[1],
         )
 
+        # one walk-budget clock for the search and its seed stream: the reservoir's restart batches are walks too
+        clock = WalkClock(geom)
+        budget = int(search_config.SPSA_WALK_BUDGET)
+
         def usable(z) -> bool:
             return bool(np.any(z)) and geom.is_inside(z) and primitive_ray_key(z, geom) not in visited
 
@@ -448,6 +452,8 @@ class HybridSPSASearch(SearchMethod):
             q, n_line = batch_layout(search_config.SPSA_BATCH_SIZE, search_config.SPSA_PAIRS, geom.d_flat, True)
             width = 2 * q + n_line
             while ranked:
+                if budget > 0 and len(clock) >= budget:
+                    return                                  # no restart batch once the budget is used up
                 chunk, keys = [], set()
                 while ranked and len(chunk) < width:
                     z = ranked.pop(0)
@@ -456,6 +462,7 @@ class HybridSPSASearch(SearchMethod):
                         chunk.append(z)
                 if not chunk:
                     continue
+                clock.add(chunk)
                 out = (evaluate_batch(chunk, eval_ctx=eval_ctx, pool=pool) if len(chunk) > 1
                        else [evaluate_in_flatland(chunk[0], **eval_ctx)])
                 visited.update(keys)
@@ -465,7 +472,7 @@ class HybridSPSASearch(SearchMethod):
                     yield chunk[i], dl
 
         result = batched_spsa_ascent(
-            geom=geom, eval_ctx=eval_ctx, seeds=seeds(), rng=self._rng, visited=visited, pool=pool,
+            geom=geom, eval_ctx=eval_ctx, seeds=seeds(), rng=self._rng, visited=visited, pool=pool, walks=clock,
             label=f"shard {shard_id}, constant {constant.name}",
         )
         if result.best_z is None:

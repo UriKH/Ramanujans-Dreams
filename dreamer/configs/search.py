@@ -702,7 +702,7 @@ class SearchConfig(Configurable):
     )
     SPSA_WALK_BUDGET: int = field(
         default=1200,
-        metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
+        metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free), the reservoir's restart batches included (no restart batch is drawn once the budget is used up). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
     )
     SPSA_KICKS: int = field(
         default=2,
