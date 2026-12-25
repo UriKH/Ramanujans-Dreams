@@ -218,6 +218,22 @@ class TestBatched:
         assert m.diagnostics["walks"] <= 40 + 6 + 2 * geom.d_flat
         assert m.diagnostics["end"] == "walk_budget"
 
+    @pytest.mark.parametrize("update", ["momentum", "ridge"])
+    def test_reservoir_walks_count_on_the_budget_clock(self, update, shard3, cmf3, monkeypatch):
+        """Every ray the run walks, the reservoir's restart batches included, is on the walk-budget clock: the
+        reported walks equal the distinct rays walked (audit 2026-12-25: reservoir batches were walked outside
+        the clock), and the reservoir draws no batch once the budget is used up."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=[1, 2, 2], width=0.02)
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()),
+                   [[7, 0, 1], [0, 7, 1], [1, 0, 7], [5, 5, 1], [1, 5, 5], [5, 1, 5], [3, 1, 1], [1, 3, 1],
+                    [1, 1, 3], [4, 1, 2], [2, 1, 4], [1, 4, 2], [2, 4, 1], [4, 2, 1], [1, 2, 4]])
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6, SPSA_POLISH=0, SPSA_BATCHED_UPDATE=update)
+        m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert m.diagnostics["walks"] == len(land.rays)
+        assert m.diagnostics["end"] == "walk_budget"
+
     def test_restarts_from_stored_rows_best_first_then_reservoir(self, shard3, cmf3, monkeypatch):
         """Seeds: stored identified rows (best δ first), then the reservoir. With a tiny landscape width every
         seed is its own basin, so the search restarts; the first seed is the best stored row."""
