@@ -64,19 +64,29 @@ def planted_2adic(E=3000, digits=3000, seed=3):
     return [x, y, z, u], E
 
 
+#: Past v_2(gcd(W·a)) = E, finite-index sublattices of W (e.g. {2·w1, w2}) stay tiny (≤ 10^(t)): the count of tiny
+#: vectors drops — the recorded end — at most ≈ r·TINY_SLACK / log10 2 exponents later (the study's plateau end).
+SLACK = int(2 * cf.TINY_SLACK / 0.30103) + 2
+
+
 class TestPlateaus:
-    def test_end_is_the_valuation(self):
+    def test_end_from_the_valuation(self):
         a, E = planted_2adic()
         ends = cf.prime_power_plateaus(a, 2, 200, 20000, 1e-7)
-        assert [e for e, _ in ends] == [E]
-        (_, W), = ends
+        assert len(ends) == 1
+        (e, W), = ends
+        assert E <= e <= E + SLACK
         assert len(W) == 2
-        assert all(sum(v * x for v, x in zip(w, a)) % 2 ** E == 0 for w in W)
+        assert all(sum(v * x for v, x in zip(w, a)) % 2 ** e == 0 for w in W)
+        assert any(sum(v * x for v, x in zip(w, a)) % 2 ** (e + 1) for w in W)
 
     def test_projected_tests_agree_with_full_ones(self):
-        a, E = planted_2adic(seed=5)
-        assert ([e for e, _ in cf.prime_power_plateaus(a, 2, 200, 20000, 1e-7, project=False)]
-                == [e for e, _ in cf.prime_power_plateaus(a, 2, 200, 20000, 1e-7)] == [E])
+        for seed in (5, 6, 8):
+            a, E = planted_2adic(seed=seed)
+            full = cf.prime_power_plateaus(a, 2, 200, 20000, 1e-7, project=False)
+            proj = cf.prime_power_plateaus(a, 2, 200, 20000, 1e-7)
+            assert [e for e, _ in full] == [e for e, _ in proj]
+            assert E <= proj[0][0] <= E + SLACK
 
     def test_no_structure_no_plateau(self):
         rnd = random.Random(7)
