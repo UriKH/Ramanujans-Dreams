@@ -183,6 +183,18 @@ class IdentificationConfig(Configurable):
                   "way): the level's weight only. Not part of the stored rows' fingerprint."},
     )
 
+    COMMON_FACTOR_POWERS: bool = field(
+        default=True,
+        metadata={"description": "COMMON_FACTOR_SEARCH='cells': after the level choice, one relation LLL per plateau "
+                  "end of each deep small-prime power (R95 'lampq'; primes 2, 3, 5, 7 and those dividing a column "
+                  "entry): the tiny kernel vectors W of {v : v.a = 0 mod l^e} persist exactly up to "
+                  "e = v_l(gcd(W.a)), and the exact lattice there holds the forms whose P, Q share l^e (e.g. kite "
+                  "2^91193 against entries <= 2^43991). The stored form is replaced only by one with a higher delta "
+                  "and a reduced denominator smaller by more than DIGIT_MARGIN, so a row's delta never drops. "
+                  "True (default, user 2026-12-25) | False. Not part of the stored rows' fingerprint. Study: "
+                  "context/investigations/search_speed/r97_form_choice/r95_prime_power/COST.md."},
+    )
+
     LLL_BACKEND: str = field(
         default="fpylll",
         metadata={"description": "LLL implementation of every identification lattice reduction (R89): 'fpylll' "
@@ -198,7 +210,7 @@ class IdentificationConfig(Configurable):
         :raises ValueError: For ``REQUIRED_DIGITS_AT`` outside :data:`REQUIRED_DIGITS_AT_CHOICES`, ``REQUIRED_DIGITS``
             not an int > 0, ``DEPTH_LADDER`` not a non-empty, strictly increasing tuple of positive ints (R85), an
             ``LLL_BACKEND`` outside :data:`LLL_BACKEND_CHOICES` (R89), ``COMMON_FACTOR_SEARCH`` outside
-            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` not a bool (R95), ``ENGINE``,
+            :data:`COMMON_FACTOR_SEARCH_CHOICES` or ``COMMON_FACTOR_LADDER`` / ``COMMON_FACTOR_POWERS`` not a bool (R95), ``ENGINE``,
             ``RANKING`` or ``EIGEN`` outside :data:`ENGINE_CHOICES` / :data:`RANKING_CHOICES` / :data:`EIGEN_CHOICES`,
             ``MODULAR_LCM_FACTORS`` not a tuple (or list) of positive ints, or ``DELTA_DEPTH_FACTOR`` not a number
             > 1 (the delta depth must lie beyond the fit depth: the held-out column; audit R102 #10).
@@ -218,6 +230,9 @@ class IdentificationConfig(Configurable):
         require_increasing_ints("identification", "DEPTH_LADDER", self.DEPTH_LADDER)
         require_choice("identification", "COMMON_FACTOR_SEARCH", self.COMMON_FACTOR_SEARCH, COMMON_FACTOR_SEARCH_CHOICES)
         require_choice("identification", "COMMON_FACTOR_LADDER", self.COMMON_FACTOR_LADDER, (True, False))
+        if not isinstance(self.COMMON_FACTOR_POWERS, bool):
+            raise ValueError(f"identification.COMMON_FACTOR_POWERS must be True or False, got "
+                             f"{self.COMMON_FACTOR_POWERS!r}")
         require_choice("identification", "LLL_BACKEND", self.LLL_BACKEND, LLL_BACKEND_CHOICES)
 
 

@@ -110,6 +110,9 @@ KEEP_STORED_KNOBS: Dict[str, str] = {
         "it is a valid identification, possibly with a worse delta, recomputed only on an explicit rerun."),
     "identification.COMMON_FACTOR_LADDER": (
         "R95: the cells' relation-weight ladder (cost only; measured: the same delta on every compared row)."),
+    "identification.COMMON_FACTOR_POWERS": (
+        "R95 lampq: prime-power plateau calls after the level choice; they replace the stored form only by one with a "
+        "higher delta (never lower), so a row stored without them is valid, recomputed only on an explicit rerun."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -178,6 +181,7 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             # Common-factor cells (R95, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
             "identification.COMMON_FACTOR_SEARCH",
             "identification.COMMON_FACTOR_LADDER",
+            "identification.COMMON_FACTOR_POWERS",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form

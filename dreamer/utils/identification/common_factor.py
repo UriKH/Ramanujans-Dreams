@@ -604,3 +604,139 @@ def _canonical_joint(joint):
     """
     from dreamer.utils.identification.pipeline import _canonical
     return _canonical(joint)
+
+
+# ------------------------------------------------------------------------------------- deep prime powers (R95 lampq)
+#: Start of a prime's plateau search: ℓ^{e_s} ≥ 10^POWER_START_DIGITS (and e_s above every entry's valuation), so a
+#: Lemma-1 structure test there can separate tiny vectors from chance at α.
+POWER_START_DIGITS = 60
+#: A kernel vector is "tiny" when its log10 norm is at most the start basis's largest + TINY_SLACK: the plateau's
+#: vectors and their finite-index sublattices (e.g. {2·w1, w2}), not the next, ≥ thousands of digits longer, vectors.
+TINY_SLACK = 2.0
+
+
+def _norm_log10(v: Sequence[int]) -> float:
+    """
+    :param v: An integer vector (non-zero).
+    :return: log10 of its Euclidean norm.
+    """
+    return 0.5 * _log10(sum(int(x) * int(x) for x in v))
+
+
+def prime_power_plateaus(a: Sequence[int], p: int, e_s: int, e_cap: int, alpha: float,
+                         project: bool = True) -> List[Tuple[int, List[List[int]]]]:
+    """
+    The plateau ends of one prime: the exponents e at which the number of tiny vectors of Λ_e = {v : v·a ≡ 0 mod p^e}
+    drops, with the tiny basis held up to there.
+    1. **Start** at e_s: Lemma 1 on Λ_{e_s} (:func:`chance_log10` < ``alpha``) keeps the tiny basis W (2 ≤ |W| < k),
+       else no plateau.
+    2. **End of W's plateau, exactly:** every vector of W lies in Λ_e iff e ≤ v_p(gcd(W·a)) (capped at ``e_cap``).
+    3. **Next:** the tiny vectors of Λ_{e+1}.  Same count: a finite-index tiny sublattice (e.g. {2·w1, w2}) — continue
+       from it without recording; fewer: e is the end of the plateau of |W| tiny vectors (recorded); < 2: stop.
+    The tests after the start run on the projected column β = W·a (an r × r kernel instead of k × k) when the start
+    basis has a gap — every other reduced vector ≥ 10^(t + k), t the tiny threshold — so every tiny vector of
+    Λ_e ⊆ Λ_{e_s} lies in span W (study: same ends and δ as full tests, 63 % less time with step 2).
+    :param a: The content-free column.
+    :param p: The prime.
+    :param e_s: The start exponent.
+    :param e_cap: The proved cap (no larger power divides a level form's Q).
+    :param alpha: Lemma 1's level of the start test.
+    :param project: Allow the projected tests (False: every test k × k; for checks).
+    :return: (end, tiny basis there) for each plateau end, ascending; [] without structure.
+    """
+    from flint import fmpz
+    k = len(a)
+    if k < 3 or e_s > e_cap:
+        return []
+    M0 = p ** e_s
+    bar = math.log10(alpha)
+    if chance_log10(k, 0.0, M0) >= bar:
+        return []
+    allv = kernel_vectors(a, M0)
+    W = [v for v in allv if chance_log10(k, 2 * _norm_log10(v), M0) < bar]
+    if not 2 <= len(W) < k:
+        return []
+    t = max(_norm_log10(v) for v in W) + TINY_SLACK
+    base = [list(v) for v in W]
+    rest = [v for v in allv if v not in W]
+    beta = None
+    if project and all(_norm_log10(v) >= t + k for v in rest):
+        beta = [sum(int(c) * int(x) for c, x in zip(v, a)) for v in base]
+
+    def tiny(M: int) -> List[List[int]]:
+        if beta is None:
+            vecs = kernel_vectors(a, M)
+        else:
+            vecs = [[sum(int(ci) * int(b[j]) for ci, b in zip(c, base)) for j in range(k)]
+                    for c in kernel_vectors(beta, M)]
+        return [v for v in vecs if any(v) and _norm_log10(v) <= t]
+
+    ends: List[Tuple[int, List[List[int]]]] = []
+    while len(W) >= 2:
+        g = fmpz(0)
+        for v in W:
+            g = g.gcd(fmpz(sum(int(c) * int(x) for c, x in zip(v, a))))
+        e_end = e_cap if g == 0 else min(_valuation(g, p, e_cap), e_cap)
+        if e_end >= e_cap:
+            ends.append((e_cap, W))
+            break
+        W2 = tiny(p ** (e_end + 1))
+        if len(W2) < len(W):
+            ends.append((e_end, W))
+        W = W2
+    return ends
+
+
+def search_prime_powers(search, star, weight: int, depth: int) -> List:
+    """
+    The deep prime-power calls of one level choice (``COMMON_FACTOR_POWERS``, with ``"cells"``; the study's ``lampq``):
+    for 2, 3, 5, 7 and every prime ≤ N/2 dividing an entry, the plateau ends (:func:`prime_power_plateaus`, from e_s
+    above every entry's valuation with p^{e_s} ≥ 10^60 to the proved cap), and one relation LLL inside the exact Λ of
+    each end (Lemma 2: every form has p^e | gcd(P, Q)), skipped when the stored candidate already shares p^e (the gate).
+    :param search: The ``pipeline._Search`` at the fit depth (scalar target, LLL engine).
+    :param star: The level choice's form (the gate's c*).
+    :param weight: The level's weight (its digits − the digit margin).
+    :param depth: The fit depth N.
+    :return: The accepted candidates the calls returned (still to be compared by the level choice).
+    """
+    from flint import fmpz
+    from dreamer.utils.identification.constants import worker_cache
+    if search.m != 1 or search.settings.engine != "lll" or search.ic.k < 3:
+        return []
+    ic = search.ic
+    af = [fmpz(int(x)) for x in ic.a]
+    g = fmpz(0)
+    for x in af:
+        g = g.gcd(x)
+    if g > 1:
+        af = [x // g for x in af]
+    a = [int(x) for x in af]
+    k = len(a)
+    q, (p,) = star.joint
+    P = sum((fmpz(int(x)) * y for x, y in zip(p, af)), fmpz(0))
+    Q = sum((fmpz(int(x)) * y for x, y in zip(q, af)), fmpz(0))
+    gate_star = (P, Q) if Q != 0 else None
+    cap = math.log10(k) + _log10(max(abs(x) for x in a)) + star.digits / (2 * k - 1)
+    _, powers = small_prime_blocks(a, depth, cap, [0])
+    vmax = {prime: es[0] for prime, es in powers}
+    primes = sorted(set(vmax) | {2, 3, 5, 7})
+    alpha = search.settings.alpha / len(primes)
+    lint = worker_cache().lint(search.members[0].expr, weight + 1)
+    out = []
+    for prime in primes:
+        e_cap = int(cap / math.log10(prime))
+        e_s = max(vmax.get(prime, 0) + 1, math.ceil(POWER_START_DIGITS / math.log10(prime)))
+        for e, W in prime_power_plateaus(a, prime, e_s, e_cap, alpha):
+            M = prime ** e
+            if gated(gate_star, M):
+                continue
+            basis = exact_cell_basis(W, a, M)
+            if basis is None:
+                continue
+            search.lattices += 1
+            for pp, qq in cell_relations(ic, basis, [lint], weight + 1, weight, backend=search.settings.lll_backend):
+                joint = (qq, (pp,))
+                c = search.seen.get(_canonical_joint(joint)) or search.accept(joint, 2 * weight + 100)
+                if c is not None:
+                    out.append(c)
+    return out

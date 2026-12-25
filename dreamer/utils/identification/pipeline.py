@@ -150,6 +150,10 @@ class IdentifySettings:
     common_factor_search: str = "off"
     #: The cells' relation-weight ladder (:func:`~dreamer.utils.identification.common_factor.cell_weights`).
     common_factor_ladder: bool = False
+    #: Prime-power plateau calls after the "level" choice, with "cells" (R95 ``lampq``,
+    #: :func:`~dreamer.utils.identification.common_factor.search_prime_powers`): forms whose P, Q share a deep power of
+    #: one small prime; the chosen form is replaced only by one with a higher δ (never lower).
+    common_factor_powers: bool = False
     #: LLL backend of every reduction (R89): "flint" (python-flint ``fmpz_mat.lll``) | "fpylll"; None = the lattice
     #: module's default (:data:`~dreamer.utils.identification.lattice.DEFAULT_LLL_BACKEND`).  Same δ, η for both.
     lll_backend: Optional[str] = None
@@ -1302,6 +1306,11 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
        picks had coefficients 10^15–10^36 and a shallow advantage decaying as 1/N).  The top level's representative
        is always a choice, so a row's δ never drops; a trajectory with one level is unchanged.
        Study: ``context/investigations/search_speed/r97_form_choice/README.md`` (rule ``LV``).
+    7. **Deep prime powers** (R95 ``lampq``, ``common_factor_powers`` with ``"cells"``): one relation LLL per plateau
+       end of each deep small-prime power (:func:`~dreamer.utils.identification.common_factor.search_prime_powers`);
+       a returned form replaces the choice only with a higher δ at 1.25N and a reduced denominator smaller by more
+       than the margin (then step 5 on it), so the stored δ never drops (user 2026-12-25: "delta must never become
+       worse").  Study: ``context/investigations/search_speed/r97_form_choice/r95_prime_power/COST.md``.
     :param search: The search at the fit depth (its accepted candidates; more LLL calls run through it).
     :param ics: depth → integer column of the checked depths.
     :param ic_held: The column at the held-out depth.
@@ -1488,6 +1497,27 @@ def _choose_by_level(search: "_Search", ics: Dict[int, IntegerColumn], ic_held: 
             if not holds_required(settings, rep.digits, held(rep).digits):
                 rep = pick
             win = _best_delta_across_levels([win, rep], held)
+    # 7. deep prime powers (R95 lampq, user 2026-12-25: "delta must never become worse"): the stored form is replaced
+    # only by a form with a higher δ AND a reduced denominator smaller by more than the margin (a genuine common
+    # factor, not gcd noise), after the same checks; otherwise the choice above stands
+    if settings.common_factor_search == "cells" and settings.common_factor_powers:
+        from dreamer.utils.identification import common_factor
+
+        def beats(c: _Candidate) -> bool:
+            hc, hw = held(c), held(win)
+            return (hc is not None and hw is not None and None not in (hc.delta, hw.delta, hc.log_den, hw.log_den)
+                    and hc.delta > hw.delta and hc.log_den < hw.log_den - m_digits)
+
+        found = common_factor.search_prime_powers(search, win, int(min(c.digits for c in level) - m_digits), depth)
+        better = [c for c in found if c.joint != win.joint and passes(c)
+                  and holds_required(settings, c.digits, held(c).digits) and beats(c)]
+        if better:
+            pick = _best_delta_across_levels(better, held)
+            rep = represent(pick)
+            if (rep is not pick and passes(rep) and holds_required(settings, rep.digits, held(rep).digits)
+                    and beats(rep) and held(rep).delta >= held(pick).delta):
+                pick = rep
+            win = pick
     return win, held(win)
 
 
