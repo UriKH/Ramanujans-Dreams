@@ -497,7 +497,7 @@ def polish(z: np.ndarray, delta: float, *, evaluate: Callable[[List[np.ndarray]]
     The ±1 certificate of a local search (and the micro-climb after the search) only tries single-coordinate moves;
     the best ray of a basin can be 2–3 coordinates away from a certified ±1 maximum (R88, Zeus 5068966 real walks:
     2F1 log 2 (−8,−7,−14) δ 0.34747 → (−7,−6,−14) δ 0.34809; kite ecfc (2,3,7,−7,−3,1) δ 0.16205 →
-    (2,3,6,−8,−2,1) δ 0.16209). Every round walks the whole neighbourhood of the current vector as one batch, inside
+    (2,3,6,−8,−2,1) δ 0.16209; 3F2 π/√3 (7,12,2,2,21) δ 0.26705 → (7,12,1,1,21) δ 0.26734). Every round walks the whole neighbourhood of the current vector as one batch, inside
     the cone and within the length cap, skipping rays already asked for, and moves to the best identified ray if it
     beats the current δ by more than *threshold*; at most *rounds* moves.
 

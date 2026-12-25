@@ -731,7 +731,7 @@ every move of $\{-1,0,1\}^{d}$ with 1 to $k$ non-zero coordinates ($2d+4\binom d
 $d=6$), each round walked as one batch inside the cone and within the length cap, at most \code{SPSA_POLISH_ROUNDS}
 moves. The $\pm1$ certificate and the micro-climb only try single-coordinate moves; on real walks the better ray of a
 basin was a 2--3-coordinate move away (2F1 $\log 2$: $(-8,-7,-14)\to(-7,-6,-14)$, $\delta$ $0.34747\to0.34809$; kite
-ecfc: $(0,0,-1,-1,1,0)$, $0.16205\to0.16209$). Its walks come on top of \code{SPSA_WALK_BUDGET}.
+ecfc: $(0,0,-1,-1,1,0)$, $0.16205\to0.16209$; 3F2 $\pi/\sqrt3$: $(0,0,-1,-1,0)$, $0.26705\to0.26734$). Its walks come on top of \code{SPSA_WALK_BUDGET}.
 Then the next seed: the shard's stored identified rows, best first (as SA's seeds), then \code{SPSA_RESTART_RESERVOIR}
 sampler trajectories, shortest first; rays already visited are skipped. The run ends after \code{SPSA_WALK_BUDGET}
 distinct rays (checked between steps) or when the seeds run out.

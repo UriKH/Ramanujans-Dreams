@@ -710,7 +710,7 @@ class SearchConfig(Configurable):
     )
     SPSA_POLISH: int = field(
         default=3,
-        metadata={"description": "Batched SPSA: after the run, steepest-ascent polish of the best ray over every move that changes 1..SPSA_POLISH flatland coordinates by ±1 (d = 6: 12 single moves + 60 pairs + 160 triples per round). The ±1 certificate and the micro-climb only try single-coordinate moves and cannot see a better ray 2–3 coordinates away. Its walks come on top of SPSA_WALK_BUDGET and count in the run's walks (diagnostics polish_walks). Default 3 (R88, Zeus 5068966: it closed the ridge runs' 3–6e-4 gaps to the best known ray on 2F1 log 2 and kite ecfc). 0 = off."},
+        metadata={"description": "Batched SPSA: after the run, steepest-ascent polish of the best ray over every move that changes 1..SPSA_POLISH flatland coordinates by ±1 (d = 6: 12 single moves + 60 pairs + 160 triples per round). The ±1 certificate and the micro-climb only try single-coordinate moves and cannot see a better ray 2–3 coordinates away. Its walks come on top of SPSA_WALK_BUDGET and count in the run's walks (diagnostics polish_walks). Default 3 (R88, Zeus 5068966: it closed the ridge runs' 0.4–6e-4 gaps to the best known ray on 2F1 log 2, 3F2 π/√3 and kite ecfc in 42–261 walks; a gap to a different peak, 3F2 log 3/2, it cannot close). 0 = off."},
     )
     SPSA_POLISH_ROUNDS: int = field(
         default=20,
