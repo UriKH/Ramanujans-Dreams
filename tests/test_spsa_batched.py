@@ -317,7 +317,7 @@ class TestBatchedUpdate:
 
     def test_ridge_is_the_default_update(self):
         """R88 (user 2026-12-25: "make ridge SPSA the default"): the shipped default of SPSA_BATCHED_UPDATE is 'ridge'
-        (Zeus 5068966: ridge 20/22 best-δ hits vs SA R87 14/19, at ~2.5x less compute)."""
+        (Zeus 5068966: ridge 18/22 best-δ hits vs SA R87 17/22, at ~2.5x less compute)."""
         from dataclasses import fields
         default = {f.name: f.default for f in fields(type(search_config))}["SPSA_BATCHED_UPDATE"]
         assert default == "ridge"
