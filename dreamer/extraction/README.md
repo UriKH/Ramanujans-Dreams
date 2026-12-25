@@ -141,6 +141,12 @@ Consequences:
   (`tests/test_pole_walk.py`). A ray that crosses a wall at a later step is assigned to the shard past its last
   crossing (a line crosses each wall once).
 
+**Reloading shards without an extractor.** With `System(extractor=None)` the shards are rebuilt from
+`system.EXPORT_CMFS` (`<cmf>__shards.jsonl` + the formatter JSON, `utils/storage/atlas_writer.load_shards_from_export`),
+and without analyzers the prioritised ones again by `System.__import_priorities`. Only the encodings and interior points
+are stored; the hyperplanes are re-derived with `extract_cmf_hyperplanes`, once per CMF and shared by all its shards
+(R104: once per shard cost a dense CMF ~30 s each, ~40 min for the 81 kite shards on Zeus).
+
 ---
 
 ## Directory contents

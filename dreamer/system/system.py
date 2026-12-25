@@ -521,6 +521,9 @@ class System:
         :param relevant_cmf_names: Per-constant set of allowed cmf_name values, or None for all.
         :return: Mapping from constant to ordered shard list.
         """
+        # The module, not the function: looked up at call time, as reconstruct_shard_from_dto does (patchable).
+        from dreamer.extraction import extractor as extractor_mod
+
         prio_path = sys_config.EXPORT_ANALYSIS_PRIORITIES
         export_root = sys_config.EXPORT_CMFS
 
@@ -572,10 +575,13 @@ class System:
                     continue
 
                 dtos = read_shard_records(export_root, cmf_name)
+                hps = None  # the CMF's hyperplanes, derived once for all its wanted shards (R104)
                 for dto in dtos:
                     if dto.shard_id not in shard_ids_wanted:
                         continue
-                    shard = reconstruct_shard_from_dto(dto, cmf_data, [const])
+                    if hps is None:
+                        hps = extractor_mod.extract_cmf_hyperplanes(cmf_data)
+                    shard = reconstruct_shard_from_dto(dto, cmf_data, [const], hps)
                     if shard is not None:
                         spaces.append(shard)
 

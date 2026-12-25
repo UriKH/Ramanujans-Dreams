@@ -21,12 +21,17 @@ Measured margin (30 rows): kept vectors ≤ 10^−130, rejected ≥ 10^−3.5, t
 **Cells.**  Blocks whose kept vectors span the same rational subspace merge into one cell (modulus = their lcm): the
 measured counterpart of a cell of PadicInterpolation's valuation profile v_ℓ = f(N/ℓ).
 
-**Exact Λ (Lemma 2).**  B = an integer basis of the cell's vectors (r rows), b = B·a; Λ = {c·B : c·b ≡ 0 (mod M_cell)}
-from one r × r kernel LLL (:func:`exact_cell_basis`).  Every form (p, q) of the call has p, q ∈ Λ, so
-content·M_cell | gcd(P, Q).
+**Λ (Lemma 2).**  B = an integer basis of the cell's vectors (r rows), b = B·a; Λ = {c·B : c·b ≡ 0 (mod M_cell)}
+from one r × r kernel LLL (:func:`exact_cell_basis`).  The basis is Λ exactly when some b_i is invertible mod M_cell.
+Otherwise (the usual merged-cell case) :func:`kernel_vectors` takes the weighted-LLL branch, which returns the whole
+kernel only when 2^{r/2}·λ_r(kernel) < M_cell, and the exact column dependences are then dropped
+(:func:`drop_dependences`): the call searches a sublattice of Λ.  That affects recall only: every form (p, q) of the
+call has p, q ∈ Λ, so content·M_cell | gcd(P, Q).
 
-**Gate.**  The call is skipped when c* — the level candidate with the smallest reduced denominator at N, the one RD's
-level choice would pick — already has M_cell | gcd(P*, Q*): the call's guaranteed factor is already in the pool.
+**Gate.**  The call is skipped when c* — the level candidate with the smallest reduced denominator at the fit depth N —
+already has M_cell | gcd(P*, Q*): the call's guaranteed factor is already in the pool.  c* is chosen at N, while the
+level choice compares reduced denominators at the δ depth 1.25·N (with the digit margin), so c* is not always the form
+the level choice picks.
 Measured: gated = ungated on all 332 identified rows of six sets.
 
 **Prime cap (proved, CMF-independent).**  A level form f passing significance has log10 H_f < D/(2k−1), so
@@ -48,7 +53,7 @@ from dreamer.configs.identification import COMMON_FACTOR_SEARCH_CHOICES
 from dreamer.utils.identification import lattice as lt
 from dreamer.utils.identification.scoring import IntegerColumn, log10_int
 
-#: Allowed values of ``identification.COMMON_FACTOR_SEARCH``: "off" (default) | "cells" (this module).
+#: Allowed values of ``identification.COMMON_FACTOR_SEARCH``: "off" | "cells" (this module; the default).
 MODES: Tuple[str, ...] = COMMON_FACTOR_SEARCH_CHOICES
 
 #: Digits of one large-prime block (≈ 200: the investigation's value; a block resolves x = N/ℓ to a few %).
@@ -261,8 +266,10 @@ def build_cells(a: Sequence[int], blocks: Sequence[Tuple[str, int, float]], alph
 
 def exact_cell_basis(span_vecs: Sequence[Sequence[int]], a: Sequence[int], M: int) -> Optional[List[List[int]]]:
     """
-    Lemma 2: the cell's Λ exactly.  B = the LLL-reduced integer basis of ``span_vecs`` (r rows), b = B·a mod M, C = the
-    reduced kernel {c : c·b ≡ 0 (mod M)} (one r × r LLL whatever the size of M), Λ = C·B.
+    Lemma 2: a basis of the cell's Λ, or of a sublattice of it.  B = the LLL-reduced integer basis of ``span_vecs``
+    (r rows), b = B·a mod M, C = the reduced kernel {c : c·b ≡ 0 (mod M)} (one r × r LLL whatever the size of M),
+    Λ = C·B.  C is the whole kernel when some b_i is invertible mod M; otherwise :func:`kernel_vectors`' weighted LLL
+    may return a sublattice, and dropping the exact column dependences can remove basis vectors too (recall only).
     :param span_vecs: The cell's kept vectors.
     :param a: The content-free column.
     :param M: M_cell.
@@ -486,7 +493,7 @@ def _small_primes(h: int):
 def search_cells(search, level: Sequence, weight: int, depth: int) -> int:
     """
     The common-factor cells of one level choice (``COMMON_FACTOR_SEARCH = "cells"``): blocks → structure tests →
-    cells → one relation LLL inside each cell's exact Λ that the gate does not skip; every form goes to
+    cells → one relation LLL inside each cell's Λ (or a sublattice of it, see Lemma 2 above) that the gate does not skip; every form goes to
     ``search.accept`` (and so into the level choice's pool).
     :param search: The ``pipeline._Search`` at the fit depth (scalar target, LLL engine).
     :param level: The top-level candidates (c* is the one with the smallest reduced denominator at N).
@@ -573,7 +580,8 @@ def cell_weights(weight: int, r: int, ladder: bool = False) -> List[int]:
         stop is measured, not proved: a form of the level with a smaller reduced denominator but a larger height than
         the one that stopped it can be invisible at the low weight and returned by the full call (no bound on its
         reduced denominator exists below δ = 1: two forms holding D digits are forced to be the same fraction only when
-        Q_red·Q_red' < 10^D/2), so it is off unless asked for (the Zeus ladder on/off check, R99).
+        Q_red·Q_red' < 10^D/2), so the ladder is off unless asked for (``COMMON_FACTOR_LADDER = True``; the cells
+        search itself, ``COMMON_FACTOR_SEARCH = "cells"``, is on by default) (the Zeus ladder on/off check, R99).
     :return: Ascending weights ending with ``weight``.
     """
     if not ladder:

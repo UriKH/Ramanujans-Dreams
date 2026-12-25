@@ -121,10 +121,11 @@ class IdentificationConfig(Configurable):
     RANKING: str = field(
         default="level",
         metadata={"description": "How accepted candidate forms are compared (shard cache and LLL candidates alike): "
-                  "'level' (default) — a form independent of the fit depth: the fastest convergence level (digits "
-                  "gained per step N -> delta depth), then the smallest reduced denominator (best delta, when smaller "
-                  "by > 10 digits), then the smallest coefficients, as one fixed representative along the column "
-                  "dependences (scalar targets; a joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
+                  "'level' (default) — a form independent of the fit depth: inside each convergence level (digits "
+                  "gained per step N -> delta depth) the smallest reduced denominator (when smaller by > 10 digits), "
+                  "then the smallest coefficients, as one fixed representative along the column dependences; across "
+                  "the levels the best delta (R97; the smaller coefficients only break an exact tie; scalar targets; a "
+                  "joint target uses 'excess'); 'excess' — digits beyond a chance relation of "
                   "the same coefficient size, so a form tuned to the fit depth along a column dependence (larger coefficients) does not beat the genuine one; "
                   "'digits' — correct digits at the fit depth; 'held_out_digits' — digits at the delta depth; "
                   "'delta' — delta at the delta depth. The chosen form must then hold REQUIRED_DIGITS where "

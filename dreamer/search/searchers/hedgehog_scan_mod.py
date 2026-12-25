@@ -180,7 +180,8 @@ class SearcherModV1(SearcherModScheme):
                 shard_idx=shard_idx,
             )
         # shard consolidation pass, after the writer flushed (no-op unless rows recorded columns)
-        consolidate_shard(output_path, identified_consts, pool=pool)
+        consolidate_shard(output_path, identified_consts, pool=pool, shard=shard, shard_encoding_str=shard_encoding_str,
+                          rewalk_on_pool=False)      # the stage pool's workers do not hold the shard
         # R96 end-of-shard deep re-walk of the finalists (no-op unless DEEP_REWALK); in this process: the stage
         # pool's workers do not hold the shard
         deep_rewalk_shard(shard, identified_consts, output_path, started=rewalk_t0, pool=None)

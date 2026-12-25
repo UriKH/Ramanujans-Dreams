@@ -78,9 +78,9 @@ successful re-walk's row lands in the next flush) can depend on timing. The asyn
 worker death exposes only that window. The buffer holds
 only the rows of chunks still open — but chunks are coarse (a round's Phase-B fans are wide): on the kite job
 replay a shard had 5–6 chunks and held up to 1,455 rows (of its 3,266; `report['max_buffered_rows']`), and at half
-of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A hard kill
-(also a PBS walltime kill: RD sets no SIGTERM handler) loses the buffered rows, which the next run walks again; an
-exception writes them before it propagates. Climbs that reach the same
+of a climb's time 21–24 % of its rows were on disk (54–61 % when rows were written as walks finished). A SIGKILL
+loses the buffered rows, which the next run walks again. A SIGTERM (a PBS walltime kill sends SIGTERM, then SIGKILL
+~30 s later) becomes `SystemExit` in a shard process, so its `finally` blocks write them, as an exception does. Climbs that reach the same
 ±1 local maximum are merged and run the resolution-doubling probes (Phase B) once; the result is the same as
 climbing each tie on its own, whichever climb got there first.
 
@@ -93,8 +93,16 @@ enters only if it passes every identification check on that trajectory's own
 columns, and the best of them replaces the trajectory's form only when its δ is
 higher — a δ never drops. Only trajectories with a written row take part: a
 speculative look-ahead walk that SA drops unclaimed leaves no row and gets no
-patch line. The rows run on the searcher's process pool, and the
-pass shows in the run monitor as a "consolidation shard …" task.
+patch line. When a shard is searched again after a completed run, its stored
+rows are reused without a walk, so they have no columns for the pass. If this
+run found a form that no reused row holds (and that the pass offers), the pass
+first re-walks the reused identified rows that are fresh under the current
+settings (the usual walk path, with the shard's form cache); a re-walk that
+raises a row's δ is written as the row's line, a lower one is dropped. If every
+form of this run is already held by a reused row, nothing is re-walked: an
+earlier pass offered it. The rows run on the searcher's process pool, and the
+pass shows in the run monitor as a "consolidation shard …" task (log line: rows,
+reused rows re-walked, changed).
 
 Last, the **deep re-walk of the finalists** (`searchers/deep_rewalk.py`, ledger
 R96; off by default, on with `config.search.DEEP_REWALK = True`): per constant
