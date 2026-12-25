@@ -579,6 +579,28 @@ class TestSimulatedAnnealingMod:
         assert names == ["e", "pi"]  # both attempted; pi's error swallowed
         SimulatedAnnealingMod({}, use_LIReC=False).execute()  # no searchables: a no-op, no error
 
+    def test_concurrent_seed_prefix_is_measured_after_the_torn_line_is_cut(self, simple_shard, monkeypatch,
+                                                                              tmp_path):
+        """A concurrent run measures each shard's seed prefix (``seed_upto``) after cutting a torn last line, so a
+        retried attempt seeds only from the rows before the first attempt (R102 #15; before, the prefix also covered
+        the first attempt's rows written in the torn line's place)."""
+        from dreamer.search.searchers import annealing_mod as mod_module
+        from dreamer.search.searchers.shard_concurrency import ShardPlan
+        from dreamer.configs.system import sys_config
+        from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path), raising=False)
+        sid = derive_cmf_and_shard_ids(simple_shard)[1]
+        row = '{"trajectory_id": "old", "constant": "e", "delta": 0.1}\n'
+        (tmp_path / f"{sid}.jsonl").write_text(row + '{"trajectory_id": "torn", "con')
+        monkeypatch.setattr(mod_module, "plan_shards", lambda *a, **k: ShardPlan(2, 1, None))
+        jobs = []
+        monkeypatch.setattr(mod_module, "run_shards",
+                            lambda task, js, plan, **kw: jobs.extend(js) or {s: "ok" for s, _ in js})
+        mod_module.SimulatedAnnealingMod({e: [simple_shard]}, use_LIReC=False).execute()
+        assert len(jobs) == 1 and jobs[0][1][3] == len(row.encode())
+        assert (tmp_path / f"{sid}.jsonl").read_text() == row
+
     def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
         """FlatlandGeometry (LLL/BKZ) is constructed once per shard and reused
         across the shard's identified constants."""

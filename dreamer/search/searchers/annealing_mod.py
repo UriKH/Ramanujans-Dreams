@@ -106,14 +106,17 @@ class SimulatedAnnealingMod(SearcherModScheme):
 
         # Each shard's JSONL size before any attempt: a shard re-run after its process
         # died seeds from that part only (see run_annealing_shard), so it searches as
-        # if it had not been interrupted.
+        # if it had not been interrupted.  A torn last line is cut first: the first
+        # attempt cuts it too, so a size measured before the cut would also cover the
+        # first attempt's rows (R102 #15).
         def size_now(sid: str) -> int:
             """
-            Current size in bytes of a shard's JSONL.
+            Current size in bytes of a shard's JSONL, after cutting a torn last line.
             :param sid: Shard id.
             :return: The size, 0 when the file is missing.
             """
             path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{sid}.jsonl")
+            repair_trailing_fragment(path)
             return os.path.getsize(path) if os.path.exists(path) else 0
         jobs = [(shard_id, (shard, list(shard_identified[shard_id]), self.use_LIReC, size_now(shard_id)))
                 for shard_id, shard in shard_by_id.items()]

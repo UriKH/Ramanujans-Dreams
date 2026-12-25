@@ -438,6 +438,7 @@ class BufferedJsonlWriter:
         )
         self._buffers: Dict[str, List[str]] = {}
         self._lines: Dict[str, int] = {}
+        self._repaired: set = set()          # paths whose torn last line (if any) was cut before the first append
         self._last_flush = time.monotonic()
 
     def sink(self, path: str) -> _PathSink:
@@ -472,9 +473,12 @@ class BufferedJsonlWriter:
 
     def flush(self, path: Optional[str] = None) -> None:
         """
-        Append buffered text to disk (creating the directory) — for *path*, or for every path.
+        Append buffered text to disk (creating the directory) — for *path*, or for every path. Before the first append
+        to a path, a torn last line (a write cut by a killed process) is cut, so the first new row is not glued onto
+        it and lost (R102 #15).
         :param path: One file, or None for all.
         """
+        from dreamer.utils.multi_processing import repair_trailing_fragment
         paths = [path] if path is not None else list(self._buffers)
         for p in paths:
             chunks = self._buffers.pop(p, None)
@@ -482,6 +486,9 @@ class BufferedJsonlWriter:
             if not chunks:
                 continue
             os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            if p not in self._repaired:
+                repair_trailing_fragment(p)
+                self._repaired.add(p)
             with open(p, "a") as fout:
                 fout.write("".join(chunks))
         self._last_flush = time.monotonic()
