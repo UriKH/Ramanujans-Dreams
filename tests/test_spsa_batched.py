@@ -299,6 +299,28 @@ class TestBatchedUpdate:
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         assert _angle(_real(geom, m.best_trajectory), [2, 3, 4]) < 0.05
 
+    def test_ridge_is_the_default_update(self):
+        """R88 (user 2026-12-25: "make ridge SPSA the default"): the shipped default of SPSA_BATCHED_UPDATE is 'ridge'
+        (Zeus 5068966: ridge 20/22 best-δ hits vs SA R87 14/19, at ~2.5x less compute)."""
+        from dataclasses import fields
+        default = {f.name: f.default for f in fields(type(search_config))}["SPSA_BATCHED_UPDATE"]
+        assert default == "ridge"
+        assert search_config.SPSA_BATCHED_UPDATE == "ridge"
+
+    def test_default_run_follows_the_ridge(self, shard3, cmf3, monkeypatch):
+        """A run that does not set SPSA_BATCHED_UPDATE forms its line-search direction from the ridge of the best
+        rays."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=geom.to_flatland(Position(dict(zip(geom.symbols, [2, 3, 4])))))
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[7, 0, 1]])
+        calls = []
+        orig = sb.ridge_direction
+        monkeypatch.setattr(sb, "ridge_direction", lambda units: calls.append(1) or orig(units))
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=120)
+        _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert calls
+
     def test_adam_update_goes_through_adam(self, shard3, cmf3, monkeypatch):
         """'adam' feeds the averaged gradient to the Adam optimizer (β1, β2, ε of the classic settings)."""
         from dreamer.search.methods.gradient_ascent import optimizers
