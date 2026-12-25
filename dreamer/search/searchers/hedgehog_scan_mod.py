@@ -161,6 +161,8 @@ class SearcherModV1(SearcherModScheme):
         )
         seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
         from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
+        from dreamer.search.searchers.deep_rewalk import deep_rewalk_shard, start_deep_rewalk
+        rewalk_t0 = start_deep_rewalk()           # R96: settings checked; the shard's search clock
         start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
         # The main process is the single writer of the shard file.
@@ -178,7 +180,11 @@ class SearcherModV1(SearcherModScheme):
                 shard_idx=shard_idx,
             )
         # shard consolidation pass, after the writer flushed (no-op unless rows recorded columns)
-        consolidate_shard(output_path, identified_consts, pool=pool)
+        consolidate_shard(output_path, identified_consts, pool=pool, shard=shard, shard_encoding_str=shard_encoding_str,
+                          rewalk_on_pool=False)      # the stage pool's workers do not hold the shard
+        # R96 end-of-shard deep re-walk of the finalists (no-op unless DEEP_REWALK); in this process: the stage
+        # pool's workers do not hold the shard
+        deep_rewalk_shard(shard, identified_consts, output_path, started=rewalk_t0, pool=None)
 
         Logger(
             f"Finished deep search on shard {shard_id}",

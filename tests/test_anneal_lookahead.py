@@ -23,6 +23,8 @@ The in-process ``_InlinePool`` runs every task synchronously in the test process
 (after the real ``_pool_init``), so the walks are real but deterministic.
 """
 
+import os
+
 import numpy as np
 import pytest
 import sympy as sp
@@ -31,6 +33,7 @@ from ramanujantools.cmf import pFq as rt_pFq
 
 from dreamer import e, log
 from dreamer.configs import config
+from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
 from dreamer.configs.system import sys_config
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
@@ -56,12 +59,18 @@ class _Done:
 
     def __init__(self, value):
         self._value = value
+        self.got = False
+        self.discarded = False
 
     def ready(self):
         return True
 
     def get(self):
+        self.got = True
         return self._value
+
+    def discard(self):
+        self.discarded = True
 
 
 class _Pending(_Done):
@@ -106,6 +115,12 @@ class _InlinePool:
     def release_all(self):
         for r in self.async_results:
             r.released = True
+
+    def close(self):
+        pass
+
+    def join(self):
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +372,33 @@ def test_speculation_is_reranked_as_walks_finish(shard):
     assert ctx["seen_trajectories"].keys() == ref_ctx["seen_trajectories"].keys()
 
 
+def test_evicted_walk_leaves_no_consolidation_row_file(tmp_path, monkeypatch):
+    """Audit 2026-12-24 #5 (C1), ledger R102: a speculative walk writes its shard-consolidation row file in the worker
+    (``build_trajectory_dtos``); when the prefetcher drops it unclaimed, its row is never written, so its row file is
+    removed too.  The file of a walk that was claimed stays.  Real walks on the 2F1 log(2) shard."""
+    from dreamer.search.searchers import shard_consolidation as sc
+    _shallow_identification(monkeypatch)
+    monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    shard = _log2_shard(monkeypatch)
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+    ctx = _ctx(shard, [])
+    ctx["constant"] = LOG2
+    out = os.path.join(str(tmp_path), f"{ctx['shard_id']}.jsonl")
+    sc.start_consolidation(out)
+    pool = _InlinePool(shard, ctx["start"], processes=16)
+    pf = WalkPrefetcher(pool, ctx, max_age=0)
+    pf.speculate([[_vec(1, 1, 1), _vec(1, 1, 2)]])       # both identify log(2)
+    files = sorted(os.listdir(sc.consolidation_dir(out)))
+    assert len(files) == 2, "the speculative walks recorded no columns — test is vacuous"
+    kept = next(iter(pf._entries))
+    pf.take(kept)
+    pf.next_step()
+    pf.next_step()
+    assert pf.stats["dropped"] == 1
+    assert os.listdir(sc.consolidation_dir(out)) == [f"{sc._safe(kept)}__{sc._safe(LOG2.name)}.pkl"]
+
+
 # ---------------------------------------------------------------------------
 # End-to-end: identical SA with the look-ahead on and off
 # ---------------------------------------------------------------------------
@@ -395,9 +437,19 @@ def _shallow_identification(monkeypatch):
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
 
-def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8):
-    """Run one SA search (real walks, inline pool); return its observable outputs."""
+def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8, schedule="legacy"):
+    """Run one SA search (real walks, inline pool); return its observable outputs.  ``schedule='legacy'``: the
+    pre-R87 schedule, *t0* and *iters* accepted moves; ``'target'``: the default schedule kept cool (rejections,
+    resolution steps and kicks happen) with a walk budget of ``5 * iters``."""
     _shallow_identification(monkeypatch)
+    if schedule == "legacy":
+        for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+            monkeypatch.setattr(config.search, knob, value)
+    else:
+        for knob, value in (("ANNEAL_SCHEDULE", "target"), ("ANNEAL_WALK_BUDGET", 5 * iters),
+                            ("ANNEAL_P0", 1e-3), ("ANNEAL_P_END", 1e-4), ("ANNEAL_SCALE_MODE", "next"),
+                            ("ANNEAL_MAX_DOUBLINGS", 2), ("ANNEAL_KICKS", 2)):
+            monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", iters)
     monkeypatch.setattr(config.search, "ANNEAL_T0", t0)
@@ -437,11 +489,13 @@ def _run_sa(mode, monkeypatch, *, t0, iters=8, processes=8):
     return _lines(sink), seen, method._rng_py.getstate(), method.lookahead_stats, draws[0]
 
 
-def test_annealing_identical_with_and_without_lookahead(monkeypatch):
-    """SA on a real log(2) shard at low temperature (rejections, Metropolis draws, length doubling) emits the
-    same rows in the same order, the same ``seen`` cache and the same RNG state with the look-ahead on and off."""
-    rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=1e-3)
-    rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=1e-3)
+@pytest.mark.parametrize("schedule", ["legacy", "target"])
+def test_annealing_identical_with_and_without_lookahead(monkeypatch, schedule):
+    """SA on a real log(2) shard at low temperature (rejections, Metropolis draws, resolution steps; kicks with the
+    'target' schedule) emits the same rows in the same order, the same ``seen`` cache and the same RNG state with
+    the look-ahead on and off."""
+    rows_off, seen_off, rng_off, stats_off, draws_off = _run_sa("off", monkeypatch, t0=1e-3, schedule=schedule)
+    rows_on, seen_on, rng_on, stats_on, draws_on = _run_sa("on", monkeypatch, t0=1e-3, schedule=schedule)
     assert stats_off is None and stats_on is not None
     assert draws_off > 0, "low-T run made no Metropolis draw — reject branch untested"
     assert draws_on == draws_off
@@ -459,21 +513,26 @@ def test_annealing_mod_real_pool_lookahead_matches(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
     _shallow_identification(monkeypatch)
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():   # a short run: 4 accepted moves
+        monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 4)
     monkeypatch.setattr(config.search, "ANNEAL_NUM_EVAL_WORKERS", 2)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 2)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     texts = {}
-    for mode in ("off", "on"):
+    # Both micro-climb schedules write the micro-climb's rows in deterministic chunks (R91): byte-identical files.
+    for mode, lookahead, schedule in (("off", "off", "async"), ("on", "on", "async"), ("rounds", "on", "rounds")):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
-        monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", mode)
+        monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", lookahead)
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_SCHEDULE", schedule)
         shard = _log2_shard(monkeypatch)
         SimulatedAnnealingMod({LOG2: [shard]}, use_LIReC=True).execute()
         _, shard_id, _ = derive_cmf_and_shard_ids(shard)
         texts[mode] = (out / f"{shard_id}.jsonl").read_text()
     assert texts["off"].strip(), "no rows written — test is vacuous"
     assert texts["on"] == texts["off"]
+    assert texts["rounds"] == texts["off"]
 
 
 def test_claimed_entry_survives_eviction_during_same_batch(shard):
@@ -486,3 +545,87 @@ def test_claimed_entry_survives_eviction_during_same_batch(shard):
     out = evaluate_batch([_vec(1, 2), _vec(2, 1)], eval_ctx=ctx, pool=pool,
                          prefetcher=pf, speculate=[[_vec(1, 3)]])
     assert len(out) == 2 and pf.stats["taken"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Audit 2026-12-24 finding #13 (A1), ledger R102: dropped speculation is discarded from the pool
+# ---------------------------------------------------------------------------
+
+def test_evicted_and_leftover_walks_are_discarded_from_the_pool(shard):
+    """An evicted walk's handle is discarded (the pool drops its reference and result); a claimed one is not; at the
+    end of a method run every walk still held is discarded too."""
+    ctx = _ctx(shard, [])
+    pool = _InlinePool(shard, ctx["start"], processes=16)
+    pf = WalkPrefetcher(pool, ctx, max_age=0)
+    pf.speculate([[_vec(1, 2), _vec(2, 1)]])
+    kept = next(iter(pf._entries))
+    pf.take(kept)
+    pf.next_step()
+    pf.next_step()
+    assert pf.stats["dropped"] == 1
+    assert [(h.got, h.discarded) for h in pool.async_results] == [(True, False), (False, True)]
+    pf.speculate([[_vec(1, 3)]])
+    pf.discard_all()
+    assert pf._entries == {} and pool.async_results[-1].discarded
+
+
+def test_annealing_run_leaves_no_unclaimed_walk_in_the_pool(monkeypatch):
+    """SA on the real log(2) shard with the look-ahead on: when the run ends, every speculative walk was either
+    claimed (``get``) or discarded — none stays held by the pool for the rest of the shard."""
+    made = []
+    real = an.WalkPrefetcher
+
+    def recording(*a, **k):
+        pf = real(*a, **k)
+        made.append(pf)
+        return pf
+    monkeypatch.setattr(an, "WalkPrefetcher", recording)
+    _rows, _seen, _rng, stats, _draws = _run_sa("on", monkeypatch, t0=1e-3)
+    assert len(made) == 1 and stats["submitted"] > stats["taken"], "no unclaimed speculation — test is vacuous"
+    handles = made[0].pool.async_results
+    assert made[0]._entries == {}
+    assert all(h.got or h.discarded for h in handles)
+
+
+def test_failed_annealing_run_releases_its_speculation(tmp_path, monkeypatch):
+    """A constant's SA run that raises mid-search (here: the 4th batch evaluation) still discards the speculation it
+    holds: the shard's eval pool is shared by every constant, the micro-climb and the consolidation pass, so the
+    release belongs in a ``finally``, not only at the normal end of the run."""
+    from dreamer.search.searchers import annealing_mod as am
+    _shallow_identification(monkeypatch)
+    monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "on")
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 8)
+    monkeypatch.setattr(config.search, "ANNEAL_T0", 1e-3)
+    monkeypatch.setattr(config.search, "ANNEAL_TMIN", 1e-12)
+    monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 16)
+    monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
+    monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path))
+    shard = _log2_shard(monkeypatch)
+    pools = []
+
+    def inline_pool(sh, start, workers):
+        pools.append(_InlinePool(sh, start, processes=8))
+        return pools[-1], None
+    monkeypatch.setattr(am, "make_shared_eval_pool", inline_pool)
+    made = []
+    real_pf = an.WalkPrefetcher
+
+    def recording(*a, **k):
+        made.append(real_pf(*a, **k))
+        return made[-1]
+    monkeypatch.setattr(an, "WalkPrefetcher", recording)
+    real_eval = an.evaluate_batch
+    calls = [0]
+
+    def failing(*a, **k):
+        calls[0] += 1
+        if calls[0] == 4:
+            raise RuntimeError("walk evaluation failed")
+        return real_eval(*a, **k)
+    monkeypatch.setattr(an, "evaluate_batch", failing)
+    with pytest.raises(RuntimeError, match="walk evaluation failed"):
+        am.run_annealing_shard(shard, [LOG2], use_LIReC=True)
+    assert len(made) == 1 and made[0].stats["submitted"] > made[0].stats["taken"], "no speculation held — vacuous"
+    assert made[0]._entries == {}
+    assert all(h.got or h.discarded for h in pools[0].async_results)

@@ -11,6 +11,9 @@ Coverage:
     the cache Manager and the shard-process initializer install it.
   - load_seen_trajectories(max_bytes): only complete rows inside the prefix are read.
   - repair_trailing_fragment: a half-written last line is cut off (rows are kept).
+  - Every JSONL writer that appends to a file kept across runs (stage-pool writer, search writer, analysis
+    carry-over, atlas, shard consolidation) cuts such a line before its first append, so the first new row is not
+    glued onto it and lost (R102 #15).
   - End to end (real 2F1 log(2) shard): a run interrupted after a prefix of its rows (with a
     torn last line) and re-run with the seed snapshot ends byte-identical to an
     uninterrupted run.
@@ -125,6 +128,90 @@ def test_repair_trailing_fragment(tmp_path, caplog):
     repair_trailing_fragment(str(p))                   # complete file: untouched
     assert p.read_text() == _row(1) + _row(2)
     repair_trailing_fragment(str(tmp_path / "missing.jsonl"))   # no file: no error
+
+
+def _torn(tmp_path, name="s.jsonl"):
+    """A JSONL file with one complete row and the start of a second one (a write cut by a killed process)."""
+    p = tmp_path / name
+    p.write_text(_row(1) + _row(2)[:15])
+    return p
+
+
+def _complete_rows(p):
+    """Trajectory ids of the file's lines, failing on any line that is not one JSON row."""
+    import json
+    return [json.loads(line)["trajectory_id"] for line in p.read_text().splitlines()]
+
+
+def test_stage_pool_writer_repairs_before_first_append(tmp_path):
+    """The analysis / post-process writer (BufferedJsonlWriter) keeps its first new row after a torn last line."""
+    from dreamer.utils.stage_pool import BufferedJsonlWriter
+    p = _torn(tmp_path)
+    with BufferedJsonlWriter() as writer:
+        writer.write_text(str(p), _row(3))
+        writer.flush()
+        writer.write_text(str(p), _row(4))
+    assert _complete_rows(p) == ["t1", "t3", "t4"]
+
+
+def test_worker_pool_repairs_before_first_append(tmp_path):
+    """The search writer (worker_pool) keeps its first new row after a torn last line."""
+    from dreamer.utils.multi_processing import worker_pool
+    p = _torn(tmp_path)
+    with worker_pool(worker_fn=None, writer_fn=lambda rec, f: f.write(rec), output_path=str(p)) as push:
+        push(_row(3))
+    assert _complete_rows(p) == ["t1", "t3"]
+
+
+def test_analysis_carry_over_repairs_before_append(tmp_path, monkeypatch):
+    """Rows carried over from a separate analysis store are not glued onto a torn last line of the search file."""
+    from dreamer.utils.multi_processing import load_seen_trajectories_for_search
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "sh.jsonl").write_text(_row(3))
+    monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", True)
+    monkeypatch.setattr(sys_config, "EXPORT_ANALYSIS_RESULTS", str(analysis))
+    p = _torn(tmp_path, "sh.jsonl")
+    load_seen_trajectories_for_search(str(p), "sh")
+    assert _complete_rows(p) == ["t1", "t3"]
+
+
+def test_atlas_append_repairs_before_first_append(tmp_path):
+    """The atlas writer (cmfs / shards JSONL, kept across runs) keeps its first new record after a torn line."""
+    import json
+    from dreamer.utils.storage.atlas_writer import append_dtos_jsonl
+
+    class _Dto:
+        def __init__(self, i):
+            self.trajectory_id = f"t{i}"
+
+        def to_json_line(self):
+            return json.dumps({"trajectory_id": self.trajectory_id})
+
+    p = _torn(tmp_path)
+    assert append_dtos_jsonl(str(p), [_Dto(3)], "trajectory_id") == 1
+    assert _complete_rows(p) == ["t1", "t3"]
+
+
+def test_consolidation_repairs_before_append(tmp_path, monkeypatch):
+    """The shard consolidation pass does not glue its patch lines onto a torn last line."""
+    from dreamer.search.searchers import shard_consolidation as sc
+    monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+    import json
+    p = tmp_path / "s.jsonl"            # a base row for t1 (consolidation patches only rows with one), then a torn line
+    p.write_text(json.dumps({"trajectory_id": "t1", "constant": "c", "delta": 1.0, "direction": [1, 0],
+                             "start_point": [0, 0], "config_fingerprint": "f"}) + "\n" + _row(2)[:15])
+    sc.start_consolidation(str(p))
+    (tmp_path / "s.jsonl.consolidate" / "t1__c.pkl").write_bytes(b"")
+    monkeypatch.setattr(sc, "shard_forms", lambda _path: {"c": [((1,), (2,)), ((3,), (4,))]})
+    monkeypatch.setattr(sc, "_consolidate_row", lambda _task: {"trajectory_id": "t1", "constant": "c",
+                                                               "delta": 9.0})
+
+    class _C:
+        name, value_sympy = "c", 1
+
+    assert sc.consolidate_shard(str(p), [_C()]) == 1
+    assert _complete_rows(p) == ["t1", "t1"]
 
 
 # ---------------------------------------------------------------------------

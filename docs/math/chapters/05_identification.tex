@@ -318,6 +318,14 @@ $\rank[\idp;\idq;D]=\rank D+1$. Then $\idp=\alpha\mathbf u+(D\text{-part})$ and 
 one $\mathbf u$, so $r_N\to\alpha/\beta\in\Q$. Such forms are rejected. Forms with $\idp,\idq\in\operatorname{span}D$
 (``0/0'') are kept, because they can carry $L$ at the next order.
 
+The limit $\alpha/\beta$ needs the $D$-part to be negligible against $\mathbf u\cdot\mathbf v$. That fails when $D$ is
+incomplete: the finder may return only some vectors of a dependence subspace that $\mathbf u$ also lies in (kite job
+5031402 at depth 1000: $D=\{(2,-1,0,0)\}$, $\idp=3\idq-\mathbf d$, the form holds 3061 digits of $\pi$). So the premise is
+checked on the column: with $(a,b)\neq0$, $a\idp+b\idq\in\operatorname{span}D$ and $r=-b/a$, the form is rejected only
+when $|r_N-r|\le|r_N-L|=10^{-D(N)}$; a ratio holding $L$ to $D(N)$ digits and further from $r$ does not tend to $r$.
+When $\idq\in\operatorname{span}D$ ($a=0$, the claim ``$\idq\cdot\mathbf v\to0$, the ratio diverges''), the form is
+rejected only when it holds no digit of $L$ ($D(N)\le0$); kite shard 60dabb8e has $\idq=15\,\mathbf d$ and 17\,143 digits.
+
 The safeguard is needed for rational targets, which are now refused before any LLL. For irrational $L$ it is
 redundant whenever $2k>\mu+1$: a rational-limit form holds $\lesssim\mu h$ digits, and significance demands
 $\gtrsim(2k-1)h$. Measured: it never decided an outcome on 275 trajectories. The project kept it on 2026-12-03 as a
@@ -682,13 +690,29 @@ trajectory produces describes the approximation and not the current depth''. Thr
 \State \textbf{reduced denominator, then size:} if $\log_{10}Q(N_\delta)$ spreads by $>m$ in the level, keep those within $m$ of the smallest; then smallest $H$, then lexicographic
 \State \textbf{representative:} move $\idp$, $\idq$ to nearby points of the lattice of the dependences holding $\ge D-m$ digits; among those passing within $m$ digits, the same denominator rule, then smallest Euclidean norm
 \State \textbf{canonical member} modulo the exact dependences (below)
+\State \textbf{best $\delta$ across levels} (R97): repeat the last three steps for every slower level of the passing
+       candidates that hold $R$ digits (without eigen data a slower level holds $>m$ fewer digits than the top level at
+       $N_\delta$; levels = clusters of $D(N_\delta)$); store the representative with the highest $\delta(N_\delta)$ (an
+       exact tie: the smallest $H$)
 \end{algorithmic}
 \end{algorithm}
 \impl{dreamer/utils/identification/pipeline.py::_choose_by_level}
 
 \paragraph{Why each step.}
 \begin{itemize}
-  \item \emph{Level first.} A faster level gives the best $\delta$ asymptotically. The level is measured over the span
+  \item \emph{Levels, then $\delta$} (R97). The levels identify the forms of the recurrence; the stored one is the
+        level representative with the best $\delta$ (user, 2026-12-24: ``We always want to store the form which gives
+        the best delta for the ray''). A slower level can have the higher $\delta$: a large $\gcd(P,Q)$ makes its
+        reduced denominator grow more slowly (kite: $11.57$ against $12.74$ digits per step, $\delta=-0.394$ against
+        $-0.506$, unchanged to depth 8000). Inside a level $\delta$-first is not used: the forms it would pick have
+        coefficients $10^{15}$--$10^{36}$ and a $\delta$ lead that decays like $1/N$ (0 of 141 better at 8000). No $\delta$ window across levels: the best $\delta$ is stored whatever the
+        coefficient size (user, 2026-12-24: ``Coefficients of 11 digits are completely fine. We need to choose the best
+        delta ones''); forms with thousands of digits are removed earlier by the held-out check, line rule and significance.
+        Without eigen data a slower level must hold $>m$ fewer digits at $N_\delta$ than the top level: a candidate
+        holding the top level's digits there is the top form plus a multiple of a column dependence, tuned at $N$ (its
+        gain $N\to N_\delta$ is low only because $D(N)$ is inflated). Kite: a $10^{139.5}$ copy of the $10^{3.1}$ form,
+        10.8 extra digits at $N$, the same digits from $N_\delta$ to 8000, ahead by $+0.0001$ in $\delta$ by a chance gcd.
+  \item \emph{Level assignment.} The level is measured over the span
         $N\to N_\delta$, never extrapolated. At depth 8000, two forms of one level extrapolated to 7975.5 and 7967.8
         digits but agreed within 2 digits over the span. Exact eigen levels separate close levels at every depth: in
         4F3(½) shard 4140 the levels are 3.0363 and 3.0622 digits per step, only 8 digits apart over the span at

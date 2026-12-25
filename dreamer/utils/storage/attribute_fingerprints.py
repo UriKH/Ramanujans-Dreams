@@ -55,7 +55,8 @@ Reuse policy (``system.REUSE_POLICY``)
 * ``"keep"`` — reuse any stored value, ignoring fingerprints (fast exploratory
   reruns; values may be stale);
 * ``"recompute"`` — ignore values from **earlier runs**.  Implemented by
-  folding the run id (``system.RUN_ID``, set by ``System.run``) into every
+  folding the run id (``system.RUN_ID``; drawn by ``System.run`` unless the user
+  set it — set it to resume a crashed 'recompute' run) into every
   fingerprint: rows from previous runs mismatch everywhere, while rows written
   during this run (e.g. a trajectory an optimiser revisits) are reused as usual.
 """
@@ -69,6 +70,7 @@ from functools import lru_cache
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from dreamer.configs import config
+from dreamer.configs.system import REUSE_POLICY_CHOICES
 
 #: Name of the Tier-1 core group (its fingerprint is a row's ``config_fingerprint``).
 TIER1 = "tier1"
@@ -85,10 +87,29 @@ TIER1_ATTRIBUTES: Tuple[str, ...] = (
 DEPTH_KNOBS: Tuple[str, ...] = ("identification.DEPTH_LADDER", "identification.REQUIRED_DIGITS",
                                 "identification.REQUIRED_DIGITS_AT")
 
-#: Knobs the code reads but which provably do not change any stored value.
+#: Knobs the code reads but which, as far as tested (empirically, e.g. parity runs), do not change any stored value.
 #: Each entry needs a justification; the dependency test skips them.
 EXEMPT_KNOBS: Dict[str, str] = {
-    # none at present
+    "identification.LLL_BACKEND": (
+        "Implementation choice (R89): FLINT and fpylll reduce with the same LLL parameters (delta 0.99, eta 0.51) and "
+        "both return an LLL-reduced basis of the same lattice; the parity runs (context/investigations/search_speed/"
+        "r89_parity) found the same identifications and delta on the compared rows (empirical, not a proof: the "
+        "bases differ in ~7% of reductions, and the knob's description says a form can change in rare cases), so "
+        "rows of either backend are treated as valid. Declaring it would invalidate every stored Tier-1 row for a speed knob."),
+}
+
+#: Knobs the code reads, declared in their attribute's ``config`` (so the dependency test sees them), that are left
+#: OUT of the hash: changing one does not recompute stored rows (user 2026-12-24, R95: "Do it only on a rerun. We don't
+#: want to generally always recompute"). A new value applies to rows computed from now on; rows already stored keep
+#: their value until an explicit rerun (``system.REUSE_POLICY = "recompute"``).  For knobs that can only improve a
+#: stored result or leave it as it is (more candidates for the same checks), never for knobs that make a stored row
+#: wrong.  Shared by every such knob.  Each entry needs a justification.
+KEEP_STORED_KNOBS: Dict[str, str] = {
+    "identification.COMMON_FACTOR_SEARCH": (
+        "R95: 'cells' only adds candidates (every one passes the same checks and level choice); a row stored without "
+        "it is a valid identification, possibly with a worse delta, recomputed only on an explicit rerun."),
+    "identification.COMMON_FACTOR_LADDER": (
+        "R95: the cells' relation-weight ladder (cost only; measured: the same delta on every compared row)."),
 }
 
 #: Walk type is chosen from this knob when the handler is built (``__init__``),
@@ -154,6 +175,9 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
             "identification.LINE_MARGIN",
             "identification.DIGIT_MARGIN",
             "identification.MODULAR_LCM_FACTORS",
+            # Common-factor cells (R95, 2026-12-24); not hashed (KEEP_STORED_KNOBS): stored rows are kept.
+            "identification.COMMON_FACTOR_SEARCH",
+            "identification.COMMON_FACTOR_LADDER",
             # Shard consolidation pass (2026-11-26): a row may take a form found on another trajectory of its shard.
             "search.CONSOLIDATE_SHARD_FORMS",
             # Joint targets: ``identified`` of a joint row is joint-form
@@ -194,6 +218,12 @@ ATTRIBUTE_META: Dict[str, AttributeMeta] = {
         # level, early window stop) — Meijer-G forms / δ may change; pFq rows are recomputed too (one version for all).
         # Not bumped (R85 scope 4, 2026-12-23): identification.REQUIRED_DIGITS_AT is a new knob of this group (the hash
         # of every row changes once); 'fit' reproduces the earlier behaviour exactly.
+        # Not bumped (R95, 2026-12-24): identification.COMMON_FACTOR_SEARCH / COMMON_FACTOR_LADDER are new and left out
+        # of the hash (KEEP_STORED_KNOBS): stored rows keep their fingerprint whatever their value.
+        # Not bumped (R97, 2026-12-24): the "level" choice stores the best-δ form across convergence levels (was: the
+        # fastest level's).  Stored rows stay fresh (user: "Do it only on a rerun"): their form passed every check and
+        # differs only where a slower level has a better δ; re-identify them with REUSE_POLICY="recompute".  The rule
+        # has no knob (the best δ; the smaller coefficients only break an exact tie).
         version=9,
     ),
     **{name: AttributeMeta(deps=(TIER1,)) for name in TIER1_ATTRIBUTES},
@@ -325,7 +355,7 @@ def _attribute_fingerprint(name: str, walk_depth: Optional[int], walk_type: Opti
     else:
         knobs, deps, uses_depth, version = meta.config, meta.deps, meta.uses_depth, meta.version
     values = tuple((k, json.dumps(_canonical(_knob_value_for(k, walk_type)), sort_keys=True))
-                   for k in sorted(knobs) if k not in exclude)
+                   for k in sorted(knobs) if k not in exclude and k not in KEEP_STORED_KNOBS)
     if reuse_policy() == "recompute":
         values += (("@run", str(getattr(config.system, "RUN_ID", None))),)
     return _fingerprint_for(
@@ -419,7 +449,8 @@ def fingerprints_for(names: Iterable[str], walk_depth: Optional[int],
 # Reuse decision
 # ---------------------------------------------------------------------------
 
-REUSE_POLICIES = ("strict", "keep", "recompute")
+#: The reuse policies (the config's allowed values: one source of truth).
+REUSE_POLICIES = REUSE_POLICY_CHOICES
 
 
 def reuse_policy() -> str:

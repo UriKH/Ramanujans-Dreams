@@ -11,7 +11,23 @@ from .extraction import extraction_config
 from .logging import logging_config
 from .monitor import monitor_config
 from .identification import identification_config
-from typing import Dict, List, Any
+from .configurable import Configurable
+from dataclasses import is_dataclass
+from difflib import get_close_matches
+from typing import Dict, List, Any, Iterable
+
+
+def _did_you_mean(name: str, known: Iterable[str]) -> str:
+    """
+    The hint of an unknown-name error.
+    :param name: The unknown name.
+    :param known: The valid names.
+    :return: ``"; did you mean A, B?"`` with the closest valid names (case-insensitive), or ``""`` when none is close.
+    """
+    known = list(known)
+    by_upper = {k.upper(): k for k in known}
+    close = [by_upper[c] for c in get_close_matches(name.upper(), list(by_upper), n=3, cutoff=0.6)]
+    return f"; did you mean {', '.join(close)}?" if close else ""
 
 
 class ConfigManager:
@@ -40,28 +56,61 @@ class ConfigManager:
         """
         Override fields of several sections at once, e.g.
         ``config.configure(system={"CONSTANTS": ["pi"]}, search={"GLOBAL_SEED": 1})``.
-        An unknown section name is logged as an error and skipped (not raised); field names are not validated
-        (``setattr`` on the section).
+        Every section and field name is checked first, before anything is changed: an unknown one raises (a typo is
+        never ignored). Each changed section's values are then checked (``validate``); on a bad value that section's
+        fields are restored and the error is raised.
         :param overrides: ``section name -> {field name: value}``.
+        :raises ValueError: For an unknown section or field name (with the closest names as a hint), or a value out of
+            range (names the knob, the value and the allowed values).
         """
-        from dreamer.utils.logger import Logger
-        warned = False
         for section, values in overrides.items():
-            cfg = getattr(self, section, None)
-            if cfg is not None:
-                for key, val in values.items():
-                    setattr(cfg, key, val)
-            else:
-                Logger(
-                    f'section {section} is not defined, try: {" / ".join(self.SECTION_ORDER)}',
-                    Logger.Levels.exception
-                ).log()
-                if not warned:
-                    warned = True
-                    Logger(
-                        'Note that these are the builtin sections: ' + ', '.join(self.SECTION_ORDER),
-                        Logger.Levels.exception
-                    ).log()
+            cfg = self._section(section)
+            known = cfg.get_configurations() if is_dataclass(cfg) else None
+            for key in values:
+                if known is not None and key not in known:
+                    raise ValueError(f"unknown setting {section}.{key}" + _did_you_mean(key, known))
+        for section, values in overrides.items():
+            cfg = self._section(section)
+            before = {key: getattr(cfg, key) for key in values if hasattr(cfg, key)}
+            for key, val in values.items():
+                setattr(cfg, key, val)
+            try:
+                cfg.validate()
+            except ValueError:
+                for key in values:
+                    if key in before:
+                        setattr(cfg, key, before[key])
+                    else:
+                        delattr(cfg, key)
+                raise
+
+    def _section(self, name: str) -> Configurable:
+        """
+        The configuration section of this name.
+        :param name: Section name (an attribute of the manager holding a :class:`Configurable`).
+        :raises ValueError: When there is no such section (with the closest section names as a hint).
+        :return: The section.
+        """
+        cfg = None if name.startswith("_") else getattr(self, name, None)
+        if not isinstance(cfg, Configurable):
+            sections = [n for n in dir(self) if not n.startswith("_") and isinstance(getattr(self, n), Configurable)]
+            raise ValueError(f"unknown configuration section {name!r}" + _did_you_mean(name, sections)
+                             + "; sections: " + ", ".join(self.SECTION_ORDER))
+        return cfg
+
+    def validate(self) -> List[str]:
+        """
+        Check every section (``Configurable.validate``); called at the start of ``System.run``, before any stage, so
+        a setting changed directly on a section (not through :meth:`configure`) also fails fast.
+        :raises ValueError: At the first bad value (names the knob, the value and the allowed values).
+        :return: The sections' warnings (``Configurable.config_warnings``), in section order.
+        """
+        warnings: List[str] = []
+        for name in self.SECTION_ORDER:
+            section = getattr(self, name)
+            section.validate()
+            warnings.extend(section.config_warnings())
+        return warnings
 
     def get_configurables(self) -> Dict[str, List[str]]:
         """

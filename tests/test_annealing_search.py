@@ -26,6 +26,7 @@ from dreamer import e
 from dreamer.extraction.hyperplanes import Hyperplane
 from dreamer.extraction.shard import Shard
 from dreamer.configs import config
+from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
 from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.annealing.annealing_scan import (
     SimulatedAnnealingSearch,
@@ -34,6 +35,14 @@ from dreamer.search.methods.annealing.annealing_scan import (
 )
 
 search_config = config.search
+
+
+def _legacy_schedule(monkeypatch):
+    """These tests pin the legacy schedule (log cooling on accepted moves, doubling, no kicks): they test its
+    rules (ANNEAL_T0 ≈ 0 = never accept a worse move, ANNEAL_MAX_ITERS, ANNEAL_TMIN).  The 'target' schedule is
+    tested in test_anneal_target_schedule.py."""
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+        monkeypatch.setattr(config.search, knob, value, raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +227,7 @@ class TestSASeedQueue:
 class TestMetropolis:
     def test_always_accepts_improvement(self, whole_space_shard, monkeypatch):
         """When new_delta >= cur_delta the move must be accepted."""
+        _legacy_schedule(monkeypatch)
         method = SimulatedAnnealingSearch(whole_space_shard, e, use_LIReC=False)
         positions_visited = []
 
@@ -273,6 +283,7 @@ class TestMetropolis:
 
 class TestSAStoppingConditions:
     def _common_patches(self, monkeypatch, whole_space_shard):
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -339,6 +350,7 @@ class TestSAStallFixes:
         Metropolis never accepts → iter_left stays at max_iters. Without
         the ceiling the loop would run indefinitely; with it, it must stop.
         """
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -382,6 +394,7 @@ class TestSAStallFixes:
     def test_tabu_cleared_on_reseed(self, whole_space_shard, monkeypatch):
         """After a reseed the old region's tabu is gone: the new seed's neighbour (1,0), the first seed and so in
         the old tabu, is evaluated again (63919f1: stale tabu blocked the reseeded neighbourhood)."""
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -475,6 +488,7 @@ class TestSeedFilter:
         """After ANNEAL_MAX_RESEEDS consecutive failed reseeds, the run must terminate
         cleanly instead of looping forever calling the expensive PT sampler.
         """
+        _legacy_schedule(monkeypatch)
         import dreamer.search.methods.annealing.annealing_scan as ann
         from dreamer.extraction.samplers import ShardSamplingOrchestrator
 
@@ -564,6 +578,28 @@ class TestSimulatedAnnealingMod:
         names = sorted(c.name for c in run_calls)
         assert names == ["e", "pi"]  # both attempted; pi's error swallowed
         SimulatedAnnealingMod({}, use_LIReC=False).execute()  # no searchables: a no-op, no error
+
+    def test_concurrent_seed_prefix_is_measured_after_the_torn_line_is_cut(self, simple_shard, monkeypatch,
+                                                                              tmp_path):
+        """A concurrent run measures each shard's seed prefix (``seed_upto``) after cutting a torn last line, so a
+        retried attempt seeds only from the rows before the first attempt (R102 #15; before, the prefix also covered
+        the first attempt's rows written in the torn line's place)."""
+        from dreamer.search.searchers import annealing_mod as mod_module
+        from dreamer.search.searchers.shard_concurrency import ShardPlan
+        from dreamer.configs.system import sys_config
+        from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+
+        monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(tmp_path), raising=False)
+        sid = derive_cmf_and_shard_ids(simple_shard)[1]
+        row = '{"trajectory_id": "old", "constant": "e", "delta": 0.1}\n'
+        (tmp_path / f"{sid}.jsonl").write_text(row + '{"trajectory_id": "torn", "con')
+        monkeypatch.setattr(mod_module, "plan_shards", lambda *a, **k: ShardPlan(2, 1, None))
+        jobs = []
+        monkeypatch.setattr(mod_module, "run_shards",
+                            lambda task, js, plan, **kw: jobs.extend(js) or {s: "ok" for s, _ in js})
+        mod_module.SimulatedAnnealingMod({e: [simple_shard]}, use_LIReC=False).execute()
+        assert len(jobs) == 1 and jobs[0][1][3] == len(row.encode())
+        assert (tmp_path / f"{sid}.jsonl").read_text() == row
 
     def test_geometry_built_once_per_shard(self, simple_shard, monkeypatch, tmp_path):
         """FlatlandGeometry (LLL/BKZ) is constructed once per shard and reused

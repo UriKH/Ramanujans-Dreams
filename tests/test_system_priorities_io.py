@@ -297,3 +297,105 @@ def test_priorities_export_warns_on_shard_without_id(monkeypatch, tmp_path):
     assert json.loads(rec_file.read_text())["shard_ids"] == [sid_good]
     warnings = [m for m in printed if "[WARNING]" in m and "no id" in m]
     assert len(warnings) == 1 and cmf_data.cmf_name in warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# Shard reload cost (R104: kite runs spent ~40 min rebuilding shards)
+# ---------------------------------------------------------------------------
+
+def _setup_export_many(export_root, formatter, const, encodings):
+    """Write formatter JSON + one shard per encoding (all found for *const*) + cmfs.jsonl to export_root.
+    :return: (shard ids in encoding order, CMF name, the CMF's hyperplane count)."""
+    cmf_data = formatter.to_cmf()
+    safe_key = "".join(c for c in const.name if c.isalnum() or c in ("-", "_"))
+    fmt_dir = export_root / safe_key
+    fmt_dir.mkdir(parents=True)
+    (fmt_dir / f"{cmf_data.cmf_name}.json").write_text(json.dumps(formatter.to_json_obj()))
+    hps = extract_cmf_hyperplanes(cmf_data)
+    interior = Position({s: sp.Integer(1) for s in cmf_data.cmf.matrices.keys()})
+    shards = [Shard.from_cmf_data(cmf_data, [const], hps, enc(len(hps)), interior) for enc in encodings]
+    write_shard_records(str(export_root), cmf_data.cmf_name, shards)
+    write_cmf_records(str(export_root), [cmf_data])
+    update_found_constants(str(export_root), cmf_data.cmf_name, [const.name])
+    return [derive_cmf_and_shard_ids(s)[1] for s in shards], cmf_data.cmf_name, len(hps)
+
+
+_THREE_ENCODINGS = (lambda n: [1] * n, lambda n: [-1] * n, lambda n: [(-1) ** i for i in range(n)])
+
+
+def _count_hyperplane_extractions(monkeypatch):
+    """Wrap ``extract_cmf_hyperplanes`` (looked up on its module at call time, as reload and patches do) to count
+    its calls. :return: The list the wrapper appends one entry per call to."""
+    import dreamer.extraction.extractor as extractor_mod
+    calls: List[str] = []
+    original = extractor_mod.extract_cmf_hyperplanes
+
+    def _counted(cmf_data):
+        calls.append(cmf_data.cmf_name)
+        return original(cmf_data)
+
+    monkeypatch.setattr(extractor_mod, "extract_cmf_hyperplanes", _counted)
+    return calls
+
+
+def test_load_shards_from_export_extracts_hyperplanes_once_per_cmf(monkeypatch, tmp_path):
+    """Reloading many shards of one CMF derives the CMF's hyperplanes once, not once per shard: they depend only on
+    the CMF (R104: 81 kite shards x one symbolic extraction each = ~40 min on Zeus). The shards are unchanged."""
+    from dreamer.utils.storage.atlas_writer import load_shards_from_export
+    export_root = tmp_path / "export"
+    formatter = pFq_fmt(const=pi, p=1, q=1, z=sp.Integer(1))
+    sids, _cmf_name, n_hps = _setup_export_many(export_root, formatter, pi, _THREE_ENCODINGS)
+    assert n_hps >= 2, "the CMF needs several hyperplanes for distinct encodings"
+    calls = _count_hyperplane_extractions(monkeypatch)
+
+    loaded = load_shards_from_export(str(export_root), [pi])
+
+    assert sorted(derive_cmf_and_shard_ids(s)[1] for s in loaded[pi]) == sorted(sids)
+    assert len(calls) == 1
+
+
+def test_import_priorities_extracts_hyperplanes_once_per_cmf(monkeypatch, tmp_path):
+    """Importing several prioritised shards of one CMF derives the CMF's hyperplanes once, and rebuilds exactly the
+    listed shards, in the export's order."""
+    export_root = tmp_path / "export"
+    priorities_root = tmp_path / "priorities"
+    monkeypatch.setattr(system_mod.sys_config, "EXPORT_CMFS", str(export_root))
+    monkeypatch.setattr(system_mod.sys_config, "EXPORT_ANALYSIS_PRIORITIES", str(priorities_root))
+    formatter = pFq_fmt(const=pi, p=1, q=1, z=sp.Integer(1))
+    sids, cmf_name, _n = _setup_export_many(export_root, formatter, pi, _THREE_ENCODINGS)
+    (priorities_root / pi.name).mkdir(parents=True)
+    safe_cmf = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in cmf_name).strip("_")
+    (priorities_root / pi.name / f"{safe_cmf}.json").write_text(json.dumps(
+        {"cmf_name": cmf_name, "const_name": pi.name, "shard_ids": sids[1:]}))
+    system = System(function_sources=[], extractor=None, analyzers=None,
+                    searcher=cast(type[SearcherModScheme], _DummySearcher))
+    calls = _count_hyperplane_extractions(monkeypatch)
+
+    priorities = system._System__import_priorities([pi], {})
+
+    assert [derive_cmf_and_shard_ids(s)[1] for s in priorities[pi]] == sids[1:]
+    assert len(calls) == 1
+
+
+def test_reloaded_shard_equals_extracted_shard(tmp_path):
+    """A shard rebuilt from the export has the same hyperplane matrices, encoding, start point and id as the shard
+    that was written (regression guard for sharing the CMF's hyperplanes across its shards)."""
+    from dreamer.utils.storage.atlas_writer import load_shards_from_export
+    export_root = tmp_path / "export"
+    formatter = pFq_fmt(const=pi, p=2, q=1, z=sp.Integer(-1))
+    cmf_data = formatter.to_cmf()
+    sids, _cmf_name, _n = _setup_export_many(export_root, formatter, pi, _THREE_ENCODINGS)
+    hps = extract_cmf_hyperplanes(cmf_data)
+    interior = Position({s: sp.Integer(1) for s in cmf_data.cmf.matrices.keys()})
+    expected = {sid: Shard.from_cmf_data(cmf_data, [pi], hps, enc(len(hps)), interior)
+                for sid, enc in zip(sids, _THREE_ENCODINGS)}
+
+    loaded = load_shards_from_export(str(export_root), [pi])[pi]
+
+    assert len(loaded) == len(expected)
+    for shard in loaded:
+        ref = expected[derive_cmf_and_shard_ids(shard)[1]]
+        assert shard.encoding == ref.encoding
+        assert shard.A.tolist() == ref.A.tolist() and shard.b.tolist() == ref.b.tolist()
+        assert shard.symbols == ref.symbols
+        assert dict(shard.get_interior_point()) == dict(ref.get_interior_point())

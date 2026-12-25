@@ -14,11 +14,14 @@ Process pools, the per-shard result writer and the JSONL readers of the pipeline
 3. **Cross-run reuse helpers**: ``load_seen_trajectories`` (and its search-stage
    wrappers ``load_seen_trajectories_for_search`` / ``load_seed_trajectories``)
    read existing JSONL files so the stages can skip already-computed work at the
-   trajectory level; ``repair_trailing_fragment`` cuts a half-written last line.
+   trajectory level; ``repair_trailing_fragment`` cuts a half-written last line
+   (every JSONL writer calls it before its first append: ``worker_pool``, the
+   analysis carry-over, ``BufferedJsonlWriter``, the atlas and consolidation writers).
    ``load_seen_shards`` and ``load_seen_trajectory_ids`` are generic helpers not
    used by the pipeline.
 """
 
+import io
 import json
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -129,7 +132,8 @@ def worker_pool(
 
     Each pushed item flows ``worker_fn → writer_fn`` on the caller's thread and
     is appended to *output_path*, flushed every ``system.WRITER_BATCH_SIZE``
-    records and on exit.  No subprocesses: trajectory work runs in the stage /
+    records and on exit.  ``push.write_chunk(items)`` writes several items in
+    one ``write`` call and flushes (the micro-climb's chunks, R91).  No subprocesses: trajectory work runs in the stage /
     eval pools, and this writer — in the main process — is the only writer of
     the per-shard JSONL.
 
@@ -139,12 +143,14 @@ def worker_pool(
     :param worker_fn: Per-item transform (``None`` = identity), e.g.
         :func:`sink_item_dto`.
     :param writer_fn: Per-item sink ``(item, fout)``, e.g. :func:`write_jsonl_line`.
-    :param output_path: File to append to (opened once, in append mode).
+    :param output_path: File to append to (opened once, in append mode; a torn last line is cut first, so the first
+        new row is not glued onto it, R102 #15).
     :return: Yields ``push(item)``.
     """
     from dreamer.utils.monitoring import report_result
     effective_worker_fn = worker_fn if worker_fn is not None else _identity
     batch_size = int(config.system.WRITER_BATCH_SIZE)
+    repair_trailing_fragment(output_path)
     with open(output_path, "a") as fout:
         pending = 0
 
@@ -162,6 +168,24 @@ def worker_pool(
                 fout.flush()
                 pending = 0
 
+        def write_chunk(items) -> None:
+            """
+            Write several items as one chunk: their lines in one ``write`` call, then flush, so the chunk reaches the
+            file whole (a kill before the call leaves none of it; the loader skips a cut-off last line).
+            :param items: The pushed items, in order.
+            """
+            nonlocal pending
+            records = [effective_worker_fn(item) for item in items]
+            buf = io.StringIO()
+            for record in records:
+                writer_fn(record, buf)
+            fout.write(buf.getvalue())
+            fout.flush()
+            pending = 0
+            for record in records:
+                report_result(record)
+
+        push.write_chunk = write_chunk
         yield push
 
 
@@ -388,6 +412,7 @@ def load_seen_trajectories_for_search(output_path: str, shard_id: str) -> Dict[s
                 carryover.append(rec)
     if carryover:
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        repair_trailing_fragment(output_path)             # not glued onto a torn last line (R102 #15)
         with open(output_path, "a") as fout:
             for rec in carryover:
                 fout.write(json.dumps(rec) + "\n")
