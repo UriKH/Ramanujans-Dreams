@@ -146,7 +146,7 @@ class TestBatched:
         land = Landscape(geom, peak=[1, 2, 2])
         _install(monkeypatch, land)
         _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[6, 0, 1]])
-        _cfg(monkeypatch, SPSA_BATCH_SIZE=6, SPSA_WALK_BUDGET=60)
+        _cfg(monkeypatch, SPSA_BATCH_SIZE=6, SPSA_WALK_BUDGET=60, SPSA_POLISH=0)   # the search's own batches
         _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         multi = [b for b in land.batches if b > 1]
         assert len(multi) >= 3
@@ -199,9 +199,23 @@ class TestBatched:
         _install(monkeypatch, land)
         _reservoir(monkeypatch, list(cmf3.matrices.keys()),
                    [[7, 0, 1], [0, 7, 1], [1, 0, 7], [5, 5, 1], [1, 5, 5], [5, 1, 5]])
-        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6)
+        # polish walks come on top of the budget; written for the 'momentum' update (the default until R88's ridge)
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6, SPSA_POLISH=0, SPSA_BATCHED_UPDATE="momentum")
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         assert len(land.rays) <= 40 + 6 + 2 * geom.d_flat
+        assert m.diagnostics["end"] == "walk_budget"
+
+    def test_walk_budget_stops_a_ridge_run(self, shard3, cmf3, monkeypatch):
+        """The same budget with the default 'ridge' update: the run's own clock (distinct flatland rays) stays
+        within the budget plus one batch plus one ±1 certificate."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=[1, 2, 2], width=0.02)
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()),
+                   [[7, 0, 1], [0, 7, 1], [1, 0, 7], [5, 5, 1], [1, 5, 5], [5, 1, 5]])
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6, SPSA_POLISH=0, SPSA_BATCHED_UPDATE="ridge")
+        m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert m.diagnostics["walks"] <= 40 + 6 + 2 * geom.d_flat
         assert m.diagnostics["end"] == "walk_budget"
 
     def test_restarts_from_stored_rows_best_first_then_reservoir(self, shard3, cmf3, monkeypatch):

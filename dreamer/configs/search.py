@@ -708,6 +708,14 @@ class SearchConfig(Configurable):
         default=2,
         metadata={"description": "Batched SPSA: kick batches after a local search, before the next seed. A kick batch walks SPSA_BATCH_SIZE other rational approximations of the best direction: its primitive ray p scaled to a random length uniform in [SPSA_KICK_LO x |p|, SEARCH_MAX_TRAJ_LEN] and rounded (plus SPSA_KICK_MOVES random ±1 moves), and starts a local search from the best identified one, even when it is worse. On the kite the best rays lie on a narrow ridge that ±1 moves cannot follow (R87); other approximations of the best direction land on other ridge points. The count is reset whenever a local search raised the best δ. 0 = no kicks."},
     )
+    SPSA_POLISH: int = field(
+        default=3,
+        metadata={"description": "Batched SPSA: after the run, steepest-ascent polish of the best ray over every move that changes 1..SPSA_POLISH flatland coordinates by ±1 (d = 6: 12 single moves + 60 pairs + 160 triples per round). The ±1 certificate and the micro-climb only try single-coordinate moves and cannot see a better ray 2–3 coordinates away. Its walks come on top of SPSA_WALK_BUDGET and count in the run's walks (diagnostics polish_walks). Default 3 (R88, Zeus 5068966: it closed the ridge runs' 3–6e-4 gaps to the best known ray on 2F1 log 2 and kite ecfc). 0 = off."},
+    )
+    SPSA_POLISH_ROUNDS: int = field(
+        default=20,
+        metadata={"description": "Batched SPSA polish (SPSA_POLISH): most moves; each round walks the current ray's whole neighbourhood as one batch."},
+    )
     SPSA_KICK_LO: float = field(
         default=0.25,
         metadata={"description": "Batched SPSA: shortest kick length as a fraction of the best primitive ray's length (as ANNEAL_KICK_LO of the R87 SA schedule)."},
