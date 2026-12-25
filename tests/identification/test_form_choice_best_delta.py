@@ -280,3 +280,63 @@ class TestTunedCopy:
     def test_also_when_the_cache_offers_the_tuned_copy(self, tuned):
         r = pl.identify(tuned, sp.log(2), _settings(), cached_forms=[TUNED])
         assert r.reason == pl.Reason.IDENTIFIED and r.form == TOP
+
+
+def _cols(source, depth=100):
+    """The columns the consolidation pass stores for a row at fit depth ``depth`` (convergence depths, N−1, N, 1.25N)."""
+    depths = sorted({round(f * depth) for f in _settings().convergence_fractions} | {depth - 1, depth,
+                                                                                      round(1.25 * depth)})
+    return {d: pl.IntegerColumn.from_rationals(c) for d, c in source(depths).items()}
+
+
+class TestConsolidationTunedCopy:
+    """R106 (B): the shard consolidation pass (:func:`pipeline.choose_best_delta`) applies the tuned-copy rule of R97's
+    step 6: an offered form that holds the row's own form's digits on the held-out column (not below own − margin) is
+    that form tuned at N, not a better form; it never replaces the row's form by δ.  A form of a genuinely slower
+    level with the higher δ still does."""
+
+    def test_the_tuned_copy_is_not_offered_to_the_top_row(self, tuned):
+        r = pl.choose_best_delta(_cols(tuned), [TUNED], sp.log(2), _settings(), 100, own=TOP)
+        assert r.reason != pl.Reason.IDENTIFIED and r.form is None
+
+    def test_without_the_own_form_nothing_changes(self, tuned):
+        """No own form given (other callers): the plain highest δ, the tuned copy included."""
+        r = pl.choose_best_delta(_cols(tuned), [TUNED], sp.log(2), _settings(), 100)
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == TUNED
+
+    def test_a_slower_level_with_the_better_delta_is_still_taken(self, planted):
+        """Own form A (5 digits/step, δ ≈ −0.28); offered B (3 digits/step, δ ≈ 0) holds far fewer held-out digits."""
+        r = pl.choose_best_delta(_cols(planted), [SLOW], sp.log(2), _settings(), 100, own=FAST)
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == SLOW and r.delta > -0.01
+
+    def test_consolidate_row_keeps_the_top_form(self, tuned, tmp_path):
+        """The pass end to end on one row file: the TOP row offered TUNED gets no patch; offered SLOW-like forms are
+        covered above.  Before R106 (B) it was patched to TUNED (δ −0.2852 → −0.2824)."""
+        import pickle
+        from dreamer.search.searchers import shard_consolidation as sc
+        cols = _cols(tuned)
+        own = pl.choose_best_delta(cols, [TOP], sp.log(2), _settings(), 100)
+        assert own.form == TOP
+        rec = {"trajectory_id": "t", "constant": "log2", "fit_depth": 100,
+               "form": [list(TOP[0]), list(TOP[1])], "delta": own.delta,
+               "columns": {d: (list(c.a), c.denominator) for d, c in cols.items()}, "settings": _settings(),
+               "unit_levels": None, "dependences": None}
+        path = tmp_path / "t__log2.pkl"
+        path.write_bytes(pickle.dumps(rec))
+        table = {"log2": ([sc._canon(TUNED), sc._canon(TOP)], sp.log(2))}
+        assert sc._consolidate_row((str(path), table, (sc._canon(TOP), float(own.delta)))) is None
+
+    def test_consolidate_row_takes_the_slower_level(self, planted, tmp_path):
+        import pickle
+        from dreamer.search.searchers import shard_consolidation as sc
+        cols = _cols(planted)
+        own = pl.choose_best_delta(cols, [FAST], sp.log(2), _settings(), 100)
+        rec = {"trajectory_id": "t", "constant": "log2", "fit_depth": 100,
+               "form": [list(FAST[0]), list(FAST[1])], "delta": own.delta,
+               "columns": {d: (list(c.a), c.denominator) for d, c in cols.items()}, "settings": _settings(),
+               "unit_levels": None, "dependences": None}
+        path = tmp_path / "t__log2.pkl"
+        path.write_bytes(pickle.dumps(rec))
+        table = {"log2": ([sc._canon(SLOW), sc._canon(FAST)], sp.log(2))}
+        patch = sc._consolidate_row((str(path), table, (sc._canon(FAST), float(own.delta))))
+        assert patch is not None and patch["delta"] > -0.01
