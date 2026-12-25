@@ -240,7 +240,7 @@ How RD treats a seed:
 |----------|--------|-------------|
 | `SearcherModV1` | "hedgehog": sample many directions in each shard | The default; broad coverage. |
 | `SimulatedAnnealingMod` | simulated annealing over directions | Climbing δ in large shards; runs several shards at once. |
-| `HybridSPSAMod` | stochastic gradient (batched SPSA with restarts; `SPSA_MODE='classic'` = SPSA + Adam) | High-dimensional shards. |
+| `HybridSPSAMod` | stochastic gradient (batched SPSA with restarts, line search along the δ-ridge of the best rays, `SPSA_BATCHED_UPDATE='ridge'`; `SPSA_MODE='classic'` = SPSA + Adam) | The recommended climber (R88): on real walks it reached the best δ more often than `SimulatedAnnealingMod` at about 2.5× less compute. |
 | `GeneticSearchModV2` | genetic algorithm | An alternative climber. |
 | `SmallAngleSearchMod`, `GradientAscentMod` | — | Deprecated; kept for old runs. |
 
@@ -566,7 +566,7 @@ pFq([zeta(3), pi_squared], 3, 2, 1)
 including a seed inside a wall with its shard ray.
 
 **A large CMF (₆F₅, ₈F₇, Meijer G).** Keep `STRATEGY='heuristic'`, set `IGNORE_DUPLICATE_SEARCHABLES=True`, export the
-CMFs (`EXPORT_CMFS`) so later runs skip extraction, and prefer `SimulatedAnnealingMod` or `HybridSPSAMod` to the
+CMFs (`EXPORT_CMFS`) so later runs skip extraction, and prefer `HybridSPSAMod` (or `SimulatedAnnealingMod`) to the
 hedgehog searcher. Run it on a cluster.
 
 **Directions with a fixed ratio.** `extraction={'TRAJECTORY_CONSTRAINTS': {'x0': 12, 'y1': 28}}` keeps only directions

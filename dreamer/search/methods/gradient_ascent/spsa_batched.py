@@ -28,8 +28,9 @@ so the search works at the seed's resolution — short rays are cheap to walk an
 smallest radius the resolution is doubled (``z → 2z``, finer angular steps, as SA's doubling) while the length stays
 within ``SEARCH_MAX_TRAJ_LEN``; at the finest resolution the shared ±1 hill-climb certifies the local maximum and
 the search **restarts** from the next seed: the shard's stored identified rows (usually the analysis stage's), best
-δ first, then ``SPSA_RESTART_RESERVOIR`` sampler trajectories (shortest first), skipping rays already visited.  The run
-ends when ``SPSA_WALK_BUDGET`` distinct rays were walked (checked between steps) or the seeds run out.
+δ first, then ``SPSA_RESTART_RESERVOIR`` sampler trajectories (shortest first, walked one batch at a time, best δ of a
+batch first), skipping rays already visited.  The run ends when ``SPSA_WALK_BUDGET`` distinct rays were walked
+(checked between steps; the reservoir's batches are on the same clock, :class:`WalkClock`) or the seeds run out.
 
 Every evaluation goes through :func:`evaluate_batch` / :func:`evaluate_in_flatland` (walk cache, sink, Tier-1 rows),
 so revisiting a ray costs no walk and every walked ray is written, exactly as in the other methods.
@@ -67,9 +68,11 @@ class BatchedResult:
     seeds: List[List[int]] = field(default_factory=list)
     #: One entry per local search: seed δ, δ at its certified local maximum, walks used so far, final length.
     local_maxima: List[dict] = field(default_factory=list)
+    #: Distinct rays the final polish (SPSA_POLISH) asked for; they are included in ``walks``.
+    polish_walks: int = 0
 
 
-class _Walks:
+class WalkClock:
     """Distinct primitive rays requested by the run (the walk-budget clock; a revisit is free)."""
 
     def __init__(self, geom: FlatlandGeometry):
@@ -167,6 +170,7 @@ def batched_spsa_ascent(
     pool=None,
     label: str = "",
     on_step: Optional[Callable[[int, float], None]] = None,
+    walks: Optional["WalkClock"] = None,
 ) -> BatchedResult:
     """
     Run the batched SPSA ascent with restarts over *seeds* (see the module docstring).
@@ -181,6 +185,8 @@ def batched_spsa_ascent(
     :param pool: The shard's eval pool (``None``: serial; the batches are the same).
     :param label: ``"shard …, constant …"`` for the log lines.
     :param on_step: Optional callback ``(walks, best δ)`` after every step (progress).
+    :param walks: The walk-budget clock (``SPSA_WALK_BUDGET``); pass the one the *seeds* iterator adds its own walks
+        to (the reservoir's restart batches), so every ray the run walks is on it. ``None`` = a private clock.
     :return: :class:`BatchedResult` (best ray over all restarts, counters, end reason).
     """
     cfg = search_config
@@ -193,12 +199,15 @@ def batched_spsa_ascent(
     update = cfg.SPSA_BATCHED_UPDATE
     if update not in BATCHED_UPDATES:
         raise ValueError(f"SPSA_BATCHED_UPDATE must be one of {BATCHED_UPDATES}, got {update!r}")
+    polish_order = int(cfg.SPSA_POLISH)
+    if polish_order not in POLISH_ORDERS:
+        raise ValueError(f"SPSA_POLISH must be one of {POLISH_ORDERS}, got {polish_order!r}")
     ridge_top = max(2, int(cfg.SPSA_RIDGE_TOP))
     top: List[Tuple[float, tuple, np.ndarray]] = []      # (δ, ray key, unit direction) of the best rays so far
     patience = max(1, int(cfg.SPSA_PATIENCE))
     max_steps = int(cfg.SPSA_MAX_STEPS)
     d = geom.d_flat
-    walks = _Walks(geom)
+    walks = WalkClock(geom) if walks is None else walks
     res = BatchedResult()
     if visited is None:
         visited = set()
@@ -447,5 +456,90 @@ def batched_spsa_ascent(
         Logger(f"Batched SPSA local maximum — {label}: δ={cur:.6g} after {len(walks)} walks.",
                Logger.Levels.debug).log()
 
+    if polish_order >= 1 and res.best_z is not None:
+        before = len(walks)
+        z_pol, d_pol, _ = polish(res.best_z, res.best_delta, evaluate=evaluate, geom=geom, max_norm=max_norm,
+                                 norm=norm_name, order=polish_order, threshold=thr,
+                                 rounds=int(cfg.SPSA_POLISH_ROUNDS))
+        note(z_pol, d_pol)
+        res.polish_walks = len(walks) - before
+
     res.walks = len(walks)
     return res
+
+
+#: SPSA_POLISH values: 0 = off, k = moves changing up to k flatland coordinates by ±1.
+POLISH_ORDERS = (0, 1, 2, 3)
+
+
+def polish_moves(d: int, order: int) -> List[np.ndarray]:
+    """
+    The integer moves of a polish neighbourhood: every vector of ``{−1, 0, 1}^d`` with 1 to *order* non-zero
+    coordinates (``2d`` single moves, ``4·C(d,2)`` pairs, ``8·C(d,3)`` triples).
+
+    :param d: Flatland dimension.
+    :param order: Most coordinates changed by one move.
+    :return: The moves, fewest coordinates first.
+    """
+    from itertools import combinations, product
+    out = []
+    for k in range(1, order + 1):
+        for idx in combinations(range(d), k):
+            for signs in product((1, -1), repeat=k):
+                mv = np.zeros(d, dtype=np.int64)
+                mv[list(idx)] = signs
+                out.append(mv)
+    return out
+
+
+def polish(z: np.ndarray, delta: float, *, evaluate: Callable[[List[np.ndarray]], List[Tuple[float, bool]]],
+           geom: FlatlandGeometry, max_norm: float, norm: str, order: int, threshold: float,
+           rounds: int = 20) -> Tuple[np.ndarray, float, int]:
+    """
+    Steepest-ascent polish of a ray in the 1..*order*-coordinate ±1 neighbourhood (``SPSA_POLISH``).
+
+    The ±1 certificate of a local search (and the micro-climb after the search) only tries single-coordinate moves;
+    the best ray of a basin can be 2–3 coordinates away from a certified ±1 maximum (R88, Zeus 5068966 real walks:
+    2F1 log 2 (−8,−7,−14) δ 0.34747 → (−7,−6,−14) δ 0.34809; kite ecfc (2,3,7,−7,−3,1) δ 0.16205 →
+    (2,3,6,−8,−2,1) δ 0.16209; 3F2 π/√3 (7,12,2,2,21) δ 0.26705 → (7,12,1,1,21) δ 0.26734). Every round walks the whole neighbourhood of the current vector as one batch, inside
+    the cone and within the length cap, skipping rays already asked for, and moves to the best identified ray if it
+    beats the current δ by more than *threshold*; at most *rounds* moves.
+
+    :param z: Integer flatland vector to polish.
+    :param delta: Its δ.
+    :param evaluate: Batch evaluator ``list of z -> list of (δ, identified)``.
+    :param geom: Flatland geometry (cone, lengths, ray keys).
+    :param max_norm: Length cap (``SEARCH_MAX_TRAJ_LEN``).
+    :param norm: Length norm (``SEARCH_TRAJ_NORM``).
+    :param order: Most coordinates changed by one move (0–3; 0 = no polish).
+    :param threshold: Improvement needed to move.
+    :param rounds: Most moves.
+    :return: ``(z, δ, distinct rays asked for)``.
+    """
+    z = np.asarray(z, dtype=np.int64)
+    if order < 1:
+        return z, float(delta), 0
+    moves = np.asarray(polish_moves(geom.d_flat, order), dtype=np.int64)
+    asked = {primitive_ray_key(z, geom)}
+    n_asked = 0
+    for _ in range(max(0, int(rounds))):
+        cand = z[None, :] + moves
+        keep = geom.is_inside_many(cand) & (geom.traj_norm_many(cand, norm) <= max_norm)
+        batch = []
+        for v in cand[np.nonzero(keep)[0]]:
+            k = primitive_ray_key(v, geom)
+            if k not in asked:
+                asked.add(k)
+                batch.append(v)
+        if not batch:
+            break
+        n_asked += len(batch)
+        out = evaluate(batch)
+        best_i, best_v = None, float(delta) + threshold
+        for i, (dlt, ident) in enumerate(out):
+            if ident and np.isfinite(dlt) and dlt > best_v:
+                best_i, best_v = i, float(dlt)
+        if best_i is None:
+            break
+        z, delta = batch[best_i], best_v
+    return z, float(delta), n_asked

@@ -146,7 +146,7 @@ class TestBatched:
         land = Landscape(geom, peak=[1, 2, 2])
         _install(monkeypatch, land)
         _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[6, 0, 1]])
-        _cfg(monkeypatch, SPSA_BATCH_SIZE=6, SPSA_WALK_BUDGET=60)
+        _cfg(monkeypatch, SPSA_BATCH_SIZE=6, SPSA_WALK_BUDGET=60, SPSA_POLISH=0)   # the search's own batches
         _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         multi = [b for b in land.batches if b > 1]
         assert len(multi) >= 3
@@ -199,9 +199,25 @@ class TestBatched:
         _install(monkeypatch, land)
         _reservoir(monkeypatch, list(cmf3.matrices.keys()),
                    [[7, 0, 1], [0, 7, 1], [1, 0, 7], [5, 5, 1], [1, 5, 5], [5, 1, 5]])
-        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6)
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6, SPSA_POLISH=0)   # polish walks come on top
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         assert len(land.rays) <= 40 + 6 + 2 * geom.d_flat
+        assert m.diagnostics["end"] == "walk_budget"
+
+    @pytest.mark.parametrize("update", ["momentum", "ridge"])
+    def test_reservoir_walks_count_on_the_budget_clock(self, update, shard3, cmf3, monkeypatch):
+        """Every ray the run walks, the reservoir's restart batches included, is on the walk-budget clock: the
+        reported walks equal the distinct rays walked (audit 2026-12-25: reservoir batches were walked outside
+        the clock), and the reservoir draws no batch once the budget is used up."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=[1, 2, 2], width=0.02)
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()),
+                   [[7, 0, 1], [0, 7, 1], [1, 0, 7], [5, 5, 1], [1, 5, 5], [5, 1, 5], [3, 1, 1], [1, 3, 1],
+                    [1, 1, 3], [4, 1, 2], [2, 1, 4], [1, 4, 2], [2, 4, 1], [4, 2, 1], [1, 2, 4]])
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=40, SPSA_BATCH_SIZE=6, SPSA_POLISH=0, SPSA_BATCHED_UPDATE=update)
+        m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert m.diagnostics["walks"] == len(land.rays)
         assert m.diagnostics["end"] == "walk_budget"
 
     def test_restarts_from_stored_rows_best_first_then_reservoir(self, shard3, cmf3, monkeypatch):
@@ -298,6 +314,28 @@ class TestBatchedUpdate:
         _cfg(monkeypatch, SPSA_WALK_BUDGET=300, SPSA_BATCHED_UPDATE=update)
         m = _run(HybridSPSASearch(shard3, e, use_LIReC=False))
         assert _angle(_real(geom, m.best_trajectory), [2, 3, 4]) < 0.05
+
+    def test_ridge_is_the_default_update(self):
+        """R88 (user 2026-12-25: "make ridge SPSA the default"): the shipped default of SPSA_BATCHED_UPDATE is 'ridge'
+        (Zeus 5068966: ridge 18/22 best-δ hits vs SA R87 17/22, at ~2.5x less compute)."""
+        from dataclasses import fields
+        default = {f.name: f.default for f in fields(type(search_config))}["SPSA_BATCHED_UPDATE"]
+        assert default == "ridge"
+        assert search_config.SPSA_BATCHED_UPDATE == "ridge"
+
+    def test_default_run_follows_the_ridge(self, shard3, cmf3, monkeypatch):
+        """A run that does not set SPSA_BATCHED_UPDATE forms its line-search direction from the ridge of the best
+        rays."""
+        geom = FlatlandGeometry(shard3)
+        land = Landscape(geom, peak=geom.to_flatland(Position(dict(zip(geom.symbols, [2, 3, 4])))))
+        _install(monkeypatch, land)
+        _reservoir(monkeypatch, list(cmf3.matrices.keys()), [[7, 0, 1]])
+        calls = []
+        orig = sb.ridge_direction
+        monkeypatch.setattr(sb, "ridge_direction", lambda units: calls.append(1) or orig(units))
+        _cfg(monkeypatch, SPSA_WALK_BUDGET=120)
+        _run(HybridSPSASearch(shard3, e, use_LIReC=False))
+        assert calls
 
     def test_adam_update_goes_through_adam(self, shard3, cmf3, monkeypatch):
         """'adam' feeds the averaged gradient to the Adam optimizer (β1, β2, ε of the classic settings)."""

@@ -689,8 +689,8 @@ class SearchConfig(Configurable):
         metadata={"description": "Batched SPSA: weight of the previous search direction when the new normalised gradient is averaged in (0 = the latest gradient only)."},
     )
     SPSA_BATCHED_UPDATE: str = field(
-        default="momentum",
-        metadata={"description": "Batched SPSA: how the line-search direction is formed from the averaged SPSA gradient. 'momentum' = normalised gradients averaged with weight SPSA_MOMENTUM; 'adam' = the gradient through Adam (SPSA_BETA1, SPSA_BETA2, SPSA_EPSILON), only its direction used, the step length staying the line search's radii in lattice pixels (1/|z|), so the first step cannot jump ~1 rad as in the classic loop; 'ridge' = the principal direction of the SPSA_RIDGE_TOP best rays found so far (a δ-ridge), searched both ways, falling back to 'momentum' until two such rays exist."},
+        default="ridge",
+        metadata={"description": "Batched SPSA: how the line-search direction is formed from the averaged SPSA gradient. 'momentum' = normalised gradients averaged with weight SPSA_MOMENTUM; 'adam' = the gradient through Adam (SPSA_BETA1, SPSA_BETA2, SPSA_EPSILON), only its direction used, the step length staying the line search's radii in lattice pixels (1/|z|), so the first step cannot jump ~1 rad as in the classic loop; 'ridge' = the principal direction of the SPSA_RIDGE_TOP best rays found so far (a δ-ridge), searched both ways, falling back to 'momentum' until two such rays exist. Default 'ridge' (R88, user 2026-12-25; Zeus 5068966 real walks, kite 4 shards x 3 seeds + 5 families x 2 seeds: ridge reached the best δ found (tol 1e-3) in 18/22 runs at ~3500 core-s per run, SA (R87 schedule, 2400 walks) in 17/22 at ~8700)."},
     )
     SPSA_RIDGE_TOP: int = field(
         default=5,
@@ -702,11 +702,19 @@ class SearchConfig(Configurable):
     )
     SPSA_WALK_BUDGET: int = field(
         default=1200,
-        metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
+        metadata={"description": "Batched SPSA: distinct rays walked per shard and constant (revisits are free), the reservoir's restart batches included (no restart batch is drawn once the budget is used up). Checked between steps, so a run may end up to one batch plus a ±1 certificate over it. 0 = no budget (ends when the seeds run out)."},
     )
     SPSA_KICKS: int = field(
         default=2,
         metadata={"description": "Batched SPSA: kick batches after a local search, before the next seed. A kick batch walks SPSA_BATCH_SIZE other rational approximations of the best direction: its primitive ray p scaled to a random length uniform in [SPSA_KICK_LO x |p|, SEARCH_MAX_TRAJ_LEN] and rounded (plus SPSA_KICK_MOVES random ±1 moves), and starts a local search from the best identified one, even when it is worse. On the kite the best rays lie on a narrow ridge that ±1 moves cannot follow (R87); other approximations of the best direction land on other ridge points. The count is reset whenever a local search raised the best δ. 0 = no kicks."},
+    )
+    SPSA_POLISH: int = field(
+        default=3,
+        metadata={"description": "Batched SPSA: after the run, steepest-ascent polish of the best ray over every move that changes 1..SPSA_POLISH flatland coordinates by ±1 (d = 6: 12 single moves + 60 pairs + 160 triples per round). The ±1 certificate and the micro-climb only try single-coordinate moves and cannot see a better ray 2–3 coordinates away. Its walks come on top of SPSA_WALK_BUDGET and count in the run's walks (diagnostics polish_walks). Default 3 (R88, Zeus 5068966: it closed the ridge runs' 0.4–6e-4 gaps to the best known ray on 2F1 log 2, 3F2 π/√3 and kite ecfc in 42–261 walks; a gap to a different peak, 3F2 log 3/2, it cannot close). 0 = off."},
+    )
+    SPSA_POLISH_ROUNDS: int = field(
+        default=20,
+        metadata={"description": "Batched SPSA polish (SPSA_POLISH): most moves; each round walks the current ray's whole neighbourhood as one batch."},
     )
     SPSA_KICK_LO: float = field(
         default=0.25,
