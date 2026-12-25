@@ -32,7 +32,8 @@ from dreamer.utils.storage.optimization_objectives import (
     record_raw_value,
     score_record,
 )
-from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
+from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids, tier1_row_fresh_in_shard
+from dreamer.utils.multi_processing import SLIM_VALUE_CHARS, load_seen_trajectories
 from dreamer.utils.types import CMFData
 from dreamer.utils.logger import Logger
 from dreamer.utils.constants.constant import Constant
@@ -92,18 +93,40 @@ class System:
 
     def run(self, constants: Optional[List[str | Constant] | str | Constant] = None):
         """
-        Run the whole pipeline for the given constants, inside the live run monitor (``monitor.ENABLED``). Sets a
-        fresh ``system.RUN_ID`` first.
+        Run the whole pipeline for the given constants, inside the live run monitor (``monitor.ENABLED``). Uses
+        ``system.RUN_ID`` when it is set (resuming a ``REUSE_POLICY='recompute'`` run), else draws a fresh one for
+        this run only (reset to None afterwards); the run id is logged at the start.
         :param constants: A constant or constant name, or a list of them; when empty or None, the names in
             ``system.CONSTANTS`` are used.
+        :raises ValueError: When a constant name is not registered, or a setting is out of range (checked first,
+            before any stage: ``config.validate``).
+        """
+        from dreamer.configs import config as _config
+        for warning in _config.validate():
+            Logger(warning, Logger.Levels.warning).log()
+        Logger.start_run()
+        # Run id: REUSE_POLICY='recompute' uses it to ignore earlier runs' rows (it is part of every
+        # attribute fingerprint under that policy). A user-set id is kept, so a crashed 'recompute'
+        # run resumes by setting the same RUN_ID; a drawn id is cleared after the run, so the next
+        # run in this process draws its own.
+        import uuid
+        drawn = not sys_config.RUN_ID
+        if drawn:
+            sys_config.RUN_ID = uuid.uuid4().hex[:12]
+        Logger(f"RUN_ID {sys_config.RUN_ID} ({'drawn' if drawn else 'set by the user'}; "
+               f"REUSE_POLICY={sys_config.REUSE_POLICY!r})", Logger.Levels.info).log()
+        try:
+            self.__run_monitored(constants)
+        finally:
+            if drawn:
+                sys_config.RUN_ID = None
+
+    def __run_monitored(self, constants: Optional[List[str | Constant] | str | Constant]):
+        """
+        Validate the constants and run the pipeline inside the live run monitor (body of :meth:`run`).
+        :param constants: As in :meth:`run`.
         :raises ValueError: When a constant name is not registered.
         """
-        Logger.start_run()
-        # Fresh run id: REUSE_POLICY='recompute' uses it to ignore earlier runs'
-        # rows (it is part of every attribute fingerprint under that policy).
-        import uuid
-        sys_config.RUN_ID = uuid.uuid4().hex[:12]
-
         constants: List[Constant] = self.__validate_constants(constants)
 
         # The live run monitor (monitor.ENABLED): event log, progress, resources,
@@ -323,6 +346,7 @@ class System:
             # didn't pass the identification threshold and so don't make it
             # into priorities.  We want all of them in the summary.
             this_run_shards: Dict[str, Set[str]] = defaultdict(set)
+            shard_by_id: Dict[str, Searchable] = {}
             for const, shards in shard_dict.items():
                 for shard in shards:
                     try:
@@ -334,6 +358,7 @@ class System:
                         ).log()
                         continue
                     this_run_shards[const.name].add(shard_id)
+                    shard_by_id[shard_id] = shard
             # Always pass the dict (even if empty) so the summary is scoped
             # to this run's shards only and never shows orphan JSONLs from
             # earlier runs.  An empty dict means "extraction found nothing."
@@ -341,6 +366,8 @@ class System:
                 search_results_root=sys_config.EXPORT_SEARCH_RESULTS,
                 export_cmfs_root=sys_config.EXPORT_CMFS,
                 this_run_shards=dict(this_run_shards),
+                # Only rows that hold under the current Tier-1 settings (R92 item 9).
+                row_fresh=lambda sid, rec: sid in shard_by_id and tier1_row_fresh_in_shard(rec, shard_by_id[sid]),
             )
             if summary_path:
                 Logger(
@@ -494,6 +521,9 @@ class System:
         :param relevant_cmf_names: Per-constant set of allowed cmf_name values, or None for all.
         :return: Mapping from constant to ordered shard list.
         """
+        # The module, not the function: looked up at call time, as reconstruct_shard_from_dto does (patchable).
+        from dreamer.extraction import extractor as extractor_mod
+
         prio_path = sys_config.EXPORT_ANALYSIS_PRIORITIES
         export_root = sys_config.EXPORT_CMFS
 
@@ -545,10 +575,13 @@ class System:
                     continue
 
                 dtos = read_shard_records(export_root, cmf_name)
+                hps = None  # the CMF's hyperplanes, derived once for all its wanted shards (R104)
                 for dto in dtos:
                     if dto.shard_id not in shard_ids_wanted:
                         continue
-                    shard = reconstruct_shard_from_dto(dto, cmf_data, [const])
+                    if hps is None:
+                        hps = extractor_mod.extract_cmf_hyperplanes(cmf_data)
+                    shard = reconstruct_shard_from_dto(dto, cmf_data, [const], hps)
                     if shard is not None:
                         spaces.append(shard)
 
@@ -635,37 +668,17 @@ class System:
         objective_name = sys_config.OPTIMIZATION_OBJECTIVE
         label = objective_display_label(objective_name)
         for const in priorities.keys():
-            run_shard_ids: Set[str] = {
-                derive_cmf_and_shard_ids(s)[1] for s in priorities.get(const, [])
+            run_shards: Dict[str, Searchable] = {
+                derive_cmf_and_shard_ids(s)[1]: s for s in priorities.get(const, [])
             }
-            best_record, best_value = self.__best_trajectory_record(
-                const, run_shard_ids, objective_name
-            )
-            if best_record is None:
+            message = self.__best_message(const, run_shards, objective_name, label)
+            if message is None:
                 Logger(
                     f'No trajectory results found for "{const.name}"',
                     Logger.Levels.warning,
                 ).log()
                 continue
-
-            # δ is always meaningful (the irrationality measure); when optimising a
-            # different objective, report both the objective value and δ.
-            extra = ""
-            if objective_name != "delta":
-                # Records are flat per-(trajectory, constant): δ is the scalar
-                # ``delta`` column on this constant's row (not a nested dict).
-                # A joint target has no scalar δ (stored as -inf): skip the line.
-                delta_val = best_record.get("delta")
-                if delta_val is not None and math.isfinite(float(delta_val)):
-                    extra = f"\n* δ:             {float(delta_val):.6f}"
-            Logger(
-                f'Best {label} for "{const.name}" is {best_value:.6f}\n'
-                f'* Trajectory id: {best_record["trajectory_id"]}\n'
-                f'* Start:         {tuple(best_record["start_point"])}\n'
-                f'* Direction:     {tuple(best_record["direction"])}'
-                f'{extra}',
-                Logger.Levels.info,
-            ).log()
+            Logger(message, Logger.Levels.info).log()
 
         # delete temp directory
         if sys_config.EXPORT_SEARCH_RESULTS.split('.')[-1] == sys_config.DEFAULT_DIR_SUFFIX:
@@ -676,10 +689,60 @@ class System:
                     pass
 
     @staticmethod
-    def __best_trajectory_record(const: Constant, shard_ids: Set[str], objective_name: str):
+    def __best_message(const: Constant, shards: Dict[str, Searchable], objective_name: str,
+                       label: str) -> Optional[str]:
+        """
+        The run's "Best <objective>" log message of *const* among this run's shards. With ``search.DEEP_REWALK`` on
+        (objective δ), the best is ranked only among the shards' deep re-walk picks, with the pick's shard's search
+        best next to it and the shards without a pick listed as not deep-checked
+        (:func:`~dreamer.search.searchers.deep_rewalk.run_headline`, user 2026-12-24: "yes", "I agree"); otherwise,
+        and when no shard has a deep pick, the message of the search best (:meth:`__best_trajectory_record`).
+        :param const: The constant.
+        :param shards: ``{shard_id: shard}`` searched for *const* in this run.
+        :param objective_name: ``system.OPTIMIZATION_OBJECTIVE``.
+        :param label: Its display label.
+        :return: The message, or None when no result was found.
+        """
+        from dreamer.search.searchers import deep_rewalk
+        if deep_rewalk.headline_active() and os.path.isdir(sys_config.EXPORT_SEARCH_RESULTS):
+            jsonl_ext = '.' + Formats.JSONL.value
+            rows = {sid: load_seen_trajectories(os.path.join(sys_config.EXPORT_SEARCH_RESULTS, sid + jsonl_ext),
+                                                omit_values_over=SLIM_VALUE_CHARS) for sid in sorted(shards)}
+            head = deep_rewalk.run_headline(
+                sys_config.EXPORT_SEARCH_RESULTS, rows, const.name,
+                row_ok=lambda sid, rec: tier1_row_fresh_in_shard(rec, shards[sid]))
+            if head is not None:
+                return deep_rewalk.format_headline_log(const.name, label, head)
+
+        best_record, best_value = System.__best_trajectory_record(const, shards, objective_name)
+        if best_record is None:
+            return None
+        # δ is always meaningful (the irrationality measure); when optimising a
+        # different objective, report both the objective value and δ.
+        extra = ""
+        if objective_name != "delta":
+            # Records are flat per-(trajectory, constant): δ is the scalar
+            # ``delta`` column on this constant's row (not a nested dict).
+            # A joint target has no scalar δ (stored as -inf): skip the line.
+            delta_val = best_record.get("delta")
+            if delta_val is not None and math.isfinite(float(delta_val)):
+                extra = f"\n* δ:             {float(delta_val):.6f}"
+        return (f'Best {label} for "{const.name}" is {best_value:.6f}\n'
+                f'* Trajectory id: {best_record["trajectory_id"]}\n'
+                f'* Start:         {tuple(best_record["start_point"])}\n'
+                f'* Direction:     {tuple(best_record["direction"])}'
+                f'{extra}')
+
+    @staticmethod
+    def __best_trajectory_record(const: Constant, shards: Dict[str, Searchable], objective_name: str):
         """
         Return the best record for *const* under *objective_name* among **this
         run's** searched shards, plus that objective's raw (display) value.
+
+        Rows are merged by ``(trajectory_id, constant)`` (later lines win: a re-walked ray's old line never counts)
+        and only rows fresh under the current Tier-1 settings count (:func:`tier1_row_fresh_in_shard`): a stored row
+        of older settings that this run did not re-walk is not a result of this run (R92 item 9). Only identified rows
+        count, as in the micro-climb.
 
         "Best" is the maximum **signed** objective score (via ``score_record``),
         so it is correct for both "larger is better" and "smaller is better"
@@ -691,7 +754,7 @@ class System:
         runs**, so scanning the whole directory would report a stale run's best.
 
         :param const: The constant whose rows are compared.
-        :param shard_ids: Ids of the shards searched for *const* in this run.
+        :param shards: ``{shard_id: shard}`` of the shards searched for *const* in this run.
         :param objective_name: Name of the optimisation objective (``system.OPTIMIZATION_OBJECTIVE``).
         :return: ``(record, raw value)``, or ``(None, None)`` when the dir is missing, no listed shard file
             exists, or no record carries a finite objective score for this constant.
@@ -704,21 +767,22 @@ class System:
         best_score: float = -float('inf')
         best_record = None
 
-        for shard_id in sorted(shard_ids):
+        for shard_id in sorted(shards):
             fpath = os.path.join(dir_path, f"{shard_id}{jsonl_ext}")
             if not os.path.isfile(fpath):
                 # Shard produced no JSONL (e.g. no trajectories searched).
                 continue
-            records = Importer.imprt(fpath)
-            for record in records:
+            merged = load_seen_trajectories(fpath, omit_values_over=SLIM_VALUE_CHARS)
+            for by_const in merged.values():
                 # Rows are per-(trajectory, constant); only this constant's rows.
-                if record.get("constant") != const.name:
+                record = by_const.get(const.name)
+                if record is None or not tier1_row_fresh_in_shard(record, shards[shard_id]):
                     continue
                 scored = score_record(record, objective_name)
                 if scored is None:
                     continue
-                score, _ = scored
-                if not math.isfinite(score):
+                score, identified = scored
+                if not identified or not math.isfinite(score):   # identified rows only, as the micro-climb
                     continue
                 if score > best_score:
                     best_score = score

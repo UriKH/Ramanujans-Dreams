@@ -7,7 +7,9 @@ Coverage:
     pass the run directory on to their pools; a shard whose search raises is reported
     and the others finish; a shard whose process dies is restarted at once (re-queued
     at the front, its eval pool starting at one worker) and only it is re-run; one that
-    keeps dying is given up after MAX_SHARD_ATTEMPTS, with the cause (exit code).
+    keeps dying is given up after MAX_SHARD_ATTEMPTS, with the cause (exit code); a SIGTERM to one shard process
+    (``SystemExit`` there) is that shard's death too, not the end of the run, while a ``SystemExit`` /
+    ``KeyboardInterrupt`` of the main process still ends it (R102 #14).
   - End to end: SimulatedAnnealingMod on all shards of a real 2F1 log(2) CMF writes
     byte-identical per-shard JSONL files sequentially and concurrently.
 """
@@ -127,6 +129,20 @@ def task_log_runs(sid, marker_dir):
     return task_report(sid, marker_dir)
 
 
+def task_sigterm(sid, marker_dir):
+    """'victim' gets SIGTERM (alone, e.g. ``kill <shard pid>``) on its first run, 'stubborn' on every run."""
+    import signal
+    import time
+    with open(os.path.join(marker_dir, f"{sid}.runs"), "a") as f:
+        f.write(f"{time.time()} {config.system.POOL_SLOW_START}\n")
+    runs = sum(1 for _ in open(os.path.join(marker_dir, f"{sid}.runs")))
+    if sid == "stubborn" or (sid == "victim" and runs == 1):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(30)                       # interrupted by the SystemExit of the shard's SIGTERM handler
+    time.sleep(0.5)
+    return task_report(sid, marker_dir)
+
+
 def _runs(marker_dir, sid):
     path = os.path.join(marker_dir, f"{sid}.runs")
     return [line.split() for line in open(path)] if os.path.exists(path) else []
@@ -186,6 +202,33 @@ class TestRunShards:
         assert re.search(r"exit code (1|255)\b", out["poison"]), out["poison"]
 
 
+    def test_sigterm_to_one_shard_is_its_death_not_the_runs(self, tmp_path):
+        """A SIGTERM to one shard process ends only that attempt: it is restarted like a dead shard, given up after
+        MAX_SHARD_ATTEMPTS with SIGTERM as the cause, and run_shards returns every outcome (before: SystemExit(143)
+        escaped run_shards and ended the whole run without a summary)."""
+        import time
+        jobs = [(s, (s, str(tmp_path))) for s in ("victim", "stubborn", "other")]
+        t0 = time.monotonic()
+        out = sc.run_shards(task_sigterm, jobs, PLAN)
+        assert time.monotonic() - t0 < 25
+        assert out["victim"] == out["other"] == "ok", out
+        assert len(_runs(tmp_path, "victim")) == 2 and len(_runs(tmp_path, "other")) == 1
+        assert len(_runs(tmp_path, "stubborn")) == sc.MAX_SHARD_ATTEMPTS
+        assert out["stubborn"].startswith(f"failed: process died {sc.MAX_SHARD_ATTEMPTS} times (")
+        assert "SIGTERM" in out["stubborn"], out["stubborn"]
+
+    @pytest.mark.parametrize("signal_exc", [SystemExit(143), KeyboardInterrupt()])
+    def test_main_process_exit_still_ends_the_run(self, tmp_path, signal_exc):
+        """A SystemExit / KeyboardInterrupt raised in the main process (its own SIGTERM via runmon, Ctrl-C) while a
+        shard's result is handled is not taken for a shard's death: it ends run_shards."""
+        def on_done(_sid):
+            raise signal_exc
+
+        jobs = [(s, (s, str(tmp_path))) for s in ("a", "b")]
+        with pytest.raises(type(signal_exc)):
+            sc.run_shards(task_report, jobs, PLAN, on_done=on_done)
+
+
 # ---------------------------------------------------------------------------
 # End to end: identical rows sequentially and concurrently
 # ---------------------------------------------------------------------------
@@ -214,16 +257,24 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     monkeypatch.setattr(config.identification, "REQUIRED_DIGITS", 30)
 
     monkeypatch.setattr(config.search, "TIER2_ATTRIBUTES", ())
+    # A short SA of a fixed shape (6 accepted moves, legacy schedule): R87's 'target' default, even at a 24-ray budget,
+    # took 42-60 s here and timed out on CI.  Sequential == concurrent rows does not depend on the schedule (shards are
+    # independent); the target schedule's reproducibility is tested in tests/test_anneal_target_schedule.py.
+    from dreamer.configs.search import LEGACY_ANNEAL_SETTINGS
+    for knob, value in LEGACY_ANNEAL_SETTINGS.items():
+        monkeypatch.setattr(config.search, knob, value)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_ITERS", 6)
     monkeypatch.setattr(config.search, "ANNEAL_MAX_TOTAL_STEPS", 20)
     monkeypatch.setattr(config.search, "ENABLE_MICRO_HILL_CLIMB", True)
     monkeypatch.setattr(config.analysis, "STORE_TRAJECTORIES_SEPARATELY", False)
     monkeypatch.setattr(sys_config, "TOTAL_CORES", 4)
     texts = {}
-    for mode, k in (("sequential", 1), ("concurrent", 2)):
+    # Both micro-climb schedules write the micro-climb's rows in deterministic chunks (R91): byte-identical files.
+    for mode, k, schedule in (("sequential", 1, "async"), ("concurrent", 2, "async"), ("rounds", 2, "rounds")):
         out = tmp_path / mode
         monkeypatch.setattr(sys_config, "EXPORT_SEARCH_RESULTS", str(out))
         monkeypatch.setattr(config.search, "ANNEAL_CONCURRENT_SHARDS", k)
+        monkeypatch.setattr(config.search, "MICRO_CLIMB_SCHEDULE", schedule)
         l2, shards = _log2_shards(monkeypatch)
         shards = shards[:2]
         SimulatedAnnealingMod({l2: shards}, use_LIReC=True).execute()
@@ -231,3 +282,4 @@ def test_sa_module_rows_identical_sequential_and_concurrent(tmp_path, monkeypatc
     assert texts["sequential"], "no shard files written — test is vacuous"
     assert sum(t.count("\n") for t in texts["sequential"].values()) > 10
     assert texts["concurrent"] == texts["sequential"]
+    assert texts["rounds"] == texts["sequential"]

@@ -302,10 +302,13 @@ def append_dtos_jsonl(
     :param path: Destination JSONL file. Its parent directory must exist.
     :param dtos: Iterable of dataclass DTOs that expose ``to_json_line()``.
     :param id_field: Field name to dedup on (e.g. ``"cmf_id"``, ``"shard_id"``).
-    :return: Number of records actually appended (newcomers only).
+    :return: Number of records actually appended (newcomers only). A torn last line (a write cut by a killed process)
+        is cut first, so the first new record is not glued onto it (R102 #15).
     """
+    from dreamer.utils.multi_processing import repair_trailing_fragment
     existing = _load_existing_ids(path, id_field)
     written = 0
+    repair_trailing_fragment(path)
     with open(path, "a") as f:
         for dto in dtos:
             value = getattr(dto, id_field, None)
@@ -597,20 +600,24 @@ def reconstruct_shard_from_dto(
     dto: "ShardDTO",
     cmf_data,
     constants: List[Constant],
+    hyperplanes: Optional[list] = None,
 ) -> Optional[Shard]:
     """
     Reconstructs a live ``Shard`` object from a ``ShardDTO`` and its ``CMFData``.
     Hyperplanes are recomputed deterministically from the CMF (same logic as the extraction stage), so no separate
-    hyperplane serialisation is needed.
+    hyperplane serialisation is needed. They depend only on the CMF, so a caller rebuilding several shards of one
+    CMF derives them once and passes them in: the symbolic derivation can take seconds per call on a dense CMF
+    (R104: 81 kite shards took ~40 min on Zeus with one derivation each).
     :param dto: Cached shard record.
     :param cmf_data: The CMFData (CMF object + shift) produced by the corresponding formatter's ``.to_cmf()``.
     :param constants: Constants to associate with the reconstructed shard.
+    :param hyperplanes: ``extract_cmf_hyperplanes(cmf_data)`` when the caller already has it; None = derive it here.
     :return: The shard, or None when the encoding length does not match the current hyperplane count (stale
         cache from a changed CMF).
     """
     from dreamer.extraction.extractor import extract_cmf_hyperplanes
 
-    hps = extract_cmf_hyperplanes(cmf_data)
+    hps = hyperplanes if hyperplanes is not None else extract_cmf_hyperplanes(cmf_data)
     if len(hps) != len(dto.shard_encoding):
         return None  # stale — encoding doesn't match current hyperplane set
 
@@ -658,6 +665,7 @@ def load_shards_from_export(
         ``System``.
     :return: ``{constant: shards}``, only for constants with at least one shard.
     """
+    from dreamer.extraction.extractor import extract_cmf_hyperplanes
     from dreamer.loading.funcs.formatter import Formatter
     from dreamer.utils.logger import Logger
 
@@ -698,10 +706,13 @@ def load_shards_from_export(
             if not dtos:
                 continue
 
+            hps = None  # the CMF's hyperplanes, derived once for all its shards (R104)
             for dto in dtos:
                 if const.name not in (dto.found_constants or []):
                     continue  # not identified for this constant yet
-                shard = reconstruct_shard_from_dto(dto, cmf_data, [const])
+                if hps is None:
+                    hps = extract_cmf_hyperplanes(cmf_data)
+                shard = reconstruct_shard_from_dto(dto, cmf_data, [const], hps)
                 if shard is not None:
                     shards_for_const.append(shard)
 

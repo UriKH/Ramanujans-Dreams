@@ -28,8 +28,11 @@ genuinely-new walks (Case C), de-duplicating directions that share a primitive
 ray.  ``pool=None`` evaluates serially in-process.
 """
 
+import collections
 import json
 import multiprocessing as mp
+import os
+import time
 from multiprocessing import Pool
 from multiprocessing.managers import SyncManager
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -37,7 +40,9 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from dreamer.configs import config
 from dreamer.search.methods.flatland.evaluator import (
     active_objective,
+    emit_row,
     evaluate_in_flatland,
+    flatland_trajectory_id,
     flatland_trajectory_key,
 )
 from dreamer.utils.logger import Logger
@@ -91,7 +96,9 @@ def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
     :param workers: Per-method worker cap (see :func:`resolve_eval_workers`);
         the effective count is capped by the global core budget.  A resolved
         count ``<= 1`` returns ``None`` (serial in-process evaluation).
-    :return: A ready :class:`ResilientPool` (``multiprocessing.Pool``-like API), or ``None``.
+    :return: A ready :class:`ResilientPool` (``multiprocessing.Pool``-like API), or ``None``.  In a shard process
+        of an elastic concurrent run it borrows the spare cores of finished shards when its queue holds more walks
+        than it has workers (:mod:`dreamer.utils.elastic_cores`).
     """
     effective = resolve_eval_workers(workers)
     if effective <= 1:
@@ -103,6 +110,7 @@ def make_eval_pool(shard, start, workers: int) -> Optional[Pool]:
         on_death=_walk_death_result,
         max_tasks_per_child=getattr(config.system, "POOL_MAX_TASKS_PER_CHILD", None),
         name="eval pool",
+        elastic=True,
     )
 
 
@@ -168,7 +176,10 @@ class WalkPrefetcher:
     :func:`evaluate_batch` commits a parked walk exactly like a fresh one, at the
     moment (and in the order) it is requested, so the optimiser's decisions, the
     JSONL rows and the ``seen`` cache are the same as without speculation.
-    Speculation that is never requested is simply discarded.
+    Speculation that is never requested is discarded — also from the pool
+    (:func:`_discard`: ``ResilientPool`` would otherwise keep every unclaimed
+    task and its walk payload for the whole shard): when it is evicted, and,
+    through :meth:`discard_all`, when the method run ends.
 
     Capacity: walks are submitted only into **idle** workers — the pool's
     current worker limit minus *every* task in flight (the step's own walks and
@@ -278,6 +289,14 @@ class WalkPrefetcher:
         self._gen += 1
         self._evict()
 
+    def discard_all(self) -> None:
+        """
+        Discard every walk still held (finished or not): the optimiser's run is over, so none will be claimed.
+        """
+        for res, _gen in self._entries.values():
+            _discard(res)
+        self._entries.clear()
+
     def speculate(self, groups: Sequence[Sequence]) -> int:
         """
         Start walks of *groups* (in order, most likely first) in idle workers.
@@ -323,8 +342,26 @@ class WalkPrefetcher:
             if gen < self._gen - self.max_age and res.ready()
         ]
         for tid in stale:
-            del self._entries[tid]
+            _discard(self._entries.pop(tid)[0])
         self.stats["dropped"] += len(stale)
+        _discard_row_files(self.ctx, stale)
+
+
+def _discard_row_files(eval_ctx: dict, tids: Sequence[str]) -> None:
+    """
+    Remove the shard-consolidation row files of dropped speculative walks: the worker's ``build_trajectory_dtos``
+    wrote them, but their rows are never written (audit 2026-12-24 #5; the pass also skips row files without a base
+    row).  Only finished walks are dropped, so no worker writes such a file afterwards.
+    :param eval_ctx: The evaluation context (its ``shard_id`` and ``constant``).
+    :param tids: Trajectory ids of the dropped walks.
+    """
+    export = config.system.EXPORT_SEARCH_RESULTS
+    if not tids or not export or not getattr(config.search, "CONSOLIDATE_SHARD_FORMS", False):
+        return
+    from dreamer.search.searchers.shard_consolidation import discard_columns
+    out = os.path.join(export, f"{eval_ctx['shard_id']}.jsonl")
+    for tid in tids:
+        discard_columns(out, tid, eval_ctx["constant"].name)
 
 
 def evaluate_batch(
@@ -390,7 +427,6 @@ def evaluate_batch(
     shard = eval_ctx["shard"]
     start = eval_ctx["start"]
     constant = eval_ctx["constant"]
-    sink: Callable = eval_ctx["sink"]
     seen: dict = eval_ctx["seen_trajectories"]
     handler_cache: dict = eval_ctx["handler_cache"]
     cmf_id: str = eval_ctx["cmf_id"]
@@ -479,29 +515,7 @@ def evaluate_batch(
                         partial[i] = preview
                 _speculate(prefetcher, speculate, partial)
         for (tid, (direction, fp, idxs)), res in zip(group_items, walked):
-            if isinstance(res, WalkError):
-                Logger(
-                    f"Parallel walk failed — shard {shard_id}, "
-                    f"trajectory {tid[:8]}…: {res.message}",
-                    Logger.Levels.warning,
-                ).log()
-                for i in idxs:
-                    results[i] = (float("-inf"), False)
-                if stats is not None:
-                    stats.add("failed", len(idxs))
-                continue
-            matrix, vsym, dto = res
-            if stats is not None:
-                stats.walked(tid, cached_walk=False, ok=True)
-                stats.add("revisited", len(idxs) - 1)   # same ray in this batch
-            sink((matrix, vsym, dto))
-            record = json.loads(dto.to_json_line())
-            seen.setdefault(tid, {})[constant.name] = record
-            scored = score_record(record, objective_name)
-            if scored is None:
-                scored = (float("-inf"), bool(dto.identified))
-            elif stats is not None:
-                stats.note_score(scored[0])
+            scored = _commit_walk(eval_ctx, tid, res, len(idxs), objective_name)
             for i in idxs:
                 results[i] = scored
 
@@ -512,6 +526,237 @@ def evaluate_batch(
         _speculate(prefetcher, speculate, list(results))
 
     return [r if r is not None else (float("-inf"), False) for r in results]
+
+
+
+def _commit_walk(eval_ctx: dict, tid: str, res, n_requests: int, objective_name: str) -> Tuple[float, bool]:
+    """
+    Commit one finished pool walk exactly as the serial evaluator would: sink the row, cache it in ``seen``, count it.
+
+    Shared by :func:`evaluate_batch` and :class:`AsyncRayEvaluator`, so both commit a walk the same way.
+
+    :param eval_ctx: The evaluation context (``sink``, ``seen_trajectories``, ``constant``, ``shard_id``, ``stats``).
+    :param tid: Trajectory id of the walk.
+    :param res: The :func:`_pool_walk` payload ``(matrix, value_sympy, dto)`` or a :class:`WalkError`.
+    :param n_requests: How many requested directions share this walk (counted as ``revisited`` beyond the first,
+        or all as ``failed``).
+    :param objective_name: The active objective.
+    :return: ``(score, identified)``; ``(-inf, False)`` for a failed walk.
+    """
+    stats = eval_ctx.get("stats")
+    if isinstance(res, WalkError):
+        Logger(
+            f"Parallel walk failed — shard {eval_ctx['shard_id']}, "
+            f"trajectory {tid[:8]}…: {res.message}",
+            Logger.Levels.warning,
+        ).log()
+        if stats is not None:
+            stats.add("failed", n_requests)
+        return float("-inf"), False
+    matrix, vsym, dto = res
+    if stats is not None:
+        stats.walked(tid, cached_walk=False, ok=True)
+        stats.add("revisited", n_requests - 1)   # same ray requested again while it was walked
+    emit_row(eval_ctx["sink"], tid, (matrix, vsym, dto))
+    record = json.loads(dto.to_json_line())
+    eval_ctx["seen_trajectories"].setdefault(tid, {})[eval_ctx["constant"].name] = record
+    scored = score_record(record, objective_name)
+    if scored is None:
+        scored = (float("-inf"), bool(dto.identified))
+    elif stats is not None:
+        stats.note_score(scored[0])
+    return scored
+
+
+class AsyncRayEvaluator:
+    """
+    Evaluate single directions asynchronously on a shard's walk cache, walking each ray at most once.
+
+    The asynchronous micro-climb (``search.MICRO_CLIMB_SCHEDULE = 'async'``, R91) asks for one climb's candidates
+    and goes on with other climbs while the walks run.  :meth:`submit` resolves a direction at once when it can —
+    a fresh ``seen`` row (Case A), or a walk cached in ``handler_cache`` / no pool (in-process
+    :func:`evaluate_in_flatland`) — and otherwise starts its walk on the pool, **unless the same ray is already
+    walking**: then the request joins that walk (in-flight dedup), so two climbs asking for one ray concurrently
+    still walk it once.  :meth:`wait` blocks until at least one walk finishes and commits every finished walk
+    exactly as :func:`evaluate_batch` does (sink row, ``seen`` cache, stats), once per walk.
+
+    Works with any pool that has ``apply_async`` returning ``ready()`` / ``get()`` handles.  With
+    :class:`~dreamer.utils.resilient_pool.ResilientPool` handles it sleeps on their futures (no polling); a worker
+    death wakes the wait, and the handle's ``get()`` runs the pool's recovery (resubmission, smaller pool, or the
+    ``on_death`` result — a failed walk).  When none of its walks has a future (all in the pool's own queue) it
+    blocks on the oldest walk's ``get()``, which also recovers a broken executor.
+
+    **Window.**  At most ``window × workers`` walks are on the pool at once (the pool's ``_window``, default 2, times
+    its current worker count ``_processes``, which includes cores an elastic pool borrowed, R23); the others wait in
+    a local FIFO and go to the pool, in request order, as walks finish (read again at every top-up, so a pool that
+    grows gets more).  The pool's own queue is FIFO and always holds about ``workers`` waiting walks while the local
+    FIFO is not empty, so the walks start in the same order as with no window: the schedule, results and rows do not
+    change.  It bounds the cost of :meth:`wait` and what a worker death exposes: a death recovers and requeues every
+    walk on the pool, and when a death leaves no start marker ``ResilientPool`` blames every task its broken
+    executor held (at most workers + 1) and runs a task blamed twice alone — before the start markers it blamed
+    every unfinished task, and with the whole frontier on the pool two deaths ran hundreds of walks one by one
+    (parallelism review F2).  Elastic pools still see more walks
+    queued than workers, which is what makes them borrow.  A pool that tells no worker count gets every walk at once.
+
+    Rows are committed in completion order (by submission order among walks that finish together); the
+    micro-climb hands them to a :class:`~dreamer.search.methods.flatland.row_chunks.ChunkedRowSink`, which writes
+    them in a timing-independent order (see :func:`~dreamer.search.methods.flatland.discrete_local_max.\
+parallel_micro_climb`).
+
+    :param eval_ctx: The evaluation context (same dict :func:`evaluate_batch` takes).
+    :param pool: The per-shard eval pool, or ``None`` (every request is evaluated in-process at once).
+    :param walk_fn: Pool task function; default :func:`_pool_walk` (looked up at submission).
+    """
+
+    def __init__(self, eval_ctx: dict, pool, walk_fn: Optional[Callable] = None):
+        self.ctx = eval_ctx
+        self.pool = pool
+        self._walk_fn = walk_fn
+        self._objective = active_objective()
+        # tid -> [handle (None while in the local FIFO), submission number, number of requests]
+        self._flying: Dict[str, list] = {}
+        self._queued: "collections.deque" = collections.deque()   # (tid, task args) not on the pool yet
+        self._on_pool = 0
+        self._seq = 0
+        self.stats = {"submitted": 0, "joined": 0, "immediate": 0}
+
+    def pending(self) -> int:
+        """
+        Walks started and not yet committed.
+        :return: Their number.
+        """
+        return len(self._flying)
+
+    def key(self, z) -> str:
+        """
+        The key :meth:`submit` and :meth:`wait` use for direction *z* (its trajectory id), without requesting it.
+        :param z: Flatland integer direction (any scaling).
+        :return: The trajectory id.
+        """
+        ctx = self.ctx
+        return flatland_trajectory_id(z, geom=ctx["geom"], shard=ctx["shard"], start=ctx["start"],
+                                      shard_id=ctx["shard_id"], shard_encoding_str=ctx["shard_encoding_str"])
+
+    def submit(self, z) -> Tuple[str, Optional[Tuple[float, bool]]]:
+        """
+        Request the score of flatland direction *z*.
+
+        :param z: Flatland integer direction (any scaling).
+        :return: ``(trajectory id, result)``: *result* is ``(score, identified)`` when known now, else ``None`` —
+            then it arrives later from :meth:`wait` under the same trajectory id.
+        """
+        ctx = self.ctx
+        direction, tid, fp = flatland_trajectory_key(
+            z, geom=ctx["geom"], shard=ctx["shard"], start=ctx["start"],
+            shard_id=ctx["shard_id"], shard_encoding_str=ctx["shard_encoding_str"],
+        )
+        flying = self._flying.get(tid)
+        if flying is not None:                      # the same ray is walking: join it
+            flying[2] += 1
+            self.stats["joined"] += 1
+            return tid, None
+        stats = ctx.get("stats")
+        rec = ctx["seen_trajectories"].get(tid, {}).get(ctx["constant"].name)
+        if tier1_record_fresh(rec, fp):
+            cached = score_record(rec, self._objective)
+            if cached is not None:                  # already scored for this constant
+                if stats is not None:
+                    stats.scored(tid)
+                    stats.note_score(cached[0])
+                self.stats["immediate"] += 1
+                return tid, cached
+        if self.pool is None or tid in ctx["handler_cache"]:
+            self.stats["immediate"] += 1            # serial, or walk cached: cheap recompute, no new walk
+            return tid, evaluate_in_flatland(z, **ctx)
+        args = (0, direction, ctx["constant"], ctx["cmf_id"], ctx["shard_id"], ctx["shard_encoding_str"])
+        self._flying[tid] = [None, self._seq, 1]
+        self._queued.append((tid, args))
+        self._seq += 1
+        self.stats["submitted"] += 1
+        self._top_up()
+        return tid, None
+
+    def _window(self) -> Optional[int]:
+        """
+        How many walks may be on the pool now.
+        :return: ``window × workers``, or ``None`` (no limit) when the pool tells no worker count.
+        """
+        workers = getattr(self.pool, "_processes", None)
+        if not isinstance(workers, int):
+            return None
+        return max(1, int(getattr(self.pool, "_window", 2)) * workers)
+
+    def _top_up(self) -> None:
+        """Move walks from the local FIFO to the pool, in request order, up to the window."""
+        limit = self._window()
+        fn = self._walk_fn or _pool_walk
+        while self._queued and (limit is None or self._on_pool < limit):
+            tid, args = self._queued.popleft()
+            self._flying[tid][0] = self.pool.apply_async(fn, (args,))
+            self._on_pool += 1
+
+    def wait(self) -> List[Tuple[str, Tuple[float, bool]]]:
+        """
+        Block until at least one pending walk finishes; commit and return every finished one.
+
+        :return: ``(trajectory id, (score, identified))`` per committed walk, in submission order; empty when
+            nothing is pending.
+        """
+        if not self._flying:
+            return []
+        self._top_up()
+        ready = self._ready()
+        if not ready:
+            on_pool = {t: v for t, v in self._flying.items() if v[0] is not None}
+            handles = [v[0] for v in on_pool.values()]
+            # No future to sleep on: with ResilientPool handles the walks wait in the pool's own queue, maybe behind
+            # a broken executor that only get() recovers (review 2026-12-24, N1), so block on the oldest walk's
+            # get() below; only handles of other pools (no ``_task``) are polled.
+            if not _wait_any(handles) and all(getattr(h, "_task", None) is None for h in handles):
+                self._poll(handles)
+            ready = self._ready() or [min(on_pool, key=lambda t: on_pool[t][1])]
+        out = []
+        for tid in sorted(ready, key=lambda t: self._flying[t][1]):
+            handle, _seq, n = self._flying[tid]
+            res = handle.get()[1]                   # after a worker death: the pool's recovery runs here
+            del self._flying[tid]
+            self._on_pool -= 1
+            out.append((tid, _commit_walk(self.ctx, tid, res, n, self._objective)))
+        self._top_up()
+        return out
+
+    def _ready(self) -> List[str]:
+        """
+        Trajectory ids whose walks have finished (never blocks).
+        :return: The ids.
+        """
+        return [tid for tid, v in self._flying.items() if v[0] is not None and v[0].ready()]
+
+    @staticmethod
+    def _poll(handles: list, interval: float = 0.005) -> None:
+        """
+        Wait for any of *handles* when they expose no future (``multiprocessing.Pool`` results, test doubles).
+        :param handles: ``ready()`` handles.
+        :param interval: Seconds between checks.
+        """
+        while not any(h.ready() for h in handles):
+            wait = getattr(handles[0], "wait", None)
+            if callable(wait):
+                wait(interval)
+            else:
+                time.sleep(interval)
+
+
+def _discard(res) -> None:
+    """
+    Give up an unclaimed pool result: ``discard()`` when the handle has it (:class:`ResilientPool` results: the pool
+    drops the task and its payload), else nothing (other pools: a finished ``multiprocessing.Pool`` result is no longer
+    held by its pool).
+    :param res: The ``AsyncResult``-like handle.
+    """
+    discard = getattr(res, "discard", None)
+    if callable(discard):
+        discard()
 
 
 def _speculate(prefetcher: "WalkPrefetcher", speculate, partial: list) -> None:

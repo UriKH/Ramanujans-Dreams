@@ -271,9 +271,8 @@ def test_simulated_annealing_reports_estimate(monkeypatch):
     fractions = [f for f, _ in seen_estimates]
     assert all(0.0 <= f <= 1.0 for f in fractions) and fractions == sorted(fractions)
     last = seen_estimates[-1][1]
-    assert {"T", "best", "accepted", "steps", "clock"} <= set(last)
-    assert last["clock"] in ("accepted", "steps")
+    assert {"T", "best", "accepted", "steps", "walks", "clock"} <= set(last)
+    assert last["clock"] in ("walks", "steps")          # default 'target' schedule: walk budget or step cap
     sa_end = [e for e in _events(sa_dir) if e["kind"] == "sa_end"]
-    assert len(sa_end) == 1 and sa_end[0]["f"]["reason"] in ("accepted_moves", "temperature", "total_steps",
-                                                             "failed_reseeds")
-    assert sa_end[0]["f"]["steps"] >= 1 and "best" in sa_end[0]["f"]
+    assert len(sa_end) == 1 and sa_end[0]["f"]["reason"] in ("walk_budget", "total_steps", "failed_reseeds")
+    assert sa_end[0]["f"]["steps"] >= 1 and "best" in sa_end[0]["f"] and sa_end[0]["f"]["walks"] >= 1

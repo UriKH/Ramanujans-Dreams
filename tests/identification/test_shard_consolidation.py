@@ -96,8 +96,10 @@ class TestConsolidateShard:
         from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler, build_trajectory_dtos
         monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(tmp_path))
         monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
-        # the congruence-constrained calls off: with them #2 finds the better form by itself (nothing to consolidate)
+        # the congruence-constrained calls and the common-factor cells off: with them #2 finds the better form by
+        # itself (nothing to consolidate)
         monkeypatch.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+        monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")
         cmf = _cmf()
         keys = list(cmf.matrices.keys())
         const = R.log(2)
@@ -160,6 +162,7 @@ def _build_shard(folder):
         mp.setattr(config.system, "EXPORT_SEARCH_RESULTS", str(folder))
         mp.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
         mp.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+        mp.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")      # else each row finds the form itself
         cmf = _cmf()
         keys = list(cmf.matrices.keys())
         const = R.log(2)
@@ -203,6 +206,15 @@ def _read(path):
         return pickle.load(fh)
 
 
+def _set_delta(out, path, rec, delta):
+    """Give a row a new δ in its row file and in the shard JSONL (a later line), so the file still matches its row."""
+    rec["delta"] = delta
+    with open(path, "wb") as fh:
+        pickle.dump(rec, fh)
+    with open(out, "a") as fh:
+        fh.write(json.dumps({"trajectory_id": rec["trajectory_id"], "constant": rec["constant"], "delta": delta}) + "\n")
+
+
 def _patches(out):
     rows = []
     for line in open(out):
@@ -221,9 +233,7 @@ class TestNeverLowerDelta:
         for path in _row_files(out).values():
             rec = _read(path)
             if _canon(rec["form"]) == _canon(COLD):
-                rec["delta"] = 0.5
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, 0.5)
         assert sc.consolidate_shard(out, [const]) == 0
         assert _patches(out) == []
 
@@ -238,9 +248,7 @@ class TestNeverLowerDelta:
             if _canon(rec["form"]) == _canon(COLD):
                 cols = {d: IntegerColumn(a=a, denominator=den) for d, (a, den) in rec["columns"].items()}
                 r = pl.choose_best_delta(cols, [BETTER], const.value_sympy, rec["settings"], depth=rec["fit_depth"])
-                rec["delta"] = r.delta - 2e-16
-                with open(path, "wb") as fh:
-                    pickle.dump(rec, fh)
+                _set_delta(out, path, rec, r.delta - 2e-16)
         assert sc.consolidate_shard(out, [const]) == 0
 
 
@@ -327,6 +335,43 @@ class TestParallel:
         assert results[0] == results[1] and results[0][0] == 1
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #5 (C1), ledger R102: a speculative look-ahead walk that SA never claims runs
+# ``build_trajectory_dtos`` in a worker, so it leaves a row file, but its row is never written; the pass then appended
+# patch lines with no base row (kite job 5031402: 2,709 such lines in 36 shard files).
+
+class TestOrphanRowFiles:
+    @pytest.mark.timeout(900)
+    def test_row_file_without_a_base_row_gets_no_patch(self, shard_copy):
+        """A row file whose (trajectory, constant) has no base row in the shard JSONL (a dropped look-ahead walk: here
+        #2's columns under another trajectory id) is offered no form and gets no patch line; the real #2 row still gets
+        its patch.  An orphan patch line already in the file (written by the pass before this fix) is read as before:
+        it holds no base row either, and the merged rows still load."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        from dreamer.utils.storage.importer import Importer
+        out, const = shard_copy
+        cold = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(COLD))
+        orphans = ("shard-test__dropped", "shard-test__old_orphan")
+        for tid in orphans:
+            rec = _read(cold)
+            rec["trajectory_id"] = tid
+            with open(os.path.join(sc.consolidation_dir(out), f"{sc._safe(tid)}__{sc._safe(rec['constant'])}.pkl"),
+                      "wb") as fh:
+                pickle.dump(rec, fh)
+        with open(out, "a") as fh:                  # an old orphan patch line: no direction, start or fingerprint
+            fh.write(json.dumps({"trajectory_id": orphans[1], "constant": const.name, "identified": True,
+                                 "delta": 0.15, "p_vector": list(BETTER[0]), "q_vector": list(BETTER[1]),
+                                 "identify_note": "consolidated: a form found on another trajectory of the shard"})
+                     + "\n")
+        assert sc.consolidate_shard(out, [const]) == 1
+        patched = [r["trajectory_id"] for r in _patches(out)]
+        assert patched.count(orphans[1]) == 1 and orphans[0] not in patched     # only the old line, no new one
+        rows = Importer._read_jsonl(out, merge=True)
+        r2 = next(r for r in rows if r.get("direction") and tuple(int(x) for x in r["direction"]) == DIR_2)
+        assert _canon((tuple(int(x) for x in r2["p_vector"]), tuple(int(x) for x in r2["q_vector"]))) == _canon(BETTER)
+        assert not os.path.exists(sc.consolidation_dir(out))
+
+
 class TestDefaults:
     def test_on_by_default_all_forms_with_an_off_knob(self, tmp_path, monkeypatch):
         """User 2026-12-05: on by default with a knob to turn it off ("By default turn on ... add a knob"); no cap on
@@ -375,3 +420,251 @@ class TestMonitor:
         assert len(ends) == 1 and ends[0]["f"]["status"] == "done"
         assert ends[0]["f"]["metrics"]["changed"] == 1 and ends[0]["f"]["metrics"]["rows"] == 2
         assert sum(steps) == 2
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #6 (A3/D11), ledger R102: start_consolidation wiped the folder at every attempt, so after a
+# shard retry or a resumed job the rows walked in the earlier attempt (cached now, not walked again: no new file) were
+# never offered the shard's forms — the consolidated δ depended on whether the shard was interrupted.
+
+class TestInterruptedAttempt:
+    @pytest.mark.timeout(900)
+    def test_rows_of_an_interrupted_attempt_are_still_consolidated(self, shard_copy, monkeypatch):
+        """Attempt 1 identified both rows (files written) and was killed before its pass; attempt 2 starts the pass
+        again and finds both rows cached (no walk, no new file): #2 still gets BETTER, as without the interruption."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+        sc.start_consolidation(out)                 # the retry / resumed job
+        assert len(_row_files(out)) == 2
+        assert sc.consolidate_shard(out, [const]) == 1
+        assert [_canon((tuple(p["p_vector"]), tuple(p["q_vector"]))) for p in _patches(out)] == [_canon(BETTER)]
+        assert not os.path.exists(sc.consolidation_dir(out))
+
+    @pytest.mark.timeout(900)
+    @pytest.mark.parametrize("change", ["unidentified", "other_form"])
+    def test_a_file_is_not_applied_to_a_row_that_changed(self, shard_copy, change):
+        """A kept file belongs to the row as it was walked then; when the stored row is different now (re-walked in a
+        later attempt: unidentified, or identified with another form, so no new file replaced the old one) the file is
+        stale and the row gets no patch from it."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = shard_copy
+        rows = [json.loads(line) for line in open(out)]
+        r2 = next(r for r in rows if tuple(int(x) for x in r["direction"]) == DIR_2)
+        newer = dict(r2)
+        extra = []
+        if change == "unidentified":
+            newer.update(identified=False, delta=-1.0, p_vector=None, q_vector=None)
+            extra.append(dict(r2, trajectory_id="shard-test__other"))   # keeps COLD a shard form: two forms offered
+        else:                                       # same level, another (scaled) form: not the file's form
+            newer.update(p_vector=[2 * x for x in COLD[0]], q_vector=[3 * x for x in COLD[1]], delta=-0.2)
+        with open(out, "a") as fh:
+            for r in [newer] + extra:
+                fh.write(json.dumps(r) + "\n")
+        assert sc.consolidate_shard(out, [const]) == 0
+        assert _patches(out) == []
+
+    @pytest.mark.timeout(900)
+    def test_file_matches_its_stored_row(self, shard_copy):
+        """The match the staleness check relies on: each file's form and δ equal its stored row's (δ exactly: the
+        same float, through JSON)."""
+        out, _ = shard_copy
+        rows = {r["trajectory_id"]: r for r in map(json.loads, open(out))}
+        for path in _row_files(out).values():
+            rec = _read(path)
+            row = rows[rec["trajectory_id"]]
+            assert _canon(rec["form"]) == _canon((row["p_vector"], row["q_vector"]))
+            assert rec["delta"] == row["delta"]
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Audit 2026-12-24 finding #6, remaining case (ledger R102): a shard COMPLETED in an earlier run is searched again; its
+# stored rows are reused without a walk, so they have no row file and were never offered the forms the new run finds.
+# User 2026-12-25: re-walk only if a new form was discovered which no trajectory of the shard holds ("consolidation
+# should have already tried it if any of the trajectories have it"); a re-walk's result is kept when its δ is higher.
+
+def _standin_shard(cache_forms=()):
+    """The 4F3(½) CMF as the pass sees the fixture's shard: its CMF and name, walk type 1 (the fixture rows' type) and
+    the shard's form cache (the eval pool's (p, q) log holds the forms this run found)."""
+    import types
+    from dreamer.utils.storage.frequency_list import FrequencyList
+    cache = FrequencyList(100)
+    for p, q in cache_forms:
+        cache.append((tuple(sp.Integer(x) for x in p), tuple(sp.Integer(x) for x in q)))
+    return types.SimpleNamespace(cmf=_cmf(), cmf_name="4f3", use_inv_t=True, cache=cache)
+
+
+@pytest.fixture
+def new_run(shard_copy, monkeypatch):
+    """The fixture shard under the settings its rows were identified with (so they stay fresh), exported where the
+    copy lies (row files of re-walks land in its folder)."""
+    from dreamer.configs import config
+    out, const = shard_copy
+    monkeypatch.setattr(config.system, "EXPORT_SEARCH_RESULTS", os.path.dirname(out))
+    monkeypatch.setattr(config.search, "CONSOLIDATE_SHARD_FORMS", True)
+    monkeypatch.setattr(config.identification, "MODULAR_LCM_FACTORS", ())
+    monkeypatch.setattr(config.identification, "COMMON_FACTOR_SEARCH", "off")
+    return out, const
+
+
+def _reuse(out, form):
+    """Make the rows holding *form* rows of an earlier, completed run: their row files are gone (its pass removed
+    the folder), the stored rows stay."""
+    for path in _row_files(out).values():
+        if _canon(_read(path)["form"]) == _canon(form):
+            os.remove(path)
+
+
+def _count_rewalks(monkeypatch):
+    """Spy on the pass's re-walk task; returns the list of re-walked trajectory ids."""
+    from dreamer.search.searchers import shard_consolidation as sc
+    calls, real = [], sc._rewalk_row
+
+    def spy(task):
+        calls.append(task[1]["trajectory_id"])
+        return real(task)
+    monkeypatch.setattr(sc, "_rewalk_row", spy)
+    return calls
+
+
+def _merged(out, direction):
+    from dreamer.utils.storage.importer import Importer
+    rows = Importer._read_jsonl(out, merge=True)
+    return next(r for r in rows if r.get("direction") and tuple(int(x) for x in r["direction"]) == direction)
+
+
+def _form_of(row):
+    return _canon((tuple(int(x) for x in row["p_vector"]), tuple(int(x) for x in row["q_vector"])))
+
+
+def _consolidate(out, const, cache_forms=()):
+    from dreamer.search.searchers import shard_consolidation as sc
+    return sc.consolidate_shard(out, [const], shard=_standin_shard(cache_forms), shard_encoding_str="enc")
+
+
+class TestReusedRowsOfACompletedRun:
+    @pytest.mark.timeout(900)
+    @pytest.mark.parametrize("cache", ["empty", "holds_new_form"])
+    def test_reused_row_is_rewalked_and_gets_the_new_form(self, new_run, monkeypatch, cache):
+        """#2 (COLD) is stored by an earlier completed run; this run finds BETTER on #4, a form no stored reused row
+        holds: #2 is re-walked (once) and ends with BETTER — from the offer (the re-walk reproduces COLD), or from the
+        re-walk itself when the shard's form cache already holds BETTER (its higher δ is kept)."""
+        out, const = new_run
+        _reuse(out, COLD)
+        walks = _count_rewalks(monkeypatch)
+        _consolidate(out, const, [BETTER] if cache == "holds_new_form" else ())
+        assert len(walks) == 1
+        r2 = _merged(out, DIR_2)
+        assert _form_of(r2) == _canon(BETTER) and r2["delta"] > 0.1
+        lines = [json.loads(line) for line in open(out)]
+        via = [r for r in lines if r["trajectory_id"] == r2["trajectory_id"]
+               and ("consolidation_rewalk" in r or "consolidated" in str(r.get("identify_note") or ""))]
+        assert len(via) == 1 and ("consolidation_rewalk" in via[0]) == (cache == "holds_new_form")
+
+    @pytest.mark.timeout(900)
+    def test_no_rewalk_when_every_new_form_is_held_by_a_stored_row(self, new_run, monkeypatch):
+        """Both rows are reused (COLD and BETTER stored); this run's only row holds COLD (#2's columns under another
+        trajectory): no form is new, so nothing is re-walked (the earlier pass already offered COLD and BETTER)."""
+        out, const = new_run
+        cold = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(COLD))
+        rec = _read(cold)
+        rows = [json.loads(line) for line in open(out)]
+        base = dict(next(r for r in rows if r["trajectory_id"] == rec["trajectory_id"]),
+                    trajectory_id="shard-test__new")
+        _reuse(out, COLD)
+        _reuse(out, BETTER)
+        rec["trajectory_id"] = "shard-test__new"
+        with open(os.path.join(os.path.dirname(cold), f"shard-test__new__{rec['constant']}.pkl"), "wb") as fh:
+            pickle.dump(rec, fh)
+        with open(out, "a") as fh:
+            fh.write(json.dumps(base) + "\n")
+        walks = _count_rewalks(monkeypatch)
+        _consolidate(out, const)
+        assert walks == []
+
+    @pytest.mark.timeout(900)
+    def test_a_later_pass_rewalks_nothing(self, new_run, monkeypatch):
+        """After the pass that re-walked #2, a later run that walks #4 again (BETTER, now held by both stored rows)
+        re-walks nothing."""
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = new_run
+        _reuse(out, COLD)
+        better = next(p for p in _row_files(out).values() if _canon(_read(p)["form"]) == _canon(BETTER))
+        saved = open(better, "rb").read()
+        walks = _count_rewalks(monkeypatch)
+        _consolidate(out, const)
+        assert len(walks) == 1
+        sc.start_consolidation(out)                 # the later run
+        with open(better, "wb") as fh:
+            fh.write(saved)
+        _consolidate(out, const)
+        assert len(walks) == 1
+
+    @pytest.mark.timeout(900)
+    def test_a_rewalk_with_a_lower_delta_never_lowers_the_row(self, new_run, monkeypatch):
+        """#2's stored δ is 0.5 (above what its re-walk, COLD at −0.07, and BETTER, 0.15, reach): the re-walk runs (a
+        new form exists) but the row keeps its form and δ, and no line is written for it."""
+        out, const = new_run
+        _reuse(out, COLD)
+        rows = [json.loads(line) for line in open(out)]
+        r2 = next(r for r in rows if tuple(int(x) for x in r["direction"]) == DIR_2)
+        with open(out, "a") as fh:
+            fh.write(json.dumps({"trajectory_id": r2["trajectory_id"], "constant": r2["constant"],
+                                 "delta": 0.5}) + "\n")
+        n_lines = sum(1 for _ in open(out))
+        walks = _count_rewalks(monkeypatch)
+        _consolidate(out, const)
+        assert len(walks) == 1
+        m = _merged(out, DIR_2)
+        assert _form_of(m) == _canon(COLD) and m["delta"] == 0.5
+        assert sum(1 for _ in open(out)) == n_lines
+
+
+class TestNewForms:
+    def test_new_forms_against_the_offered_selection(self, tmp_path, monkeypatch):
+        """NEW = the forms the pass offers now that the earlier pass could not have offered: the table (best-δ forms,
+        capped by CONSOLIDATION_MAX_FORMS) of all rows minus the table of the reused rows alone."""
+        from dreamer.configs import config
+        from dreamer.search.searchers import shard_consolidation as sc
+        out = tmp_path / "s.jsonl"
+
+        def write(rows):
+            out.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+        def row(tid, delta, form):
+            return {"trajectory_id": tid, "constant": "c", "identified": True, "delta": delta,
+                    "p_vector": [1, form], "q_vector": [1, form + 1]}
+        reused = {("a", "c"), ("b", "c")}
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.5, 2)])
+        assert sc.new_forms(str(out), reused) == {}                       # form 2 is held by b
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.5, 3)])
+        assert sc.new_forms(str(out), reused) == {"c": {((1, 3), (1, 4))}}
+        monkeypatch.setattr(config.search, "CONSOLIDATION_MAX_FORMS", 2)
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.05, 3)])
+        assert sc.new_forms(str(out), reused) == {}                       # form 3 is not offered (cap 2: forms 1, 2)
+        write([row("a", 0.9, 1), row("b", 0.1, 2), row("new", 0.5, 3)])
+        assert sc.new_forms(str(out), reused) == {"c": {((1, 3), (1, 4))}}   # offered now (cap 2: forms 1, 3)
+        monkeypatch.setattr(config.search, "CONSOLIDATION_MAX_FORMS", 1)
+        assert sc.new_forms(str(out), reused) == {}                       # one form offered: no offer at all
+
+    @pytest.mark.timeout(900)
+    def test_rewalk_on_the_eval_pool_takes_the_workers_shard(self, new_run, monkeypatch):
+        """On the shard's eval pool the task carries no shard: the worker's (``_POOL_STATE``) is used; the result is
+        the in-process one."""
+        from dreamer.search.methods.flatland.parallel_eval_worker import _POOL_STATE
+        from dreamer.search.searchers import shard_consolidation as sc
+        out, const = new_run
+        _reuse(out, COLD)
+        monkeypatch.setitem(_POOL_STATE, "shard", _standin_shard())
+        tasks = []
+
+        class InlineEvalPool:                       # a worker of the eval pool, in this process
+            def imap(self, fn, items):
+                for t in items:
+                    tasks.append(t)
+                    yield fn(t)
+        sc.consolidate_shard(out, [const], pool=InlineEvalPool(), shard=_standin_shard(), shard_encoding_str="enc")
+        assert [t[0] for t in tasks if len(t) == 4 and isinstance(t[1], dict)] == [None]     # the re-walk task
+        r2 = _merged(out, DIR_2)
+        assert _form_of(r2) == _canon(BETTER) and r2["delta"] > 0.1

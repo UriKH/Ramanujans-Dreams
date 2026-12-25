@@ -29,7 +29,9 @@ from typing import Optional, Sequence
 
 import mpmath as mp
 
-from dreamer.utils.identification.scoring import Form, IntegerColumn, log10_int
+from flint import fmpz
+
+from dreamer.utils.identification.scoring import Form, IntegerColumn, _pow10_fmpz, log10_int, pow10
 
 
 def chance_excess(digits: float, n: int, height: int, log10_xnorm: float) -> float:
@@ -87,7 +89,7 @@ def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> floa
     """
     p, q = form
     coeffs = [int(c) for c in list(p) + list(q)]
-    e = abs(column.dot(p) * 10 ** precision - lint * column.dot(q))
+    e = int(abs(fmpz(column.dot(p)) * _pow10_fmpz(precision) - fmpz(lint) * column.dot(q)))
     # D = −log10|c·x| with c·x = (p·a − L·q·a)/amax  →  |c·x|·10^P·amax ≈ e.
     digits = float(precision) if e == 0 else precision + log10_int(column.amax) - log10_int(e)
     # The approximant's own digits D_r = D + log10(|q·a|/amax) are lower when q·v is small: a "0/0" form (p, q both
@@ -97,7 +99,7 @@ def excess(column: IntegerColumn, form: Form, lint: int, precision: int) -> floa
     if den == 0:
         return -math.inf
     digits = min(digits, digits + log10_int(den) - log10_int(column.amax))
-    L = lint / 10 ** precision
+    L = lint / pow10(precision)
     log_xnorm = _log10_norm(column) + 0.5 * math.log10(1 + L * L)
     return chance_excess(digits, len(coeffs), max(abs(c) for c in coeffs), log_xnorm)
 

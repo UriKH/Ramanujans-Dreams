@@ -31,8 +31,20 @@ How
   recorded by the caller), while the killed attempt's rows serve as cached walks
   and a half-written last line is cut off.  The dead process's eval workers and
   (p, q) Manager exit on their own (``mp_context.start_parent_watchdog``), so the
-  run still exits.
+  run still exits.  With elastic cores the scheduler also waits for them (and
+  SIGKILLs stragglers after ``ORPHAN_WAIT_S``) before the attempt's cores are reused.
   A shard whose search *raises* is reported and not retried.
+* **Elastic cores** (``ANNEAL_ELASTIC_CORES``, default on): once no shard is
+  queued, a finished shard's ``W`` cores go to a spare budget (in a Manager
+  process owned by this process, see :mod:`dreamer.utils.elastic_cores`), and the
+  eval pools of the shards still running borrow them whenever they have more
+  queued walks than workers — the micro-climb's wide batches above all, which
+  otherwise ran on ``W`` workers while the freed cores idled (Zeus job 5031402:
+  CPU 97 % → 69/40/19/10/5 % over the last 5 h).  All eval workers together never
+  exceed ``K × W``; a borrowed core brings its slot's memory per core and is kept
+  only if a worker fits; a shard attempt that ends — also killed — returns what it
+  held (the key of every attempt is closed here).  Rows are unchanged (only the
+  worker count changes; see the caveat below).
 * Shard processes report to the run monitor as workers (events, watchdog), and
   their eval pools report to the same run directory.  Progress *nodes* exist only
   in the main process, so the web view shows the shards-finished bar, not each
@@ -50,12 +62,16 @@ Only simulated annealing uses this so far (GitHub issue #74 tracks the others).
 from __future__ import annotations
 
 import concurrent.futures as cf
+import os
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from dreamer.configs import config
 from dreamer.utils.logger import Logger
+
+#: Final state of the spare-core budget of the last :func:`run_shards` with elastic cores (``None``: none ran).
+LAST_ELASTIC_SNAPSHOT: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -186,19 +202,76 @@ def _break_reason(exc: BaseException, executor) -> str:
     return "; ".join(parts)
 
 
+def _interrupt_reason(exc: BaseException) -> str:
+    """
+    The cause of a shard attempt that ended with a non-``Exception`` (its process was told to stop, alone).
+    :param exc: The shard's exception: ``SystemExit`` (e.g. 143 from :func:`_sigterm_to_system_exit`),
+        ``KeyboardInterrupt``, or another ``BaseException``.
+    :return: E.g. ``"SystemExit(143) = SIGTERM to the shard process"``.
+    """
+    import signal
+    if isinstance(exc, SystemExit):
+        code = exc.code
+        if isinstance(code, int) and code > 128:
+            try:
+                return f"SystemExit({code}) = {signal.Signals(code - 128).name} to the shard process"
+            except ValueError:
+                pass
+        return f"SystemExit({code!r}) in the shard process"
+    return f"{type(exc).__name__} in the shard process"
+
+
+def _sigterm_to_system_exit() -> None:
+    """
+    In a shard process, turn SIGTERM into ``SystemExit(143)`` in its main thread, so ``finally`` blocks run (the
+    micro-climb's chunk flush, pool close, key close) within the grace period of a PBS walltime kill (SIGTERM,
+    then SIGKILL ~30 s later); without a handler the process died at once and its buffered rows were lost
+    (review 2026-12-24, N6).  The shard's search then ends with that ``SystemExit`` as its exception.
+
+    Only in a child process (the initializer is also called in-process by tests); a process forked from the shard
+    (``fork`` start method) that inherits the handler dies of SIGTERM as by default.
+    """
+    import multiprocessing
+    import signal
+    if multiprocessing.parent_process() is None:
+        return
+    pid = os.getpid()
+
+    def on_term(signum, _frame):
+        """SIGTERM handler: ``SystemExit`` in the shard process, the default action in an inheriting child."""
+        if os.getpid() != pid:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+        raise SystemExit(128 + signum)
+
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except ValueError:                          # not the main thread: keep the default
+        pass
+
+
 def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
-                        monitor_parent: Optional[int] = None) -> None:
+                        monitor_parent: Optional[int] = None, elastic: Optional[tuple] = None) -> None:
     """
     Initializer of a shard process: the parent's config (with this process's
-    core / memory share), the parent watchdog, and the run monitor as a worker (its
-    events and eval pool shown under the main process's node ``monitor_parent``).
+    core / memory share), the parent watchdog, SIGTERM as ``SystemExit`` (:func:`_sigterm_to_system_exit`), the
+    elastic-cores client, and the run
+    monitor as a worker (its events and eval pool shown under the main process's
+    node ``monitor_parent``).
     :param config_overrides: ``config.export_configurations()`` of the parent, with this process's shares.
     :param monitor_dir: The run monitor's directory, or ``None`` when monitoring is off.
     :param monitor_parent: Node id of the main process's monitor node.
+    :param elastic: ``(budget proxy, attempt key, MB per core, most cores it may borrow)`` for
+        :class:`~dreamer.utils.elastic_cores.ElasticClient`, or ``None`` (no borrowing).
     """
     config.configure(**config_overrides)
     from dreamer.utils import mp_context
     mp_context.start_parent_watchdog()          # exit if the run's main process dies
+    _sigterm_to_system_exit()
+    if elastic is not None:
+        from dreamer.utils import elastic_cores
+        elastic_cores.install(elastic_cores.ElasticClient(*elastic))
     if monitor_dir:
         try:
             from dreamer.utils import monitoring
@@ -210,10 +283,14 @@ def _shard_process_init(config_overrides: dict, monitor_dir: Optional[str],
 #: Attempts per shard before it is reported as failed (its process died every time).
 MAX_SHARD_ATTEMPTS = 2
 
+#: Seconds an ended shard attempt's eval workers get to exit on their own before they are SIGKILLed (elastic runs).
+ORPHAN_WAIT_S = 5.0
+
 
 def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPlan, *,
                label: str = "shard search",
-               on_done: Optional[Callable[[str], None]] = None) -> Dict[str, str]:
+               on_done: Optional[Callable[[str], None]] = None,
+               elastic: Optional[bool] = None) -> Dict[str, str]:
     """
     Run ``task(*args)`` for every ``(shard_id, args)`` in *jobs*, ``plan.concurrent`` at a time.
 
@@ -223,13 +300,20 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
     one worker (``POOL_SLOW_START = 1``; it grows as memory allows).  After
     :data:`MAX_SHARD_ATTEMPTS` deaths it is reported as failed, with the cause
     (executor message, exit code / signal).  A shard whose search *raises* is
-    reported at once (a bug, not a resource problem).  Other shards are never re-run.
+    reported at once (a bug, not a resource problem).  Other shards are never re-run.  A shard whose process was
+    stopped alone (``SystemExit`` / ``KeyboardInterrupt`` there, e.g. a SIGTERM to that process) counts as a death
+    too; only a ``SystemExit`` / ``KeyboardInterrupt`` of the main process ends the whole run (R102 #14).
+
+    With elastic cores, once no shard is queued the cores of finished shards are lent to the running shards' eval
+    pools (see the module docstring and :mod:`dreamer.utils.elastic_cores`); the budget's final state is left in
+    :data:`LAST_ELASTIC_SNAPSHOT`.
 
     :param task: Module-level (picklable) per-shard function.
     :param jobs: ``(shard_id, args)`` pairs, in the order to start them.
     :param plan: From :func:`plan_shards` (``concurrent >= 2``).
     :param label: Name used in log lines.
     :param on_done: Called with each shard id as it finishes (progress).
+    :param elastic: Lend the cores of finished shards to running ones; ``None`` = ``search.ANNEAL_ELASTIC_CORES``.
     :return: ``{shard_id: "ok" | "failed: <reason>"}``.
     """
     from collections import deque
@@ -257,6 +341,9 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
     pending = deque(sid for sid, _ in jobs)
     inflight: Dict[cf.Future, Tuple[str, cf.ProcessPoolExecutor]] = {}
     ctx = pool_context()
+    budget = _ElasticBudget(plan, label, getattr(config.search, "ANNEAL_ELASTIC_CORES", True)
+                            if elastic is None else elastic)
+    keys: Dict[cf.Future, str] = {}
 
     def finish(sid: str, result: str) -> None:
         """
@@ -274,9 +361,12 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
         :param sid: Shard id.
         """
         attempts[sid] += 1
-        initargs = (overrides if attempts[sid] == 1 else retry_overrides, run_dir, parent)
+        key = f"{sid}#{attempts[sid]}"
+        initargs = (overrides if attempts[sid] == 1 else retry_overrides, run_dir, parent, budget.client_args(key))
         ex = cf.ProcessPoolExecutor(1, mp_context=ctx, initializer=_shard_process_init, initargs=initargs)
-        inflight[ex.submit(task, *by_id[sid])] = (sid, ex)
+        fut = ex.submit(task, *by_id[sid])
+        inflight[fut] = (sid, ex)
+        keys[fut] = key
 
     slots = _ShardSlots(label, plan.concurrent, inflight, outcome, deaths)
     handle = monitoring.register_pool(slots)
@@ -284,14 +374,25 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
         while pending or inflight:
             while pending and len(inflight) < plan.concurrent:
                 start(pending.popleft())
+            # Only now, with every queued shard it could start started, may freed slots be lent.
+            budget.set_running(len(inflight))
             done, _ = cf.wait(inflight, return_when=cf.FIRST_COMPLETED)
             for fut in done:
                 sid, ex = inflight.pop(fut)
                 try:
-                    fut.result()
-                    finish(sid, "ok")
-                except BrokenProcessPool as exc:
-                    why = _break_reason(exc, ex)
+                    # The shard's own exception is *returned* (any BaseException, also the SystemExit of a SIGTERM
+                    # sent to that shard process alone); a SystemExit / KeyboardInterrupt of this main process is
+                    # *raised* wherever it lands and ends the run as before (R102 #14).
+                    exc = fut.exception()
+                    if exc is None:
+                        finish(sid, "ok")
+                        continue
+                    if not isinstance(exc, BrokenProcessPool) and isinstance(exc, Exception):
+                        Logger(f"{label}: shard {sid} failed: {exc!r}", Logger.Levels.exception).log()
+                        finish(sid, f"failed: {exc!r}")    # the search itself raised — report, go on
+                        continue
+                    why = (_break_reason(exc, ex) if isinstance(exc, BrokenProcessPool)
+                           else _interrupt_reason(exc))
                     deaths[sid].append(why)
                     if attempts[sid] < MAX_SHARD_ATTEMPTS:
                         Logger(
@@ -305,16 +406,145 @@ def run_shards(task: Callable, jobs: Sequence[Tuple[str, tuple]], plan: ShardPla
                         Logger(f"{label}: shard {sid} killed its process {attempts[sid]} times ({why}) — "
                                f"giving up on it.", Logger.Levels.exception).log()
                         finish(sid, f"failed: process died {attempts[sid]} times ({why})")
-                except Exception as exc:         # the search itself raised — report, go on
-                    Logger(f"{label}: shard {sid} failed: {exc!r}", Logger.Levels.exception).log()
-                    finish(sid, f"failed: {exc!r}")
                 finally:
                     ex.shutdown(wait=True, cancel_futures=True)
+                    key = keys.pop(fut)
+                    budget.reap(key, sid)        # its eval workers (orphans if it was killed) must be gone first
+                    budget.close(key)            # the attempt is over (also if killed): take back its cores
     finally:
         monitoring.unregister_pool(handle)
         for _sid, ex in inflight.values():       # interrupted: do not leave shard processes behind
             ex.shutdown(wait=False, cancel_futures=True)
+        budget.finish()
     return outcome
+
+
+class _ElasticBudget:
+    """
+    :func:`run_shards`' side of elastic cores: starts the budget server, opens / closes attempt keys, lowers the
+    running count.  Any error talking to the server turns elastic cores off for the rest of the run (logged); shard
+    processes then stop borrowing on their own (their clients fail safe), so the run goes on as without it.
+    """
+
+    def __init__(self, plan: ShardPlan, label: str, enabled: bool):
+        """
+        Start the budget server when enabled.
+        :param plan: The shard plan (``K``, ``W``, memory per shard).
+        :param label: Name used in log lines.
+        :param enabled: Whether to lend cores at all.
+        """
+        self.label = label
+        self.manager = self.proxy = None
+        self.mb_per_core = (float(plan.memory_mb_per_shard) / plan.workers_per_shard
+                            if plan.memory_mb_per_shard else 0.0)
+        self.max_extra = (plan.concurrent - 1) * plan.workers_per_shard
+        self._announced = False
+        if not enabled or plan.concurrent < 2:
+            return
+        try:
+            from dreamer.utils.elastic_cores import start_budget_server
+            self.manager, self.proxy = start_budget_server(plan.concurrent, plan.workers_per_shard,
+                                                           self.mb_per_core)
+        except Exception as exc:
+            self._fail("could not start the spare-core budget", exc)
+
+    def _fail(self, what: str, exc: BaseException) -> None:
+        """
+        Turn elastic cores off for the rest of the run.
+        :param what: What went wrong.
+        :param exc: The error.
+        """
+        Logger(f"{self.label}: elastic cores off — {what}: {exc!r}; shards keep their own workers.",
+               Logger.Levels.warning).log()
+        self.proxy = None
+
+    def client_args(self, key: str) -> Optional[tuple]:
+        """
+        Open *key* and return the shard process's client arguments.
+        :param key: The attempt's key.
+        :return: ``(proxy, key, mb_per_core, max_extra)``, or ``None`` when elastic cores are off.
+        """
+        if self.proxy is None:
+            return None
+        try:
+            self.proxy.open(key)
+        except Exception as exc:
+            self._fail("could not register a shard attempt", exc)
+            return None
+        return self.proxy, key, self.mb_per_core, self.max_extra
+
+    def set_running(self, running: int) -> None:
+        """
+        Record the running shard count (after queued shards were started); log when cores first become spare.
+        :param running: Running shard processes.
+        """
+        if self.proxy is None:
+            return
+        try:
+            capacity = self.proxy.set_running(running)
+        except Exception as exc:
+            self._fail("could not update the running shards", exc)
+            return
+        if capacity > 0 and not self._announced:
+            self._announced = True
+            Logger(f"{self.label}: no shard queued; {capacity} core(s) of finished shards are now lent to the "
+                   f"eval pools of the {running} running shard(s) when they have queued work.",
+                   Logger.Levels.info).log()
+
+    def reap(self, key: Optional[str], sid: str) -> None:
+        """
+        Wait for the eval workers an ended attempt reported to be gone (at most ``ORPHAN_WAIT_S``), SIGKILL the
+        rest — a worker of a killed shard exits through its parent watchdog, which cannot run while the worker
+        holds the GIL in a long C call — so its cores are not reused while they still run.
+        :param key: The attempt's key.
+        :param sid: Shard id (for the log).
+        """
+        if self.proxy is None or key is None:
+            return
+        try:
+            workers = self.proxy.workers(key)
+        except Exception as exc:
+            self._fail("could not read a shard attempt's workers", exc)
+            return
+        if not workers:
+            return
+        from dreamer.utils.elastic_cores import reap_workers
+        killed = reap_workers(workers, ORPHAN_WAIT_S)
+        if killed:
+            Logger(f"{self.label}: {len(killed)} eval worker(s) of shard {sid} were still running "
+                   f"{ORPHAN_WAIT_S:.0f} s after its process ended; killed them before reusing its cores "
+                   f"(pids {killed}).", Logger.Levels.warning).log()
+
+    def close(self, key: Optional[str]) -> None:
+        """
+        End an attempt: reclaim what it still held.
+        :param key: The attempt's key.
+        """
+        if self.proxy is None or key is None:
+            return
+        try:
+            self.proxy.close(key)
+        except Exception as exc:
+            self._fail("could not close a shard attempt", exc)
+
+    def finish(self) -> None:
+        """Record the final state in :data:`LAST_ELASTIC_SNAPSHOT`, log it, and stop the server."""
+        global LAST_ELASTIC_SNAPSHOT
+        if self.manager is None:
+            return
+        try:
+            if self.proxy is not None:
+                snap = self.proxy.snapshot()
+                LAST_ELASTIC_SNAPSHOT = snap
+                Logger(f"{self.label}: elastic cores — {snap['grants']} grant(s), at most {snap['peak_held']} core(s) "
+                       f"lent at once, {snap['reclaimed']} reclaimed from ended shards.", Logger.Levels.info).log()
+        except Exception:
+            pass
+        finally:
+            try:
+                self.manager.shutdown()
+            except Exception:
+                pass
 
 
 class _ShardSlots:

@@ -444,6 +444,18 @@ MAX_PREFIX_STEPS = 64
 #: Longest the trajectory handler spends building an exact prefix after a failed walk (then the walk fails as before).
 WALK_PREFIX_SECONDS = 60
 
+#: Largest ``k`` the handler tries when it names the nearest start ``start + k·direction`` on a ray whose own start
+#: cannot be walked (R93).  The start itself is never moved; this is only the suggestion in the warning event.
+MAX_SUGGEST_STEPS = 3
+
+#: Depth of the short walk that decides whether a suggested start walks (R93): it passes the exact prefix (when there
+#: is one) by this many steps, enough to see a pole, a frozen prefix or a product that collapses at a singular step.
+START_PROBE_DEPTH = 20
+
+#: Longest one suggested start may spend on its exact prefix (R93); the trajectory's own prefix keeps
+#: :data:`WALK_PREFIX_SECONDS`.
+SUGGEST_PREFIX_SECONDS = 10
+
 
 def bad_steps(traj_matrix, walk_type: int) -> Tuple[List[int], bool]:
     """Steps ``n ≥ 0`` at which RD's numeric walk breaks.
@@ -485,7 +497,8 @@ def _bad_steps_of(entries: List[List[_RF]], size: int, raw: list, walk_type: int
     return sorted(bad), False
 
 
-def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) -> Optional[Tuple[int, fmpq_mat]]:
+def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS,
+                steps_out: Optional[list] = None) -> Optional[Tuple[int, fmpq_mat]]:
     """Exact product of a walk's first ``K`` factors, through its bad steps (R61).
 
     ``K`` = 1 + the last bad step (:func:`bad_steps`).  Each factor — ``M(n)^-T`` for type 1, ``M(n)`` for type 2 —
@@ -496,6 +509,8 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     :param traj_matrix: The trajectory matrix ``M(n)``.
     :param walk_type: ``1`` or ``2``.
     :param max_steps: Largest ``K`` built.
+    :param steps_out: When given, receives the bad steps (:func:`bad_steps`) as soon as they are known, so a caller
+        can report them without computing them again (for type 1 that needs a symbolic ``det M(n)``).
     :return: ``(K, F)``, or ``None`` when no step is bad.
     :raises SingularWalk: When ``det M ≡ 0`` for type 1.
     :raises ValueError: When the prefix would be longer than ``max_steps``, or the matrix has unsubstituted parameters.
@@ -503,11 +518,11 @@ def walk_prefix(traj_matrix, walk_type: int, max_steps: int = MAX_PREFIX_STEPS) 
     """
     raw: list = []
     entries, size = _entries(traj_matrix, raw)
-    return _walk_prefix_of(entries, size, raw, walk_type, max_steps)
+    return _walk_prefix_of(entries, size, raw, walk_type, max_steps, steps_out)
 
 
 def _walk_prefix_of(entries: List[List[_RF]], size: int, raw: list, walk_type: int,
-                    max_steps: int) -> Optional[Tuple[int, fmpq_mat]]:
+                    max_steps: int, steps_out: Optional[list] = None) -> Optional[Tuple[int, fmpq_mat]]:
     """
     :func:`walk_prefix` on an already parsed matrix (same return value and exceptions).
     :param entries: The reduced entries (:func:`_entries`).
@@ -515,10 +530,13 @@ def _walk_prefix_of(entries: List[List[_RF]], size: int, raw: list, walk_type: i
     :param raw: The unreduced denominators.
     :param walk_type: ``1`` or ``2``.
     :param max_steps: Largest ``K`` built.
+    :param steps_out: When given, receives the bad steps.
     :return: ``(K, F)``, or ``None`` when no step is bad.
     """
     det: list = []
     steps, singular = _bad_steps_of(entries, size, raw, walk_type, det)
+    if steps_out is not None:
+        steps_out.extend(int(s) for s in steps)
     if singular:
         raise SingularWalk("det M(n) ≡ 0: a type-1 walk has nothing to invert")
     if not steps:

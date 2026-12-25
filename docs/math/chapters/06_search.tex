@@ -248,11 +248,57 @@ tabu list is what keeps the greedy move from returning to where it came from.
 \end{remark}
 
 \subsection{Temperature schedule}
-$T$ changes only after an \emph{accepted} move. After $k$ accepted moves
-\begin{equation}\label{eq:search-schedule}
-  T_k = \begin{cases} T_0/\ln(k+1) & \text{\code{log} (default)},\ k\ge 1,\\ T_0/(k+1) & \text{\code{linear}},\end{cases}
-  \qquad T_0=\text{\code{ANNEAL_T0}}=1 .
+\paragraph{Default: the measured-$\Delta\delta$ (\code{target}) schedule.} The temperature is set from the scale of the
+objective, measured during the run, not from a constant. Let $m$ be the median of $|J'-J|$ over the last
+\code{ANNEAL_TEMP_WINDOW} $=100$ \emph{worsening} best-neighbour proposals ($J'<J$, finite), and let $w$ be the
+number of distinct rays evaluated so far (walked or read from a stored row). After every evaluated step
+\begin{equation}\label{eq:search-target}
+  T = \frac{m}{\ln(1/p_w)},\qquad p_w = p_0\Bigl(\frac{p_{\mathrm{end}}}{p_0}\Bigr)^{\min(1,\,w/W)^{\gamma}},
 \end{equation}
+with $p_0=$ \code{ANNEAL_P0} $=0.9$, $p_{\mathrm{end}}=$ \code{ANNEAL_P_END} $=0.01$, the shape
+$\gamma=$ \code{ANNEAL_P_POWER} $=4$ and the walk budget $W=$ \code{ANNEAL_BUDGET_STEPS}$\cdot2\chsdflat$ with
+\code{ANNEAL_BUDGET_STEPS} $=200$ full neighbourhoods (kite, $\chsdflat=6$: $W=2400$; a fixed $W$ is set with
+\code{ANNEAL_WALK_BUDGET}); before the first worsening proposal $T=T_0$. By construction $\exp(-m/T)=p_w$: a
+\emph{typical} worsening move is accepted with probability $0.9$ at the start and $1/100$ at the end of the budget,
+whatever the CMF, the depth or the angular resolution. With $\gamma=4$ the run stays hot for most of the budget and
+cools at the end: $p_w=0.88,\ 0.68,\ 0.50,\ 0.22,\ 0.05$ at $w/W=0.25,\ 0.5,\ 0.6,\ 0.75,\ 0.9$.
+
+\emph{The clock $w$ counts rays, not new walks.} A ray counts once per run, whether it is walked or served from a
+stored row (the analysis stage's rows, or an earlier attempt's). So the cooling, and with it the path, does not depend
+on what is already stored: a shard re-run after a killed attempt takes the same path as an uninterrupted run, and the
+tuning simulator (which counted the same way) is reproduced move for move. A clock of new walks would restart the
+cooling on every resume. The price is that a run seeded in an explored region spends clock on cheap stored rays; the
+new walks are at most $w$. The run ends when $w\ge W$ (the step in
+progress finishes its neighbourhood); \code{ANNEAL_TMIN} does not stop it, since $T$ can legitimately be
+$\sim10^{-4}$.
+\impl{dreamer/search/methods/annealing/annealing_scan.py::_target_temp}
+
+\paragraph{Why (R87, December 2026).} With the legacy schedule below, $T$ falls from $1$ to $0.161$ in 500 accepted
+moves, but on the Feynman kite CMF ($\pi$, 6-D, depth 1000, $L_1\le100$; Zeus job 5031402, 56 shards) the median
+worsening best-neighbour $\Delta\delta$ was $-0.0011$ (95\,\% within $0.027$). At $T\approx0.18$,
+$\exp(-0.0011/0.18)=0.994$: 97.5\,\% of the worsening moves were accepted, and SA was a tabu random walk that spent a
+median 56\,\% of a shard's walks after its last improvement. Any fixed $T_0$ breaks on the next CMF, because the
+$\delta$ differences scale with the CMF, the depth and the step size; \eqref{eq:search-target} measures them.
+(\code{context/investigations/search_speed/r87_sa_schedule/}.)
+
+\paragraph{Why these values.} $p_0$, $p_{\mathrm{end}}$, $\gamma$ and the budget are tuned, not derived; the
+temperature scale $m$ is the derived part. A faster cooling ($p_0=0.5$, $\gamma=1$, 100 neighbourhoods) lost the best
+$\delta$ on hard kite shards whose best rays lie on a narrow ridge: the old schedule had found them, so the cause was
+the cooling, not the budget. $p_0=0.9$, $\gamma=4$ was then checked on 15 kite shards with 200 neighbourhoods (better than the
+old schedule on 9, equal on 3, worse on 3; a partial run found 200 $\ge$ 150 on every kite shard, better on 3) and,
+without per-family tuning, with 150 and 200 neighbourhoods on 2F1 $\log2$, two 3F2 families, $S$ $\log3$, 4F3
+Catalan and a Meijer-$G$ $G^{4,2}_{4,4}$ shard (3 seeds each): with 150 equal to the old schedule on 4 of 5 pFq
+families; 200 never better than 150 there after the micro-climb, at up to $3.6\times$ the time. The default is 200
+neighbourhoods (decided December 2026: the better results win over the time); 150 is the cheaper alternative.
+(\code{context/investigations/search_speed/r87_sa_schedule/tuning/}.)
+
+\paragraph{Legacy schedules.} With \code{ANNEAL_SCHEDULE} $=$ \code{log} or \code{linear}, $T$ changes only after an
+\emph{accepted} move. After $k$ accepted moves
+\begin{equation}\label{eq:search-schedule}
+  T_k = \begin{cases} T_0/\ln(k+1) & \text{\code{log}},\ k\ge 1,\\ T_0/(k+1) & \text{\code{linear}},\end{cases}
+  \qquad T_0=\text{\code{ANNEAL_T0}}=1 ,
+\end{equation}
+and the run stops after \code{ANNEAL_MAX_ITERS} $=500$ accepted moves.
 \begin{center}
 \begin{tabular}{lrrrrr}
 \toprule
@@ -263,38 +309,60 @@ $k$ & 0 & 1 & 2 & 10 & 500\\
 \bottomrule
 \end{tabular}
 \end{center}
-Consequences for the defaults (checked numerically):
+Consequences (checked numerically):
 \begin{itemize}
   \item With \code{log}, $T_1=1/\ln 2>T_0$: the first accepted move \emph{raises} the temperature.
   \item With \code{log}, $T\le$ \code{ANNEAL_TMIN} $=10^{-4}$ would need $k\ge e^{10^4}-1$ accepted moves, so the stop
-        is always the move budget \code{ANNEAL_MAX_ITERS} $=500$ (or a safety net). With \code{linear} it would need
-        $k\ge 9999$, again beyond the budget. \code{ANNEAL_TMIN} is only a safety net.
-  \item At the end of a default run $T_{500}\approx0.161$, so a $\delta$ drop of $0.01$, $0.05$, $0.1$ or $0.3$ is
-        still accepted with probability $0.94$, $0.73$, $0.54$ or $0.16$. On the $\delta$ scale of pFq CMFs, where the
-        best $\delta$ values of a shard typically differ by a few tenths, SA stays exploratory to the end. The
-        refinement of the final answer is left to the micro-climb (\cref{sec:search-microclimb}).
+        is always the move budget (or a safety net); \code{linear} would need $k\ge 9999$.
+  \item At the end of a \code{log} run $T_{500}\approx0.161$, so a $\delta$ drop of $0.01$, $0.05$, $0.1$ or $0.3$ is
+        still accepted with probability $0.94$, $0.73$, $0.54$ or $0.16$ — far above the kite's typical drop.
 \end{itemize}
 The logarithmic schedule is the classical one for which annealing converges to a global optimum when the constant is
-large enough \cite{c06:geman1984,c06:hajek1988}; RD keeps it from the reference implementation.
-\textbf{[check, open question for the authors: was $T_0=1$ with the \code{log} schedule chosen for the $\delta$
-scale (if so, on which CMFs and by what criterion), or taken over unchanged from the reference implementation? No
-record of a tuning exists in \code{context/}.]}
+large enough \cite{c06:geman1984,c06:hajek1988}; it came from the reference implementation.
+\code{LEGACY_ANNEAL_SETTINGS} (\code{dreamer.configs.search}) restores it together with the legacy resolution step, doubling
+budget, reservoir and no kicks.
 
-\subsection{Length doubling, reseeding and termination}
-When the best neighbour is rejected, or when $\chsN(z)$ is empty, SA replaces $z$ by $2z$ (same ray; the next
-neighbourhood is twice as fine, \cref{sec:search-flatland}) and increments the doubling counter; an accepted move
-resets it. Accepted vectors are not reduced either, so between reseeds the angular step size of SA never increases:
-SA starts coarse and refines where it is rejected. Once $2^j\|z\|$ exceeds the cap all neighbours are filtered out, and
-the remaining doublings cost no walks (their real-space images are computed exactly however large $z$ grows,
-\cref{sec:search-flatland}). After \code{ANNEAL_MAX_DOUBLINGS} consecutive doublings SA \emph{reseeds}: it
-takes the next candidate of the seed queue, clears the tabu list, and continues with the same temperature and move
-budget.
+\subsection{Resolution steps, kicks, reseeding and termination}
+When the best neighbour is rejected, or when $\chsN(z)$ is empty, SA moves $z$ to the next resolution of the same ray
+(no GCD reduce, so the next neighbourhood is finer, \cref{sec:search-flatland}) and increments a counter; an accepted
+move resets it. With $z=\mu\,p$ ($p$ primitive in flatland), \code{ANNEAL_SCALE_MODE} $=$ \code{next} (default) gives
+$(\mu+1)\,p$, so every resolution $1,2,3,\dots$ is visited; \code{double} (legacy, the reference) gives $2\mu\,p$,
+i.e.\ only $1,2,4,8,\dots$ On the kite the best ray of one shard, $(3,3,9,-9,-3,1)$ with $\delta=0.1986$, is a $\pm1$
+neighbour of a resolution-3 point only; doubling never reached it. Once a resolution exceeds the cap all neighbours
+are filtered out, and the remaining steps cost no walks (their real-space images are computed exactly however large
+$z$ grows, \cref{sec:search-flatland}).
+
+After \code{ANNEAL_MAX_DOUBLINGS} $=3$ consecutive resolution steps the direction is \emph{stuck}. SA then
+\emph{kicks} (iterated local search): up to \code{ANNEAL_KICKS} $=2$ times it restarts near the best point so far
+$z^\ast=\mu^\ast p^\ast$, at
+\[
+  z_{\mathrm{kick}}=\operatorname{round}\bigl(t\,p^\ast\bigr),\qquad t\,\|p^\ast\|_\star\sim
+  U\bigl[\code{ANNEAL_KICK_LO}\cdot\|p^\ast\|_\star,\ L\bigr],\quad \code{ANNEAL_KICK_LO}=0.25,
+\]
+i.e.\ a lattice point close to the best direction at a random resolution, coarser or finer than $p^\ast$
+(\code{ANNEAL_KICK_MODE} $=$ \code{round}; in the cone, within the cap, not the best ray itself; optionally plus
+\code{ANNEAL_KICK_MOVES} $=0$ random $\pm1$ moves), drawn from a seeded stream of its own, with a cleared tabu list.
+(\code{scale} kicks, $s\,p^\ast$ with $s\in$ \code{ANNEAL_KICK_SCALES}, only refine, and at a long best ray every
+$s>1$ exceeds the cap.) Only when the kicks are used up does it \emph{reseed}:
+it takes the next candidate of the seed queue, clears the tabu list, and resets the kick count. The temperature and
+the budget carry on.
+\impl{dreamer/search/methods/annealing/annealing_scan.py::SimulatedAnnealingSearch._kick_candidate}
+
+\paragraph{Why kicks.} On the kite the best rays of the best shards all lie on a wall of the shard cone (one cone
+inequality tight), on a narrow diagonal ridge of $\delta$ (for one shard the rays $(a,a,b,-b,-a,c)$ with
+$b/a\approx2.9$, $c/a\approx0.3$). A $\pm1$ move leaves the ridge, so a cool SA stops at the first ridge point it
+reaches, and which ridge point holds the shard's best $\delta$ is a matter of lattice luck. The legacy (hot) SA
+sampled the ridge by wandering; a kick lands on another rational approximation of the best direction, i.e.\ on
+another ridge point, and the climb from there finds the ridge's best points at a fraction of the walks. On the
+kite's two best rays, $(3,3,9,-9,-3,1)$ with $\delta=0.1986$ is $\operatorname{round}(0.4\cdot(7,7,23,-23,-7,3))$:
+a coarser approximation of the ray a cool SA stops at.
 
 \paragraph{Seed queue.} The initial seed and every reseed come from one queue:
 \begin{enumerate}
   \item the shard's stored identified rows for $c$ (usually the analysis stage's) with a finite score, the same start
         point and an exact flatland preimage, ordered by score (best first, ties by trajectory id);
-  \item then \code{ANNEAL_RESERVOIR_SIZE} fresh directions from the shard sampler, shortest ($\ell_2$) first.
+  \item then \code{ANNEAL_RESERVOIR_SIZE} $=200$ fresh directions from the shard sampler, shortest ($\ell_2$) first
+        (legacy 10: with fast reseeding the run ran out of seeds).
 \end{enumerate}
 A candidate is skipped if its ray was already used as a seed or accepted as a position in this run, or if none of its
 neighbours is inside the cone and the cap (such a seed would only double and reseed); otherwise it is walked and used
@@ -307,33 +375,41 @@ trajectories got no annealing at all, and every reseed returned the original see
 added with PR \#10; on 12 searched 5-dimensional shards SA then did better on 6 and equally well on 5
 (\code{context/IDEAS_INDEX.md}, C4).
 
-\paragraph{Termination.} The run stops at the first of: \code{ANNEAL_MAX_ITERS} accepted moves; $T\le$
-\code{ANNEAL_TMIN}; \code{ANNEAL_MAX_TOTAL_STEPS} loop iterations (accepted, rejected and doubling steps); or
-\code{ANNEAL_MAX_RESEEDS} consecutive reseeds that found no candidate. The last two are safety nets added after a
-12-hour stall in June 2026 (a seed whose whole neighbourhood was outside the cap doubled and reseeded without end).
+\paragraph{Termination.} The run stops at the first of: the walk budget (\code{target}) or \code{ANNEAL_MAX_ITERS}
+accepted moves / $T\le$ \code{ANNEAL_TMIN} (legacy); \code{ANNEAL_MAX_TOTAL_STEPS} loop iterations (accepted,
+rejected and resolution steps); or \code{ANNEAL_MAX_RESEEDS} consecutive reseeds that found no candidate. The last two
+are safety nets added after a 12-hour stall in June 2026 (a seed whose whole neighbourhood was outside the cap
+doubled and reseeded without end).
 
 \begin{algorithm}[ht]
 \caption{Simulated annealing for one (shard, constant)}\label{alg:search-sa}
 \begin{algorithmic}[1]
 \Require seed queue $Q$, cap $L$, knobs of \cref{tab:search-sa-knobs}
-\State $z\gets$ injected seed if valid, else the first usable candidate of $Q$;\ $J\gets\chsJ_c(z)$
-\State $T\gets T_0$;\ $k\gets 0$;\ $\chsT\gets[z]$;\ $m\gets 0$ \Comment{$k$ accepted moves, $m$ doublings}
-\While{$k<k_{\max}$ \textbf{and} $T>T_{\min}$ \textbf{and} steps $\le$ step cap}
+\State $z\gets$ injected seed if valid, else the first usable candidate of $Q$;\ $J\gets\chsJ_c(z)$;\ $z^\ast\gets z$
+\State $T\gets T_0$;\ $\chsT\gets[z]$;\ $m\gets 0$;\ $\kappa\gets0$ \Comment{$m$ resolution steps, $\kappa$ kicks}
+\Procedure{Stuck}{}
+  \If{$\kappa<\kappa_{\max}$} \State $z\gets$ kick from $z^\ast$, $J\gets\chsJ_c(z)$, $\chsT\gets[z]$, $\kappa\gets\kappa+1$
+  \Else \State reseed from $Q$: $z\gets$ next candidate, $\chsT\gets[z]$, $\kappa\gets0$
+        (stop after \code{ANNEAL_MAX_RESEEDS} consecutive failures)
+  \EndIf
+\EndProcedure
+\While{$w<W$ (legacy: $k<k_{\max}$ \textbf{and} $T>T_{\min}$) \textbf{and} steps $\le$ step cap}
   \State $\chsN\gets\{z\pm e_i\}$ in the cone, within $L$, not in $\chsT$
   \If{$\chsN=\emptyset$}
-     \If{$m\ge m_{\max}$} \State reseed from $Q$: $z\gets$ next candidate, $\chsT\gets[z]$, $m\gets0$
-     \Else \State $z\gets 2z$, $m\gets m+1$
+     \If{$m\ge m_{\max}$} \State $m\gets0$; \Call{Stuck}{}
+     \Else \State $z\gets$ next resolution of $z$, $m\gets m+1$
      \EndIf
      \State \textbf{continue}
   \EndIf
   \State evaluate $\chsN$ as one batch; $z'\gets\arg\max_{\chsN}\chsJ_c$; append $\chsN$ and $z$ to $\chsT$
   \If{$J'\ge J$ \textbf{or} $u<\exp((J'-J)/T)$ with $u\sim U(0,1)$}
-     \State $z\gets z'$, $J\gets J'$, $k\gets k+1$, $m\gets0$, $T\gets T_k$
+     \State $z\gets z'$, $J\gets J'$, $m\gets0$; if $J>\chsJ_c(z^\ast)$ then $z^\ast\gets z$
   \ElsIf{$m\ge m_{\max}$}
-     \State reseed from $Q$ (stop after \code{ANNEAL_MAX_RESEEDS} consecutive failures)
+     \State $m\gets0$; \Call{Stuck}{}
   \Else
-     \State $z\gets 2z$, $m\gets m+1$
+     \State $z\gets$ next resolution of $z$, $m\gets m+1$
   \EndIf
+  \State $T\gets$ \eqref{eq:search-target} (legacy: $T_k$ of \eqref{eq:search-schedule} after an accepted move)
 \EndWhile
 \end{algorithmic}
 \end{algorithm}
@@ -344,15 +420,24 @@ added with PR \#10; on 12 searched 5-dimensional shards SA then did better on 6 
 \toprule
 Knob (\code{config.search}) & Default & Effect\\
 \midrule
-\code{ANNEAL_T0} & $1.0$ & initial temperature $T_0$\\
-\code{ANNEAL_SCHEDULE} & \code{log} & \eqref{eq:search-schedule}; \code{log} or \code{linear}\\
-\code{ANNEAL_MAX_ITERS} & $500$ & accepted moves $k_{\max}$; the actual stop condition\\
-\code{ANNEAL_TMIN} & $10^{-4}$ & $T_{\min}$; never reached with the defaults\\
+\code{ANNEAL_SCHEDULE} & \code{target} & \eqref{eq:search-target}; legacy \code{log} or \code{linear} \eqref{eq:search-schedule}\\
+\code{ANNEAL_BUDGET_STEPS} & $200$ & $W/(2\chsdflat)$, the budget in full neighbourhoods\\
+\code{ANNEAL_WALK_BUDGET} & $0$ & a fixed $W$ (distinct rays evaluated) instead; $0$ = from \code{ANNEAL_BUDGET_STEPS}\\
+\code{ANNEAL_P0}, \code{ANNEAL_P_END} & $0.9$, $0.01$ & target acceptance of a typical worsening move at the start / end\\
+\code{ANNEAL_P_POWER} & $4$ & $\gamma$, shape of the cooling ($1$ = geometric)\\
+\code{ANNEAL_TEMP_WINDOW} & $100$ & worsening moves that set the $|\Delta\delta|$ scale $m$\\
+\code{ANNEAL_T0} & $1.0$ & $T_0$ (\code{target}: only before the first worsening move)\\
+\code{ANNEAL_MAX_ITERS} & $500$ & legacy: accepted moves $k_{\max}$, the stop condition\\
+\code{ANNEAL_TMIN} & $10^{-4}$ & legacy: $T_{\min}$; never reached\\
 \code{ANNEAL_TABU_SIZE} & $70$ & tabu list length (reference: $14\cdot5$)\\
-\code{ANNEAL_MAX_DOUBLINGS} & $50$ & $m_{\max}$, consecutive doublings before a reseed\\
+\code{ANNEAL_SCALE_MODE} & \code{next} & resolution step $\mu p\to(\mu+1)p$; legacy \code{double}\\
+\code{ANNEAL_MAX_DOUBLINGS} & $3$ & $m_{\max}$, consecutive resolution steps before a kick / reseed (legacy $50$)\\
+\code{ANNEAL_KICKS} & $2$ & $\kappa_{\max}$, kicks from the best point before a reseed (legacy $0$)\\
+\code{ANNEAL_KICK_MODE}, \code{ANNEAL_KICK_LO} & \code{round}, $0.25$ & kick at a random resolution of the best direction\\
+\code{ANNEAL_KICK_MOVES}, \code{ANNEAL_KICK_SCALES} & $0$, $(1,2,3)$ & extra random $\pm1$ moves; \code{scale}-kick resolutions\\
 \code{ANNEAL_MAX_TOTAL_STEPS} & $10\,000$ & step cap: all loop iterations\\
 \code{ANNEAL_MAX_RESEEDS} & $5$ & consecutive failed reseeds before stopping\\
-\code{ANNEAL_RESERVOIR_SIZE} & $10$ & fresh samples appended to the seed queue\\
+\code{ANNEAL_RESERVOIR_SIZE} & $200$ & fresh samples appended to the seed queue (legacy $10$)\\
 \code{ANNEAL_NUM_EVAL_WORKERS} & $0$ & eval-pool cap ($0$ = the shard's whole core budget)\\
 \code{ANNEAL_LOOKAHEAD} & \code{auto} & speculative next-step walks (\cref{sec:search-concurrency})\\
 \code{ANNEAL_CONCURRENT_SHARDS} & $0$ & shards at once ($0$ = automatic, $1$ = sequential)\\
@@ -366,9 +451,11 @@ annealing.}\label{tab:search-sa-knobs}
 \end{table}
 
 \paragraph{Cost.} A step costs at most $2\chsdflat$ walks: mostly new walks early on, mostly cache hits after a reseed
-into an explored region. A run costs at most $2\chsdflat\cdot$\code{ANNEAL_MAX_TOTAL_STEPS} walks and in practice a
-few hundred to a few thousand per (shard, constant) (4285 rows for four 2F1 shards with 500 accepted moves each,
-laptop, November 2026). A step waits for its slowest walk; walk times within a shard spread about $7\times$, which is
+into an explored region. With \code{target} a run costs at most $W+2\chsdflat$ walks (the budget counts every
+distinct ray, also those served from stored rows, so it is an upper bound on new walks). The legacy schedule had no walk
+bound but $2\chsdflat\cdot$\code{ANNEAL_MAX_TOTAL_STEPS}, and in practice spent a few hundred to a few thousand
+walks per (shard, constant) (4285 rows for four 2F1 shards with 500 accepted moves each, laptop, November 2026; a
+median of $\sim$2000 on the kite). A step waits for its slowest walk; walk times within a shard spread about $7\times$, which is
 what the look-ahead below exploits.
 
 \paragraph{Why simulated annealing.} SA needs no gradient (the objective is piecewise constant on the lattice and

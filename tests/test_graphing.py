@@ -72,8 +72,20 @@ class TestSemivariogram:
 # Grapher I/O (histograms + bumpiness table; no CMF object required)
 # ---------------------------------------------------------------------------
 
+#: Stand-in CMF: only its dimension enters a row's Tier-1 fingerprint (walk depth from the direction's length).
+_CMF = SimpleNamespace(dim=lambda: 2)
+
+
 def _shard(cmf_name, encoding):
-    return SimpleNamespace(cmf_name=cmf_name, encoding=encoding, cmf=None)
+    return SimpleNamespace(cmf_name=cmf_name, encoding=encoding, cmf=_CMF)
+
+
+def _fresh_fp(cmf, direction):
+    """Current Tier-1 fingerprint of *direction* (rows must be fresh to be graphed / ranked; R92 item 9)."""
+    from dreamer.utils.storage.trajectory_attributes import tier1_config_fingerprint, walk_depth_for
+    from dreamer.utils.walk_type import searchable_walk_type
+    return str(tier1_config_fingerprint(walk_depth_for(cmf, dict(enumerate(direction))),
+                                        walk_type=searchable_walk_type(None)))
 
 
 class _Const:
@@ -96,7 +108,7 @@ def _rec(tid, cmf, sid, delta, direction, seq=None):
         "trajectory_id": tid, "cmf_id": cmf, "shard_id": sid,
         "constant": "pi",
         "start_point": [0, 0], "direction": list(direction),
-        "delta": delta, "identified": True,
+        "delta": delta, "identified": True, "config_fingerprint": _fresh_fp(_CMF, direction),
     }
     if seq is not None:
         rec["delta_sequence"] = seq

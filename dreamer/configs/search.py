@@ -5,9 +5,12 @@ numerical tolerances of δ / identification, and the shared seed.
 """
 from dataclasses import dataclass, field
 from typing import Callable, Optional
-from .configurable import Configurable
+from .configurable import Configurable, require_choice, require_increasing_ints, require_int, require_number
 from typing import Tuple
 import math
+
+#: Allowed values of ``MICRO_CLIMB_SCHEDULE`` (``discrete_local_max.MICRO_CLIMB_SCHEDULES`` is this tuple).
+MICRO_CLIMB_SCHEDULE_CHOICES: Tuple[str, ...] = ("rounds", "async")
 
 
 def traj_from_dim(dim: int) -> int:
@@ -44,6 +47,49 @@ def ga_population(dim: int) -> int:
     :return: Population size (``20 + 2 * dim``).
     """
     return 20 + 2 * dim
+
+
+#: Values of ``ANNEAL_SCHEDULE`` (R87 'target' default; legacy 'log' / 'linear').
+ANNEAL_SCHEDULE_CHOICES: Tuple[str, ...] = ("target", "log", "linear")
+
+
+def validate_deep_rewalk(cfg: "SearchConfig") -> None:
+    """
+    Check the deep re-walk settings (R96; fail fast: called at the start of every shard search, and by the search
+    section's ``validate`` where the settings validation exists).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when a ``DEEP_REWALK*`` setting is out of
+        range (see each field's description).
+    """
+    def bad(name, value, allowed):
+        """The error of a bad setting."""
+        return ValueError(f"bad setting search.{name} = {value!r}; allowed: {allowed}")
+
+    def number(name, value, low, high=math.inf, low_open=False):
+        """A finite real in [low, high] (or (low, high] when ``low_open``)."""
+        allowed = f"a finite number {'>' if low_open else '>='} {low}" + (f" and <= {high}" if high < math.inf else "")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise bad(name, value, allowed)
+        if value < low or (low_open and value == low) or value > high:
+            raise bad(name, value, allowed)
+
+    on = getattr(cfg, "DEEP_REWALK", False)
+    if not isinstance(on, bool):
+        raise bad("DEEP_REWALK", on, "True or False")
+    k = getattr(cfg, "DEEP_REWALK_FINALISTS", 5)
+    if isinstance(k, bool) or not isinstance(k, int) or k < 2:
+        raise bad("DEEP_REWALK_FINALISTS", k, "an int >= 2")
+    number("DEEP_REWALK_GATE_BAND", getattr(cfg, "DEEP_REWALK_GATE_BAND", 0.005), 0)
+    depths = getattr(cfg, "DEEP_REWALK_DEPTHS", ())
+    if (not isinstance(depths, (tuple, list)) or not depths
+            or any(isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in depths)
+            or any(b <= a for a, b in zip(depths, depths[1:]))):
+        raise bad("DEEP_REWALK_DEPTHS", depths, "a non-empty, strictly increasing sequence of ints >= 1")
+    number("DEEP_REWALK_SHARD_BUDGET", getattr(cfg, "DEEP_REWALK_SHARD_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_RUN_BUDGET", getattr(cfg, "DEEP_REWALK_RUN_BUDGET", 0.01), 0, 1, low_open=True)
+    number("DEEP_REWALK_COST_EXPONENT", getattr(cfg, "DEEP_REWALK_COST_EXPONENT", 1.4), 1)
+    number("DEEP_REWALK_DUPLICATE_TOL", getattr(cfg, "DEEP_REWALK_DUPLICATE_TOL", 1e-12), 0)
 
 
 @dataclass
@@ -217,25 +263,73 @@ class SearchConfig(Configurable):
     )
 
     # ============================== Simulated Annealing settings ==============================
+    ANNEAL_SCHEDULE: str = field(
+        default="target",
+        metadata={"description": "Cooling schedule. 'target' (default, R87): T = median |Δδ| of the last ANNEAL_TEMP_WINDOW worsening best-neighbour moves / ln(1/p), the target acceptance p of a typical worsening move falling from ANNEAL_P0 to ANNEAL_P_END (shape ANNEAL_P_POWER) over the walk budget (ANNEAL_WALK_BUDGET distinct rays evaluated); the run ends on the walk budget. Legacy: 'log' (T0/log(k+1)) or 'linear' (T0/(k+1)), k = accepted moves, ending on ANNEAL_MAX_ITERS / ANNEAL_TMIN (see LEGACY_ANNEAL_SETTINGS)."},
+    )
     ANNEAL_T0: float = field(
         default=1.0,
-        metadata={"description": "Initial temperature for simulated annealing cooling schedule."},
+        metadata={"description": "Initial temperature. 'target': only until the first worsening move is measured; 'log'/'linear': the schedule's scale."},
     )
     ANNEAL_TMIN: float = field(
         default=1e-4,
-        metadata={"description": "Minimum temperature threshold; annealing stops when T drops below this. Lower than T0/(MAX_ITERS+1) means Tmin acts as a safety net rather than the primary stop condition."},
-    )
-    ANNEAL_SCHEDULE: str = field(
-        default="log",
-        metadata={"description": "Cooling schedule type: 'linear' (T0/(k+1)) or 'log' (T0/log(k+1))."},
+        metadata={"description": "Legacy schedules only: annealing stops when T drops below this (a safety net; never reached with 'log'). Ignored by 'target', whose T legitimately goes below 1e-4."},
     )
     ANNEAL_MAX_ITERS: int = field(
         default=500,
-        metadata={"description": "Maximum number of accepted moves (primary stop condition). Primary termination criterion; Tmin is a secondary safety net."},
+        metadata={"description": "Legacy schedules only: accepted moves after which the run stops (their primary stop). 'target' stops on ANNEAL_WALK_BUDGET."},
+    )
+    ANNEAL_WALK_BUDGET: int = field(
+        default=0,
+        metadata={"description": "'target' schedule: the run ends after this many distinct rays evaluated — the cooling clock and the stop. A ray counts once per run whether it is walked or served from a stored row (a resumed shard therefore takes the same path as an uninterrupted one), so it bounds the new walks from above (at most one neighbourhood, 2 d_flat walks, past it). 0 (default) = ANNEAL_BUDGET_STEPS x 2 d_flat (d_flat = the shard's flatland dimension), i.e. a fixed number of full neighbourhoods; kite (d_flat 6): 2400."},
+    )
+    ANNEAL_BUDGET_STEPS: int = field(
+        default=200,
+        metadata={"description": "'target' schedule with ANNEAL_WALK_BUDGET = 0: the budget in full neighbourhoods (2 d_flat walks each). 200 (user 2026-12-25: the better results): on the kite 200 >= 150 on every shard checked and better on 3; on the other families (Zeus 5058472 / 5058494, 5 pFq families + G4244) 200 equals 150 after the micro-climb at up to 3.6x the time. 150 is the cheaper choice when time matters more than the last δ."},
+    )
+    ANNEAL_P0: float = field(
+        default=0.9,
+        metadata={"description": "'target' schedule: acceptance probability of a typical (median) worsening move at the start of the walk budget. 0.9 (with ANNEAL_P_POWER 4): validated on the kite (Zeus 5063345, 200 neighbourhoods: better than the old schedule on 9 of 15 shards, worse on 3) and on 6 other families (150 and 200 neighbourhoods); 0.5 / power 1 cooled too fast on hard kite shards (R87 tuning README §5)."},
+    )
+    ANNEAL_P_END: float = field(
+        default=0.01,
+        metadata={"description": "'target' schedule: acceptance probability of a typical worsening move at the end of the walk budget."},
+    )
+    ANNEAL_P_POWER: float = field(
+        default=4.0,
+        metadata={"description": "'target' schedule: shape of the cooling, p = ANNEAL_P0 (ANNEAL_P_END/ANNEAL_P0)^((walks/budget)^ANNEAL_P_POWER); 1 = geometric, > 1 stays hot longer and cools at the end. Default 4 (with P0 0.9, P_END 0.01): p = 0.88 / 0.68 / 0.50 / 0.22 / 0.05 at 25 / 50 / 60 / 75 / 90 % of the budget."},
+    )
+    ANNEAL_TEMP_WINDOW: int = field(
+        default=100,
+        metadata={"description": "'target' schedule: how many of the latest worsening best-neighbour moves set the |Δδ| scale (it follows the current region and resolution)."},
+    )
+    ANNEAL_SCALE_MODE: str = field(
+        default="next",
+        metadata={"description": "Resolution step of a stuck direction (rejection or no valid neighbour): 'next' (default, R87) m·p -> (m+1)·p, so every resolution 1, 2, 3, ... is visited; 'double' (legacy) m·p -> 2m·p."},
     )
     ANNEAL_MAX_DOUBLINGS: int = field(
-        default=50,
-        metadata={"description": "Cap on consecutive trajectory length-doublings on rejection before reseeding. Reference effectively uses infinity; 50 keeps reseeding rare while acting as a safety net."},
+        default=3,
+        metadata={"description": "Consecutive resolution steps (see ANNEAL_SCALE_MODE) on a stuck direction before a kick or a reseed. R87: 3 (legacy 50 kept a stuck run wandering in one region)."},
+    )
+    ANNEAL_KICKS: int = field(
+        default=2,
+        metadata={"description": "When a direction is stuck, restart this many times near the best point so far (a lattice point near its direction at a random resolution, see ANNEAL_KICK_MODE, plus ANNEAL_KICK_MOVES random ±1 moves) before reseeding; the count resets on a reseed. 0 = reseed directly (legacy)."},
+    )
+    ANNEAL_KICK_MODE: str = field(
+        default="round",
+        metadata={"description": "Where a kick starts: 'round' (default) = the best point's primitive vector scaled to a random length in [ANNEAL_KICK_LO x its length, SEARCH_MAX_TRAJ_LEN] and rounded (coarser and finer approximations of the best direction); 'scale' = the primitive vector times a value from ANNEAL_KICK_SCALES."},
+    )
+    ANNEAL_KICK_LO: float = field(
+        default=0.25,
+        metadata={"description": "'round' kicks: shortest kick length as a fraction of the best primitive ray's length."},
+    )
+    ANNEAL_KICK_MOVES: int = field(
+        default=0,
+        metadata={"description": "Random ±1 unit moves added to a kick point (R87 tuning: 0 and 1 did equally well with 'round' kicks; 'scale' kicks need some)."},
+    )
+    ANNEAL_KICK_SCALES: tuple = field(
+        default=(1, 2, 3),
+        metadata={"description": "'scale' kicks: resolutions (multiples of the best point's primitive flatland vector) a kick starts from."},
     )
     ANNEAL_MAX_TOTAL_STEPS: int = field(
         default=10_000,
@@ -250,8 +344,8 @@ class SearchConfig(Configurable):
         metadata={"description": "Maximum number of recent positions kept in the tabu list (reference: 14*5)."},
     )
     ANNEAL_RESERVOIR_SIZE: int = field(
-        default=10,
-        metadata={"description": "Number of initial candidate trajectories sampled for the SA seed selection."},
+        default=200,
+        metadata={"description": "Fresh trajectories sampled for the SA seed queue once the stored rows are used up. R87: 200 (legacy 10 ran out with fast reseeding); the kite sampler takes ~0.5 s for 200."},
     )
     ANNEAL_CONCURRENT_SHARDS: int = field(
         default=0,
@@ -264,6 +358,10 @@ class SearchConfig(Configurable):
     ANNEAL_OVERSUBSCRIBE: float = field(
         default=1.25,
         metadata={"description": "Run up to cores x this factor workers in total when shards run concurrently (K = cores*factor // workers per shard). > 1 lets the extra workers use cores that one shard leaves idle (waiting for its slowest walk, start-up, seeding) — with look-ahead on, its speculative walks run there. Measured on Zeus (5-D, two rounds): 1.25 with look-ahead on was fastest (~16 % faster than look-ahead off, ~35 % faster than 1.0 with look-ahead on); 1.5 was slower; without look-ahead it gives nothing. Costs ~20 % more memory (each shard's pool still caps itself to its memory share). 1.0 = one worker per core."},
+    )
+    ANNEAL_ELASTIC_CORES: bool = field(
+        default=True,
+        metadata={"description": "Elastic cores for concurrent shards: once no shard is queued, the cores of a finished shard go to a spare budget, and the eval pools of the shards still running borrow them whenever they have more queued walks than workers (micro-climb batches, SA steps wider than the pool, consolidation). The total of workers never exceeds the shard plan's K x W, borrowed cores bring their share of memory and are kept only if they fit, and a shard that ends or dies (also SIGKILL) returns them. Rows are unchanged (up to the known (p, q) cache order effect). False = every shard keeps its own workers. Does nothing with system.POOL_START_METHOD='fork' (such pools cannot add workers mid-run; System.run warns); the default 'auto' uses forkserver/spawn."},
     )
     ANNEAL_NUM_EVAL_WORKERS: int = field(
         default=0,
@@ -336,6 +434,63 @@ class SearchConfig(Configurable):
                   "114 forms, ≈ 2 h on 32 Zeus cores; with 10 forms ≈ 20 min, but smaller δ gains."},
     )
 
+    # ----- end-of-shard deep re-walk of the finalists (R96) -----
+    DEEP_REWALK: bool = field(
+        default=False,
+        metadata={"description": "End-of-shard deep re-walk of the finalists (R96, OFF by default): after a shard's "
+                  "micro-climb and consolidation, the top DEEP_REWALK_FINALISTS distinct finalists are walked deeper "
+                  "with their stored form (no LLL) through DEEP_REWALK_DEPTHS, as deep as the budget allows, and the "
+                  "shard best is chosen by the mean δ over the depths walked (less noisy than one read: kite Σ gap "
+                  "to the deep best 0.00384 -> 0.00115). The search row stays unchanged; the deep result is added to "
+                  "it (deep_delta, deep_delta_depths, deep_delta_values, deep_rewalk_pick). A 'deep_rewalk' event "
+                  "per shard and constant says what was re-walked or skipped and the budget used. See "
+                  "context/investigations/search_speed/r96_deep_rewalk/."},
+    )
+    DEEP_REWALK_FINALISTS: int = field(
+        default=5,
+        metadata={"description": "Deep re-walk (R96): number K of finalists, the shard's best rows by search δ; "
+                  "rows with the same δ (to DEEP_REWALK_DUPLICATE_TOL) and the same form count once (the 8F7 "
+                  "permutation copies). An int >= 2."},
+    )
+    DEEP_REWALK_GATE_BAND: float = field(
+        default=0.005,
+        metadata={"description": "Deep re-walk (R96) gate: the shard is re-walked only when at least 2 distinct "
+                  "finalists are within this δ of the best (inclusive), otherwise the winner is clear and nothing "
+                  "is walked. 0.005 ≈ 2.5x the per-read δ noise (R92); it skipped 17 of 66 prototype shards and "
+                  "never a shard whose pick changed. A finite number >= 0."},
+    )
+    DEEP_REWALK_DEPTHS: Tuple[int, ...] = field(
+        default=(1000, 1250, 1600, 2000, 2500, 3200, 4000),
+        metadata={"description": "Deep re-walk (R96): walk depths, ascending; each continues the previous depth's "
+                  "walk. A finalist stops at the deepest depth its share of the budget allows; the choice uses the "
+                  "depths every walked finalist reached. Strictly increasing positive ints."},
+    )
+    DEEP_REWALK_SHARD_BUDGET: float = field(
+        default=0.01,
+        metadata={"description": "Deep re-walk (R96) budget: this share of the shard's own search time (wall time "
+                  "from the shard's start to the end of its consolidation). Relative, not absolute minutes (user "
+                  "2026-12-24: absolute minutes add up over many shards). Prototype: 0.15 % of the run's search, "
+                  "max shard 0.92 %, depth 4000 in most shards. A number in (0, 1]."},
+    )
+    DEEP_REWALK_RUN_BUDGET: float = field(
+        default=0.01,
+        metadata={"description": "Deep re-walk (R96) whole-run cap: the re-walks of all shards of the run together "
+                  "use at most this share of the run's summed shard search time (read from the other shards' budget "
+                  "records, EXPORT_SEARCH_RESULTS/deep_rewalk/, of the same system.RUN_ID). A number in (0, 1]."},
+    )
+    DEEP_REWALK_COST_EXPONENT: float = field(
+        default=1.4,
+        metadata={"description": "Deep re-walk (R96): the cost of walking a ray to depth D grows as D^alpha; the "
+                  "next depth's cost is predicted from the ray's own measured cost so far, and a depth that would "
+                  "pass the ray's budget is not walked (a measured overrun also stops the ray). Measured alpha "
+                  "1.32-1.38 on small pFq, kite, G55 zeta(3), 8F7 zeta(5). A finite number >= 1."},
+    )
+    DEEP_REWALK_DUPLICATE_TOL: float = field(
+        default=1e-12,
+        metadata={"description": "Deep re-walk (R96): two finalists with the same form whose search δ differ by "
+                  "at most this are one finalist (symmetric copies). A finite number >= 0."},
+    )
+
     ENABLE_MICRO_HILL_CLIMB: bool = field(
         default=True,
         metadata={"description": "Enable the discrete micro-hill-climb finalization (resolution-doubling endgame) after every search method completes, run on the best-delta trajectory(ies) of each shard/constant. False => no finalization, byte-identical legacy behaviour."},
@@ -346,10 +501,43 @@ class SearchConfig(Configurable):
                   "a shard's best score are climbed per constant — the top ones by exact score, then shorter "
                   "direction (SEARCH_TRAJ_NORM), then trajectory id; duplicates of a ray take no slot. A cut tie set "
                   "emits a 'micro_climb_ties_capped' event (ties, kept, cut, kept score range, best cut score). "
-                  "0/None: climb every tie. Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
+                  "0/None: climb every tie (a negative value is an error). Default 50 (user 2026-12-23, R84): the kite run's plateau shards had up "
                   "to 1038 ties (micro-climbs of 5-9 h) while its three big gains came from tie sets of 1, 4 and 5; "
                   "an offline replay of its 56 micro-climbs ended 2 plateau shards lower by <=1.8e-4 at cap 50 "
                   "(8 at cap 20). No minimum-δ gate: every shard is still climbed."},
+    )
+    MICRO_CLIMB_SCHEDULE: str = field(
+        default="async",
+        metadata={"description": "How the tied climbs of a shard share the eval pool during the micro-climb (R91). "
+                  "'rounds': every round batches the candidates of all active climbs and waits for the slowest "
+                  "walk of the round. 'async': each climb takes its next step as soon as its own candidates are "
+                  "scored, so no climb waits for another climb's walks. Both give the same moves and results "
+                  "(merged climbs included), walk each ray once and write byte-identical shard JSONLs (the micro-climb's "
+                  "rows are written during the climb in deterministic chunks, one per virtual round, sorted by "
+                  "trajectory id); only the wall time differs — as far as every walk has the same outcome: the shared (p, q) "
+                  "form cache and failed walks (not cached, walked again; WalkError, worker death, matrix timeout) "
+                  "can depend on timing, see the parallel_micro_climb docstring. Default 'async': "
+                  "on a replay of the kite job's 56 micro-climbs (cap 50, simulated walk times) it cut the summed "
+                  "micro-climb wall time by ~6 % on 7 workers per shard and ~20 % on 28 (more idle workers at the "
+                  "end of each round), and was never slower in total."},
+    )
+    MICRO_CLIMB_TIE_BAND: Optional[float] = field(
+        default=0.01,
+        metadata={"description": "Micro-hill-climb finalization: a trajectory is tied with the shard's best when its "
+                  "score >= best - MICRO_CLIMB_TIE_BAND (inclusive; a number >= 0, in the objective's units; 0 = "
+                  "only equal scores). None: the rounding rule instead (MICRO_CLIMB_TIE_DECIMALS). Default 0.01 "
+                  "(R94, 2026-12-24): it contains every tie of the old 2-dp rounding rule, also after the cap, and "
+                  "has no rounding boundary (2 dp split 0.3451 / 0.3449 but tied 0.3449 / 0.3351, so the tie set "
+                  "jumped with the ±0.002 depth wobble of δ). Kite job 5031402 replay: same final δ as 2 dp with the "
+                  "job's ranking (+12% micro-climb walks); under the δ(1000) read noise model the worst shard loss "
+                  "is 1.5e-3 vs 4.7e-2 for 2 dp; narrower bands (0.001-0.005) and 3 dp miss real climb gains "
+                  "(up to 0.08). See context/investigations/search_speed/r94_tie_band/."},
+    )
+    MICRO_CLIMB_TIE_DECIMALS: int = field(
+        default=2,
+        metadata={"description": "Micro-hill-climb finalization, used only when MICRO_CLIMB_TIE_BAND is None: a "
+                  "trajectory is tied with the shard's best when its score rounds to the same number of decimals "
+                  "(int >= 0). 2 = the rule before R94; 3 = a 10x narrower bucket (still has rounding boundaries)."},
     )
 
     # ============================== Genetic search — parallelism ==============================
@@ -629,5 +817,89 @@ class SearchConfig(Configurable):
         )},
     )
 
+
+    def config_warnings(self):
+        """
+        Valid but ineffective settings, logged at the start of ``System.run``.
+        :return: A warning when ``ANNEAL_ELASTIC_CORES`` is on while ``system.POOL_START_METHOD`` is ``'fork'``
+            (pools of that start method cannot add workers mid-run, so no core is ever lent).
+        """
+        from .system import sys_config
+        method = str(getattr(sys_config, "POOL_START_METHOD", "auto") or "auto").lower()
+        if self.ANNEAL_ELASTIC_CORES and method == "fork":
+            return ["search.ANNEAL_ELASTIC_CORES=True does nothing with system.POOL_START_METHOD='fork' (fork pools "
+                    "cannot add workers mid-run); use 'auto', 'forkserver' or 'spawn' for elastic cores, or set "
+                    "ANNEAL_ELASTIC_CORES=False"]
+        return []
+
+    def validate(self) -> None:
+        """
+        Check the micro-climb knobs, whose bad values would otherwise show only after every shard's SA (the
+        schedule, R91), silently climb every tie (a negative cap, R84) or show only at the first micro-climb (the
+        tie rule, R94).
+        :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
+            ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
+            ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`), or a bad deep re-walk setting
+            (``DEEP_REWALK*``, :func:`validate_deep_rewalk`, R96).
+        """
+        require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
+        require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
+        validate_micro_climb_ties(self)
+        validate_deep_rewalk(self)
+        self._validate_anneal_schedule()
+
+    def _validate_anneal_schedule(self) -> None:
+        """
+        The SA schedule knobs (R87), part of :meth:`validate`: bad values would otherwise fail only inside a
+        shard's SA run, or not at all (p = 1 divides by ln 1 = 0 in the temperature; a negative budget ends every
+        run at once).
+        :raises ValueError: For a schedule / scale / kick mode outside its choices, ``ANNEAL_P0`` / ``ANNEAL_P_END``
+            not in (0, 1), ``ANNEAL_P_POWER`` not a finite number > 0, ``ANNEAL_KICK_LO`` not > 0, a budget, window
+            or count of the wrong type or below its minimum, or ``ANNEAL_KICK_SCALES`` not increasing positive ints.
+        """
+        s = "search"
+        require_choice(s, "ANNEAL_SCHEDULE", self.ANNEAL_SCHEDULE, ANNEAL_SCHEDULE_CHOICES)
+        require_choice(s, "ANNEAL_SCALE_MODE", self.ANNEAL_SCALE_MODE, ("next", "double"))
+        require_choice(s, "ANNEAL_KICK_MODE", self.ANNEAL_KICK_MODE, ("round", "scale"))
+        require_int(s, "ANNEAL_WALK_BUDGET", self.ANNEAL_WALK_BUDGET, minimum=0)
+        require_int(s, "ANNEAL_BUDGET_STEPS", self.ANNEAL_BUDGET_STEPS, minimum=1)
+        require_number(s, "ANNEAL_P0", self.ANNEAL_P0, above=0, below=1)
+        require_number(s, "ANNEAL_P_END", self.ANNEAL_P_END, above=0, below=1)
+        require_number(s, "ANNEAL_P_POWER", self.ANNEAL_P_POWER, above=0, finite=True)
+        require_int(s, "ANNEAL_TEMP_WINDOW", self.ANNEAL_TEMP_WINDOW, minimum=1)
+        for knob in ("ANNEAL_MAX_DOUBLINGS", "ANNEAL_KICKS", "ANNEAL_KICK_MOVES", "ANNEAL_RESERVOIR_SIZE"):
+            require_int(s, knob, getattr(self, knob), minimum=0)
+        require_number(s, "ANNEAL_KICK_LO", self.ANNEAL_KICK_LO, above=0, finite=True)
+        require_increasing_ints(s, "ANNEAL_KICK_SCALES", self.ANNEAL_KICK_SCALES)
+
+
+def validate_micro_climb_ties(cfg: "SearchConfig") -> None:
+    """
+    Check the micro-climb tie-rule settings (fail fast: called at the start of ``System.run`` and of every
+    micro-climb finalization).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when ``MICRO_CLIMB_TIE_BAND`` is not None
+        or a finite number >= 0, or ``MICRO_CLIMB_TIE_DECIMALS`` is not an int >= 0.
+    """
+    band = getattr(cfg, "MICRO_CLIMB_TIE_BAND", 0.01)
+    if band is not None:
+        if isinstance(band, bool) or not isinstance(band, (int, float)):
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a number >= 0")
+        if not math.isfinite(band) or band < 0:
+            raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_BAND = {band!r}; allowed: None or a finite "
+                             f"number >= 0")
+    decimals = getattr(cfg, "MICRO_CLIMB_TIE_DECIMALS", 2)
+    if isinstance(decimals, bool) or not isinstance(decimals, int):
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
+    if decimals < 0:
+        raise ValueError(f"bad setting search.MICRO_CLIMB_TIE_DECIMALS = {decimals!r}; allowed: an int >= 0")
+
+
+#: The simulated-annealing settings before R87 (log cooling on accepted moves, 500 moves, doubling, 50 doublings
+#: before a reseed, 10 reservoir seeds, no kicks): ``config.configure(search=LEGACY_ANNEAL_SETTINGS)`` restores the
+#: old schedule, e.g. to compare with or reproduce runs made before the change.
+LEGACY_ANNEAL_SETTINGS = dict(ANNEAL_SCHEDULE="log", ANNEAL_T0=1.0, ANNEAL_MAX_ITERS=500, ANNEAL_SCALE_MODE="double",
+                              ANNEAL_MAX_DOUBLINGS=50, ANNEAL_RESERVOIR_SIZE=10, ANNEAL_KICKS=0)
 
 search_config: SearchConfig = SearchConfig()

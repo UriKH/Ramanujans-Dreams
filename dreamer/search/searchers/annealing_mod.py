@@ -33,6 +33,7 @@ from dreamer.utils.schemes.searcher_scheme import SearcherModScheme
 from dreamer.search.searchers.micro_climb_finalize import finalize_best_trajectories
 from dreamer.search.searchers.shard_concurrency import plan_shards, run_shards
 from dreamer.search.searchers.shard_consolidation import consolidate_shard, start_consolidation
+from dreamer.search.searchers.deep_rewalk import deep_rewalk_shard, start_deep_rewalk
 from dreamer.utils.storage.trajectory_attributes import derive_cmf_and_shard_ids
 from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils import monitoring
@@ -105,14 +106,17 @@ class SimulatedAnnealingMod(SearcherModScheme):
 
         # Each shard's JSONL size before any attempt: a shard re-run after its process
         # died seeds from that part only (see run_annealing_shard), so it searches as
-        # if it had not been interrupted.
+        # if it had not been interrupted.  A torn last line is cut first: the first
+        # attempt cuts it too, so a size measured before the cut would also cover the
+        # first attempt's rows (R102 #15).
         def size_now(sid: str) -> int:
             """
-            Current size in bytes of a shard's JSONL.
+            Current size in bytes of a shard's JSONL, after cutting a torn last line.
             :param sid: Shard id.
             :return: The size, 0 when the file is missing.
             """
             path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{sid}.jsonl")
+            repair_trailing_fragment(path)
             return os.path.getsize(path) if os.path.exists(path) else 0
         jobs = [(shard_id, (shard, list(shard_identified[shard_id]), self.use_LIReC, size_now(shard_id)))
                 for shard_id, shard in shard_by_id.items()]
@@ -172,6 +176,7 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
     seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
     seed_rows = (None if seed_upto is None
                  else load_seed_trajectories(output_path, shard_id, seed_upto))
+    rewalk_t0 = start_deep_rewalk()           # R96: settings checked; the shard's search clock
     start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
     handler_cache = make_handler_cache()
@@ -219,6 +224,7 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
                     Logger(str(e), Logger.Levels.warning).log()
                     continue
                 finally:
+                    method.discard_lookahead()    # also when the run raised: the pool serves the whole shard
                     log_eval_stats("Simulated Annealing", shard_id, const.name, stats,
                                    lookahead=getattr(method, "lookahead_stats", None))
 
@@ -237,7 +243,10 @@ def run_annealing_shard(shard: Shard, identified_consts: List[Constant], use_LIR
             output_path=output_path,
         )
         # shard consolidation pass (no-op unless rows recorded columns)
-        consolidate_shard(output_path, identified_consts, pool=eval_pool)
+        consolidate_shard(output_path, identified_consts, pool=eval_pool, shard=shard,
+                          shard_encoding_str=shard_encoding_str)
+        # R96 end-of-shard deep re-walk of the finalists (no-op unless DEEP_REWALK)
+        deep_rewalk_shard(shard, identified_consts, output_path, started=rewalk_t0, pool=eval_pool)
     finally:
         if eval_pool is not None:
             eval_pool.close()
