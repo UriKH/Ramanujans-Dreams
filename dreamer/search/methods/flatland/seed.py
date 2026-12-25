@@ -91,3 +91,52 @@ def resolve_injected_seed(
             Logger.Levels.warning,
         ).log()
     return z
+
+
+def stored_seed_candidates(geom: FlatlandGeometry, eval_ctx: dict, constant: Constant, rows: dict) -> list:
+    """
+    Seed candidates from a shard's already-stored identified rows, best objective first.
+
+    The rule of simulated annealing's stored seeds: a row qualifies when it identifies *constant* with a finite
+    objective score, starts at this search's start point and maps exactly onto a flatland ray of this shard (same
+    trajectory id). Scoring them reuses the stored row, so it costs no walk.
+
+    :param geom: Flatland geometry of the shard.
+    :param eval_ctx: Evaluation context (``start``, ``shard``, ``shard_id``, ``shard_encoding_str``).
+    :param constant: The constant being searched.
+    :param rows: ``{trajectory_id: {constant name: record}}``.
+    :return: Flatland vectors, best score first (ties by trajectory id).
+    """
+    import math
+    import sympy as sp
+    from dreamer.search.methods.flatland.evaluator import active_objective, flatland_trajectory_key
+    from dreamer.utils.storage.optimization_objectives import score_record
+
+    start = eval_ctx["start"]
+    start_t = [sp.Rational(start[s]) for s in geom.symbols]
+    objective_name = active_objective()
+    scored = []
+    for trajectory_id, by_const in list(rows.items()):
+        rec = by_const.get(constant.name)
+        if rec is None or rec.get("direction") is None:
+            continue
+        if [sp.Rational(c) for c in rec.get("start_point") or []] != start_t:
+            continue
+        result = score_record(rec, objective_name)
+        if result is None:
+            continue
+        score, identified = result
+        if not identified or not math.isfinite(score):
+            continue
+        z = geom.to_flatland(Position(dict(zip(geom.symbols, rec["direction"]))))
+        if not np.any(z) or not geom.is_inside(z):
+            continue
+        _, tid, _ = flatland_trajectory_key(
+            z, geom=geom, shard=eval_ctx["shard"], start=start,
+            shard_id=eval_ctx["shard_id"], shard_encoding_str=eval_ctx["shard_encoding_str"],
+        )
+        if tid != trajectory_id:
+            continue
+        scored.append((score, trajectory_id, z))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [z for _, _, z in scored]
