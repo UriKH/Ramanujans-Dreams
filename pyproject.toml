@@ -21,7 +21,7 @@ authors = [
 dependencies = [
     "peewee",
     "sympy",
-    "ramanujantools @ git+https://github.com/UriKH/ramanujantools.git@master",
+    "ramanujantools @ git+https://github.com/UriKH/ramanujantools.git@0b73d8b60f409abf40ab3f128b12361181c7e9e6",
     "matplotlib",
     "numpy",
     "mpmath",
