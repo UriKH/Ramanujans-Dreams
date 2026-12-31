@@ -708,10 +708,10 @@ direction $\mathbf m$. $\operatorname{snap}_\ell$ is the snapping of \cref{sec:s
 vector (its unreduced length), not the global cap, so the search works at the resolution of its seed and refines it only
 when needed. The pairs give the averaged estimate $\bar g=\frac1{n}\sum_j\frac{\chsJ^+_j-\chsJ^-_j}{2c}\boldsymbol\Delta_j$
 over the $n$ pairs whose two probes identified, and $\mathbf m\gets\operatorname{unit}(\beta\mathbf m+(1-\beta)\,
-\bar g/\|\bar g\|)$ ($\beta=$ \code{SPSA_MOMENTUM}; the first step has no $\mathbf m$ and spends the batch on pairs). \code{SPSA_BATCHED_UPDATE} chooses how $\mathbf m$ is formed: \code{'momentum'} (this average, the default);
+\bar g/\|\bar g\|)$ ($\beta=$ \code{SPSA_MOMENTUM}; the first step has no $\mathbf m$ and spends the batch on pairs). \code{SPSA_BATCHED_UPDATE} chooses how $\mathbf m$ is formed: \code{'momentum'} (this average);
 \code{'adam'}, $\mathbf m=\operatorname{unit}(\mathrm{Adam}(\bar g))$ with the classic moments (\code{SPSA_BETA1},
 \code{SPSA_BETA2}, \code{SPSA_EPSILON}), only its direction used, so the step length stays the line search's $r\,2^ip$ and
-cannot jump $\approx\eta\sqrt{\chsdflat}$ rad as above; \code{'ridge'}, $\mathbf m$ = the first principal direction of the
+cannot jump $\approx\eta\sqrt{\chsdflat}$ rad as above; \code{'ridge'} (the default, R88), $\mathbf m$ = the first principal direction of the
 unit vectors of the \code{SPSA_RIDGE_TOP} best rays found so far (a $\delta$-ridge through them), searched in both
 directions, with the momentum average until two such rays exist. The
 step moves to the best identified ray of the batch (probe or line point) when it beats the current score by more than
@@ -726,6 +726,12 @@ primitive vector and $t\|\mathbf p^*\|$ uniform in $[\,$\code{SPSA_KICK_LO}$\cdo
 batch; a local search starts from the best identified one even when it is worse (on the kite the best rays lie on a
 narrow ridge on a cone wall that $\pm1$ moves cannot follow, and other approximations of the best direction land on
 other ridge points; the same device as SA's kicks). The kick count is reset when a local search raises the best score.
+After the last local search the best ray is \emph{polished} (\code{SPSA_POLISH} $=k$, default 3): steepest ascent over
+every move of $\{-1,0,1\}^{d}$ with 1 to $k$ non-zero coordinates ($2d+4\binom d2+8\binom d3$ rays a round; 232 for
+$d=6$), each round walked as one batch inside the cone and within the length cap, at most \code{SPSA_POLISH_ROUNDS}
+moves. The $\pm1$ certificate and the micro-climb only try single-coordinate moves; on real walks the better ray of a
+basin was a 2--3-coordinate move away (2F1 $\log 2$: $(-8,-7,-14)\to(-7,-6,-14)$, $\delta$ $0.34747\to0.34809$; kite
+ecfc: $(0,0,-1,-1,1,0)$, $0.16205\to0.16209$; 3F2 $\pi/\sqrt3$: $(0,0,-1,-1,0)$, $0.26705\to0.26734$). Its walks come on top of \code{SPSA_WALK_BUDGET}.
 Then the next seed: the shard's stored identified rows, best first (as SA's seeds), then \code{SPSA_RESTART_RESERVOIR}
 sampler trajectories, shortest first; rays already visited are skipped. The run ends after \code{SPSA_WALK_BUDGET}
 distinct rays (checked between steps) or when the seeds run out.
@@ -781,9 +787,10 @@ Knob (\code{config.search}) & Default & Role\\
 \code{SPSA_BATCH_SIZE}, \code{SPSA_PAIRS} & 0, 0 & batched: rays per step ($2\chsdflat$), pairs ($\lfloor B/4\rfloor$)\\
 \code{SPSA_PROBE_PIXELS}, \code{SPSA_MOMENTUM} & 1.5, 0.5 & batched: probe size in pixels, direction averaging\\
 \code{SPSA_PATIENCE} & 2 & batched: steps without gain before refining\\
-\code{SPSA_BATCHED_UPDATE}, \code{SPSA_RIDGE_TOP} & \code{'momentum'}, 5 & batched: direction update, rays of the ridge\\
+\code{SPSA_BATCHED_UPDATE}, \code{SPSA_RIDGE_TOP} & \code{'ridge'}, 5 & batched: direction update, rays of the ridge\\
 \code{SPSA_WALK_BUDGET} & 1200 & batched: distinct rays per shard and constant\\
 \code{SPSA_KICKS}, \code{SPSA_KICK_LO}, \code{SPSA_KICK_MOVES} & 2, 0.25, 0 & batched: kick batches, shortest kick, extra moves\\
+\code{SPSA_POLISH}, \code{SPSA_POLISH_ROUNDS} & 3, 20 & batched: final polish order, most moves\\
 \code{SPSA_RESTART_RESERVOIR} & 200 & batched: reservoir samples for restarts\\
 \midrule
 \code{SA_MAX_DEPTH} & 50 & small angle: maximum moves\\
