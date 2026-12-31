@@ -889,13 +889,15 @@ class TestCertifiedCacheStart:
         return calls
 
     def test_certified_top_level_form_skips_the_ladder_with_identical_numbers(self, src_a, monkeypatch):
-        """Cached strong form + eigen data: no ladder, fewer lattices, and digits/line deficit/excess/δ identical to
-        the cold search (sequential and concurrent shard searches wrote different rows before)."""
+        """Cached strong form + eigen data: no weight ladder — only the eigen rungs, which the best-δ choice across
+        levels needs (R106 A) — fewer lattices, and digits/line deficit/excess/δ identical to the cold search
+        (sequential and concurrent shard searches wrote different rows before)."""
         info = _eigen_info(START_A, DIR_A)
         cold = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), eigen=info)
         calls = self._ladder_calls(monkeypatch)
         warm = pl.identify(src_a, sp.log(2), pl.IdentifySettings(), cached_forms=[STRONG_A], eigen=info)
-        assert calls == []
+        rungs = [int(lv) for lv in info.levels(pl.IdentifySettings().depth_ladder[0])]
+        assert calls == [(rungs,)]
         assert warm.reason == cold.reason == pl.Reason.IDENTIFIED
         assert _canon(warm.form) == _canon(cold.form)
         assert warm.lattices < cold.lattices

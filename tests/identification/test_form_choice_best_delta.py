@@ -110,6 +110,29 @@ class TestAcrossLevels:
         assert r.reason == pl.Reason.IDENTIFIED and r.form == SLOW
 
 
+class TestCertifiedCache:
+    """R106 (certified cache, item A): a cached form certified at the top exact eigen level stops the search only above
+    the top level; the eigen rungs below it still run under the "level" ranking, so the stored form is the same with
+    or without the shard cache (before: a cached FAST form was certified and stored, δ −0.29, against SLOW, δ ≈ 0)."""
+
+    EIGEN = pl.EigenInfo(top_tie=False, unit_levels=(3.0, 5.0))
+
+    def test_premise_the_cached_fast_form_is_certified(self, planted, monkeypatch):
+        calls = []
+        orig = pl._certified_top_level
+        monkeypatch.setattr(pl, "_certified_top_level", lambda *a, **k: calls.append(orig(*a, **k)) or calls[-1])
+        pl.identify(planted, sp.log(2), _settings(), cached_forms=[FAST], eigen=self.EIGEN)
+        assert calls == [True]
+
+    @pytest.mark.parametrize("cached", [[FAST], [SLOW]], ids=["cached_A", "cached_B"])  # (an id "slow" would mark it slow)
+    def test_cache_does_not_change_the_stored_form(self, planted, cached):
+        ref = pl.identify(planted, sp.log(2), _settings(), eigen=self.EIGEN)
+        r = pl.identify(planted, sp.log(2), _settings(), cached_forms=cached, eigen=self.EIGEN)
+        assert ref.reason == r.reason == pl.Reason.IDENTIFIED
+        assert r.form == ref.form == SLOW
+        assert r.delta == pytest.approx(ref.delta, abs=1e-12)
+
+
 def _rep(joint_q, joint_p, delta):
     """A stand-in for a level representative: a joint form and its held-out δ."""
     return SimpleNamespace(joint=(tuple(joint_q), (tuple(joint_p),))), SimpleNamespace(delta=delta)
