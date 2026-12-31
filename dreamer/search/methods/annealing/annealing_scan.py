@@ -31,7 +31,9 @@ The algorithm follows the lab's reference implementation (``annealing.py`` /
 * Seeds (initial and every reseed) come from one queue: the shard's stored
   identified rows — usually the analysis stage's — best first, then the fresh
   reservoir (``ANNEAL_RESERVOIR_SIZE``).  Rays already used as a seed or accepted
-  as a position are skipped, so each reseed lands somewhere new.
+  as a position are skipped, so each reseed lands somewhere new.  On an eval pool
+  the candidates behind the one being tried are walked on the other workers and
+  committed only at their turn, so the result is that of walking them one by one.
 * On reseed or kick the tabu list is fully cleared — the old region's history is
   irrelevant to the new starting point.
 * A hard ``ANNEAL_MAX_TOTAL_STEPS`` ceiling prevents infinite stalls from
@@ -43,6 +45,7 @@ The algorithm follows the lab's reference implementation (``annealing.py`` /
 """
 
 import math
+import sys
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -340,6 +343,7 @@ class SimulatedAnnealingSearch(SearchMethod):
             geom, eval_ctx, constant, rows=seed_trajectories)
         self._reservoir_queued = False
         self._used_rays: set = set()
+        self._start_seeding(pool, eval_ctx)
         Logger(
             f"Simulated Annealing: {len(self._seed_queue)} stored identified trajectories "
             f"queued as seed candidates in shard {shard_id} ({constant.name}).",
@@ -563,13 +567,87 @@ class SimulatedAnnealingSearch(SearchMethod):
         so a run that raised frees them too (the shard's eval pool serves every constant, the micro-climb and the
         consolidation pass).  Idempotent; no-op without a look-ahead.
         """
-        prefetcher = getattr(self, "_prefetcher", None)
-        if prefetcher is not None:
-            prefetcher.discard_all()
+        for name in ("_prefetcher", "_seed_prefetcher"):
+            prefetcher = getattr(self, name, None)
+            if prefetcher is not None:
+                prefetcher.discard_all()
 
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _start_seeding(self, pool, eval_ctx: dict) -> None:
+        """
+        Set up the walking ahead of seed candidates for one run: on a multi-process *pool*, unless
+        ``ANNEAL_LOOKAHEAD`` is ``'off'`` (no speculative walks at all).
+        :param pool: The eval pool, or ``None``.
+        :param eval_ctx: Evaluation context of the run.
+        """
+        self._seed_pool = pool
+        # Its own prefetcher: a walked-ahead candidate is kept until a later reseed asks for it, however many steps
+        # later (the step look-ahead drops unclaimed walks after a few steps).
+        self._seed_prefetcher = (
+            WalkPrefetcher(pool, eval_ctx, max_age=sys.maxsize)
+            if lookahead_enabled(pool, 0) else None           # d_flat 0: any pool with more than one worker
+        )
+
+    def _seed_ray(self, z: np.ndarray, geom: FlatlandGeometry, eval_ctx: dict, max_traj_len: float,
+                  traj_norm_name: str) -> Optional[str]:
+        """
+        The ray of seed candidate *z* if it may seed the search: non-zero, not used yet, and with at least one
+        neighbour inside the cone and the length cap (no walk).
+        :param z: Flatland vector.
+        :param geom: Flatland geometry of the shard.
+        :param eval_ctx: Evaluation context (for the ray id).
+        :param max_traj_len: Trajectory-length cap.
+        :param traj_norm_name: Norm of the cap.
+        :return: The trajectory id, or ``None``.
+        """
+        if not np.any(z):
+            return None
+        ray = self._ray_id(z, eval_ctx)
+        if ray in self._used_rays:
+            return None
+        if not any(geom.is_inside(nb) and geom.traj_norm(nb, traj_norm_name) <= max_traj_len
+                   for nb in geom.perturbations(z, reduce=False)):
+            return None
+        return ray
+
+    def _seed_identifies(self, z: np.ndarray, ray: str, geom: FlatlandGeometry, eval_ctx: dict,
+                         max_traj_len: float, traj_norm_name: str) -> bool:
+        """
+        Commit one seed candidate (row, ``seen``, walk-budget clock) while the idle workers walk the candidates
+        queued behind it.  A walked-ahead candidate is committed only when its turn comes, so the seed and the rows
+        are those of the serial search.
+        :param z: The candidate at the head of the queue.
+        :param ray: Its trajectory id.
+        :param geom: Flatland geometry of the shard.
+        :param eval_ctx: Evaluation context.
+        :param max_traj_len: Trajectory-length cap.
+        :param traj_norm_name: Norm of the cap.
+        :return: Whether it identifies the constant.
+        """
+        prefetcher = getattr(self, "_seed_prefetcher", None)
+        if prefetcher is None:
+            return self._evaluate(z, eval_ctx)[1]
+        steps = getattr(self, "_prefetcher", None)
+        if steps is not None and steps.has(ray):
+            prefetcher = steps                          # the step look-ahead already walks this ray
+        self._queried.add(ray)
+
+        def behind(_partial) -> List[List[np.ndarray]]:
+            # At most one candidate per other worker: the walks left over if this one identifies stay bounded.
+            groups: List[List[np.ndarray]] = []
+            for c in self._seed_queue:
+                if len(groups) >= prefetcher.workers - 1:
+                    break
+                other = self._seed_ray(c, geom, eval_ctx, max_traj_len, traj_norm_name)
+                if other is not None and other != ray and not (steps is not None and steps.has(other)):
+                    groups.append([c])
+            return groups
+
+        return evaluate_batch([z], eval_ctx=eval_ctx, pool=self._seed_pool, prefetcher=prefetcher,
+                              speculate=behind if prefetcher is not steps else None)[0][1]
 
     def _select_seed(
         self,
@@ -598,6 +676,9 @@ class SimulatedAnnealingSearch(SearchMethod):
         and can stall a shard for hours.  Skipping such seeds here ensures every
         accepted seed can actually make a step.
 
+        On an eval pool the candidates behind the one being committed are walked on the idle workers
+        (:meth:`_seed_identifies`).
+
         :param geom: Flatland geometry for the current shard.
         :param eval_ctx: Evaluation context dict (forwarded to evaluate_in_flatland).
         :param shard_id: Shard identifier used in the exception message.
@@ -615,21 +696,10 @@ class SimulatedAnnealingSearch(SearchMethod):
             if not self._seed_queue:
                 raise NoInitialIdentification(shard_id, constant)
             z = self._seed_queue.pop(0)
-            if not np.any(z):
+            ray = self._seed_ray(z, geom, eval_ctx, max_traj_len, traj_norm_name)
+            if ray is None:
                 continue
-            ray = self._ray_id(z, eval_ctx)
-            if ray in self._used_rays:
-                continue
-            # Skip seeds whose entire neighbourhood is outside the traj-len cap —
-            # they would immediately enter the no-neighbours stall cycle.
-            has_valid_neighbour = any(
-                geom.is_inside(nb) and geom.traj_norm(nb, traj_norm_name) <= max_traj_len
-                for nb in geom.perturbations(z, reduce=False)
-            )
-            if not has_valid_neighbour:
-                continue
-            _, identified = self._evaluate(z, eval_ctx)
-            if identified:
+            if self._seed_identifies(z, ray, geom, eval_ctx, max_traj_len, traj_norm_name):
                 self._used_rays.add(ray)
                 return z
 

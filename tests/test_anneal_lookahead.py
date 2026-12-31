@@ -581,9 +581,9 @@ def test_annealing_run_leaves_no_unclaimed_walk_in_the_pool(monkeypatch):
         return pf
     monkeypatch.setattr(an, "WalkPrefetcher", recording)
     _rows, _seen, _rng, stats, _draws = _run_sa("on", monkeypatch, t0=1e-3)
-    assert len(made) == 1 and stats["submitted"] > stats["taken"], "no unclaimed speculation — test is vacuous"
+    assert len(made) == 2 and stats["submitted"] > stats["taken"], "no unclaimed speculation — test is vacuous"
     handles = made[0].pool.async_results
-    assert made[0]._entries == {}
+    assert all(pf._entries == {} for pf in made)            # the seeding and the step prefetcher
     assert all(h.got or h.discarded for h in handles)
 
 
@@ -626,6 +626,6 @@ def test_failed_annealing_run_releases_its_speculation(tmp_path, monkeypatch):
     monkeypatch.setattr(an, "evaluate_batch", failing)
     with pytest.raises(RuntimeError, match="walk evaluation failed"):
         am.run_annealing_shard(shard, [LOG2], use_LIReC=True)
-    assert len(made) == 1 and made[0].stats["submitted"] > made[0].stats["taken"], "no speculation held — vacuous"
-    assert made[0]._entries == {}
+    assert len(made) == 2 and sum(pf.stats["submitted"] - pf.stats["taken"] for pf in made) > 0, "vacuous"
+    assert all(pf._entries == {} for pf in made)
     assert all(h.got or h.discarded for h in pools[0].async_results)
