@@ -68,8 +68,9 @@ def test_same_seed_rows_and_count_as_serial(shard, monkeypatch):
     assert out[1][0] == QUEUE[3]
 
 
-def test_candidates_are_walked_ahead_on_the_pool(shard):
+def test_candidates_are_walked_ahead_on_the_pool(shard, monkeypatch):
     """4 workers: the first candidate identifies, 3 more were walked beside it and stay uncommitted."""
+    _reject_first(monkeypatch, shard, 0)      # every candidate identifies
     sink = []
     ctx = _ctx(shard, sink)
     pool = _InlinePool(shard, ctx["start"], processes=4)
@@ -79,7 +80,8 @@ def test_candidates_are_walked_ahead_on_the_pool(shard):
     assert len(sink) == 1 and len(method._queried) == 1
 
 
-def test_a_reseed_reuses_the_walks_started_ahead(shard):
+def test_a_reseed_reuses_the_walks_started_ahead(shard, monkeypatch):
+    _reject_first(monkeypatch, shard, 0)      # every candidate identifies
     sink = []
     ctx = _ctx(shard, sink)
     pool = _InlinePool(shard, ctx["start"], processes=4)
@@ -91,6 +93,7 @@ def test_a_reseed_reuses_the_walks_started_ahead(shard):
 
 
 def test_lookahead_off_walks_one_at_a_time(shard, monkeypatch):
+    _reject_first(monkeypatch, shard, 0)      # every candidate identifies
     monkeypatch.setattr(config.search, "ANNEAL_LOOKAHEAD", "off")
     ctx = _ctx(shard, [])
     pool = _InlinePool(shard, ctx["start"], processes=4)
@@ -99,7 +102,8 @@ def test_lookahead_off_walks_one_at_a_time(shard, monkeypatch):
     assert pool.calls == 0
 
 
-def test_discard_lookahead_frees_the_seed_walks(shard):
+def test_discard_lookahead_frees_the_seed_walks(shard, monkeypatch):
+    _reject_first(monkeypatch, shard, 0)      # every candidate identifies
     ctx = _ctx(shard, [])
     pool = _InlinePool(shard, ctx["start"], processes=4)
     method = _method(shard, ctx, pool)

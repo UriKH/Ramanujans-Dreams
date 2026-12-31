@@ -389,7 +389,9 @@ class SearchConfig(Configurable):
             "are identical to the plain loop (results are committed only when the loop "
             "requests them); only idle workers are used. 'auto' enables it when the "
             "eval pool may run more than d_flat workers; 'on' whenever a multi-process "
-            "pool exists; 'off' disables it."
+            "pool exists; 'off' disables it. Unless 'off', the queued seed candidates of "
+            "the initial seed and of every reseed are walked ahead on the pool too (one "
+            "per other worker), and committed one at a time in queue order."
         )},
     )
 

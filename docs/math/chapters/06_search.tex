@@ -366,7 +366,9 @@ a coarser approximation of the ray a cool SA stops at.
 \end{enumerate}
 A candidate is skipped if its ray was already used as a seed or accepted as a position in this run, or if none of its
 neighbours is inside the cone and the cap (such a seed would only double and reseed); otherwise it is walked and used
-if it identifies $c$. When no candidate qualifies at the start, the constant is skipped (\code{NoInitialIdentification}).
+if it identifies $c$. On an eval pool the candidates queued behind it are walked on the other workers meanwhile (at
+most one per worker), and each is committed only when its turn comes: the seed, the rows and the walk count are those of
+walking them one at a time (not when \code{ANNEAL_LOOKAHEAD} is \code{off}). When no candidate qualifies at the start, the constant is skipped (\code{NoInitialIdentification}).
 \impl{dreamer/search/methods/annealing/annealing_scan.py::SimulatedAnnealingSearch._select_seed}
 
 \paragraph{Why this seeding.} Until October 2026 SA seeded only from the reservoir. The reservoir is deterministic per
