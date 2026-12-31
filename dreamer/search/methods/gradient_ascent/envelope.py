@@ -107,6 +107,10 @@ class EnvelopeResult:
     rows: int = 0
     #: Short rays added to the local steps' batches (ENVELOPE_SHORT_RAYS; repeats across steps counted).
     short_rays: int = 0
+    #: Moves to a line point (ENVELOPE_GRADIENT), tie moves and tiny-gain moves (ENVELOPE_PLATEAU / ENVELOPE_MIN_GAIN).
+    grad_wins: int = 0
+    plateau_moves: int = 0
+    tiny_moves: int = 0
 
 
 @dataclass(frozen=True)
@@ -504,9 +508,12 @@ def envelope_search(*, geom: FlatlandGeometry, eval_ctx: dict, rows: List[np.nda
                     c = cands[j]
                     a = min(st.grow * a, st.a0)
                     ties += 1
+                    res.tiny_moves += 1
                 else:
                     a *= st.shrink
             elif fv[j] > ec + st.thr:
+                if kinds[j] == "line":
+                    res.grad_wins += 1
                 m = cands[j] - c
                 c = cands[j]
                 a = min(st.grow * a, st.a0)
@@ -523,6 +530,7 @@ def envelope_search(*, geom: FlatlandGeometry, eval_ctx: dict, rows: List[np.nda
                         c = cands[i]
                         a = min(st.grow * a, st.a0)
                         ties += 1
+                        res.plateau_moves += 1
                         moved = True
                 if not moved:
                     a *= st.shrink
