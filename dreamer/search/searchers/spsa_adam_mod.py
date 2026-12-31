@@ -15,7 +15,7 @@ always terminates at a well-defined discrete local maximum).
 
 import os
 from collections import defaultdict
-from typing import Dict, List, Set
+from typing import Dict, List, Set, Optional
 
 from dreamer.search.methods.flatland.evaluator import EvalStats, log_eval_stats
 from dreamer.configs import config
@@ -42,7 +42,10 @@ from dreamer.utils.ui.tqdm_config import SmartTQDM
 from dreamer.utils import monitoring
 from dreamer.utils.multi_processing import (
     sink_item_dto,
+    load_seed_trajectories,
     load_seen_trajectories_for_search,
+    repair_trailing_fragment,
+    seed_prefix_size,
     worker_pool,
     write_jsonl_line,
 )
@@ -100,7 +103,9 @@ class HybridSPSAMod(SearcherModScheme):
                 run_spsa_shard(shard, list(shard_identified[shard_id]), self.use_LIReC)
             return
 
-        jobs = [(shard_id, (shard, list(shard_identified[shard_id]), self.use_LIReC))
+        # Each shard's JSONL size before any attempt: a shard re-run after its process died seeds from that part
+        # only (see run_spsa_shard), so it searches as if it had not been interrupted.
+        jobs = [(shard_id, (shard, list(shard_identified[shard_id]), self.use_LIReC, seed_prefix_size(shard_id)))
                 for shard_id, shard in shard_by_id.items()]
         bar = SmartTQDM(total=len(jobs), desc="Hybrid SPSA in shards: ", **sys_config.TQDM_CONFIG)
         try:
@@ -116,7 +121,8 @@ class HybridSPSAMod(SearcherModScheme):
             ).log()
 
 
-def run_spsa_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: bool) -> str:
+def run_spsa_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: bool,
+                   seed_upto: Optional[int] = None) -> str:
     """
     Run the hybrid SPSA ascent for each identified constant of a shard, then the micro-climb finalization and the
     consolidation pass. Module-level so a shard process of a concurrent run (:mod:`shard_concurrency`) executes exactly
@@ -125,6 +131,9 @@ def run_spsa_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: b
     :param shard: The shard.
     :param identified_consts: Constants the shard passed analysis for.
     :param use_LIReC: Whether to use LIReC for identification.
+    :param seed_upto: Size in bytes of the shard's JSONL before its first attempt. Batched SPSA takes its stored seeds
+        only from that part of the file, so a re-run after a killed attempt searches exactly as the uninterrupted run
+        (the attempt's rows still serve as cached walks). ``None``: seed from the whole file (one attempt).
     :return: The shard id (for the concurrent scheduler's bookkeeping).
     """
     cmf_id, shard_id, shard_encoding_str = derive_cmf_and_shard_ids(shard)
@@ -133,7 +142,10 @@ def run_spsa_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: b
         Logger.Levels.debug,
     ).log()
     output_path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl")
+    repair_trailing_fragment(output_path)
     seen_trajectories = load_seen_trajectories_for_search(output_path, shard_id)
+    seed_rows = (None if seed_upto is None
+                 else load_seed_trajectories(output_path, shard_id, seed_upto))
     rewalk_t0 = start_deep_rewalk()           # R96: settings checked; the shard's search clock
     start_consolidation(output_path)          # shard consolidation pass: column files for this shard
 
@@ -175,6 +187,7 @@ def run_spsa_shard(shard: Shard, identified_consts: List[Constant], use_LIReC: b
                             geom=geom,
                             start=start,
                             pool=eval_pool,
+                            seed_trajectories=seed_rows,
                         )
                 except NoInitialIdentification as e:
                     Logger(str(e), Logger.Levels.warning).log()

@@ -420,6 +420,21 @@ def load_seen_trajectories_for_search(output_path: str, shard_id: str) -> Dict[s
     return seen
 
 
+def seed_prefix_size(shard_id: str) -> int:
+    """
+    Current size in bytes of a shard's JSONL, after cutting a torn last line: what a concurrent search run records
+    before the shard's first attempt, so that a re-run after its process died seeds from that part only
+    (:func:`load_seed_trajectories`).  The cut comes first because the first attempt cuts it too; a size measured
+    before it would also cover the first attempt's rows (R102 #15).
+
+    :param shard_id: Shard id.
+    :return: The size, 0 when the file is missing.
+    """
+    path = os.path.join(sys_config.EXPORT_SEARCH_RESULTS, f"{shard_id}.jsonl")
+    repair_trailing_fragment(path)
+    return os.path.getsize(path) if os.path.exists(path) else 0
+
+
 def load_seed_trajectories(output_path: str, shard_id: str, upto: int) -> Dict[str, dict]:
     """The shard's rows as they were when its search first started (SA seed candidates).
 
