@@ -1526,7 +1526,8 @@ def _faster_level_unresolved(per_step: float, unit_levels: Sequence[float], dept
 
 def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, constant, settings: IdentifySettings,
                       depth: int, eigen: Optional[EigenInfo] = None,
-                      dependences: Optional[Sequence[Sequence[int]]] = None) -> Identification:
+                      dependences: Optional[Sequence[Sequence[int]]] = None, own: Optional[Sequence] = None
+                      ) -> Identification:
     """
     The offered form with the highest δ on one trajectory's stored columns, among those passing every check an LLL
     candidate passes — the shard consolidation pass (user 2026-11-26: "we need to ensure we still pass the checks usual
@@ -1534,7 +1535,8 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     only if, on THESE columns, it passes the structural checks, the rank safeguard and significance at the fit depth
     (which charges for the coefficient size: a form with hundreds of digits cannot hold on a column of a few thousand),
     holds the required digits (at N or at 1.25N, ``required_digits_at``), passes the held-out gain and significance at 1.25N and the line rule, and converges
-    (0.9N, 0.95N, N−1, N).  Then the highest δ at 1.25N (path-independent :func:`reported_score`), ties to the smallest
+    (0.9N, 0.95N, N−1, N).  A tuned copy (:func:`_is_tuned_copy`) of the row's own form or of another passing form
+    never enters (user 2026-12-31).  Then the highest δ at 1.25N (path-independent :func:`reported_score`), ties to the smallest
     height, then a fixed order.  No walk; no LLL call when ``dependences`` is given.  The cheap checks run first: the
     gcd behind δ only for forms that passed them.  Scalar targets only.
     :param columns: depth → integer column, for the convergence depths, N−1, N and the held-out depth.
@@ -1544,6 +1546,7 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     :param depth: The fit depth N.
     :param eigen: Exact levels (pFq, Meijer-G): only caps the dependence ladder when ``dependences`` is None.
     :param dependences: The column's dependences at N as the identification found them (skips the LLL ladder).
+    :param own: The row's own form (p, q): only compared with, never returned unless also in ``forms``.
     :raises ValueError: For a joint (mapping) target.
     :return: The identification on these columns (``IDENTIFIED`` with form and δ, or the reason none passed:
         ``LOW_PRECISION`` when only the digits were short, ``HELD_OUT_FAILED`` when a candidate failed another check).
@@ -1567,6 +1570,15 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
         return Identification(Reason.LOW_PRECISION, dependences=deps)
     mem = members[0]
     best = None                                          # (key, candidate, held-out digits)
+    # (digits at N, held-out digits, height) of the own form and of every passing form: what a tuned copy is a copy of
+    refs: List[Tuple[float, float, int]] = []
+    if own is not None:
+        mine = _Search(ic, members, deps, settings).accept(
+            (tuple(int(x) for x in own[1]), (tuple(int(x) for x in own[0]),)), 2 * settings.required_digits + 100)
+        h = None if mine is None else _held_scores(ic_held, mine, members, settings, with_delta=False)
+        if h is not None:
+            refs.append((mine.digits, h.digits, _height(mine)))
+    passed = []                                          # (key, candidate, held-out digits)
     held_failed = False          # a candidate failed a check other than the digits (held-out, line rule, convergence)
     for c in ready:
         h = _held_scores(ic_held, c, members, settings, with_delta=False)
@@ -1586,9 +1598,15 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
         if s is None or s.delta is None:
             held_failed = True
             continue
-        key = (-s.delta, _height(c), _flat(c))
-        if best is None or key < best[0]:
-            best = (key, c, h.digits)
+        passed.append(((-s.delta, _height(c), _flat(c)), c, h.digits))
+        refs.append((c.digits, h.digits, _height(c)))
+    for key, c, held_digits in sorted(passed, key=lambda item: item[0]):
+        if any(_is_tuned_copy((c.digits, held_digits, _height(c)), ref, factor=d_depth / depth,
+                              margin=settings.digit_margin) for ref in refs):
+            held_failed = True
+            continue
+        best = (key, c, held_digits)
+        break
     if best is None:
         short = settings.required_digits_at == "delta" and not held_failed
         return Identification(Reason.LOW_PRECISION if short else Reason.HELD_OUT_FAILED, dependences=deps)
@@ -1598,6 +1616,24 @@ def choose_best_delta(columns: Dict[int, IntegerColumn], forms: Sequence, consta
     return Identification(Reason.IDENTIFIED, form=(ps[0], q), joint_form=win.joint, fit_depth=depth,
                           delta_depth=d_depth, dependences=deps,
                           **_reported_fields(win, ic, ic_held, held_digits, members, settings))
+
+
+def _is_tuned_copy(form: Tuple[float, float, int], other: Tuple[float, float, int], *, factor: float,
+                   margin: float) -> bool:
+    """
+    Whether a form is another form tuned at N: it holds the other's digits on the held-out column (within ``margin``)
+    while its digits at N exceed the other's by more than ``margin`` beyond what the held-out digits explain.  Such
+    extra digits are noise of the fit, bought with larger coefficients, not a better approximation (kite …ffbd3e5f:
+    10.8 extra digits).  A form with no larger coefficients than the other is never one.
+    :param form: The form's (digits at N, held-out digits, height).
+    :param other: The other form's (digits at N, held-out digits, height).
+    :param factor: Held-out depth / N.
+    :param margin: Digit margin.
+    :return: Whether the form is a tuned copy of the other.
+    """
+    (fit, held, height), (other_fit, other_held, other_height) = form, other
+    return (height > other_height and abs(held - other_held) <= margin
+            and (fit - other_fit) - (held - other_held) / factor > margin)
 
 
 def _flat(c: _Candidate) -> List[int]:

@@ -836,7 +836,9 @@ passes:
   \item the held-out gain, significance and line rule at $N_\delta$;
   \item convergence.
 \end{itemize}
-The passing form with the highest $\delta$ at $N_\delta$ wins. Ties go to the smallest height, and the winner is
+A tuned copy of the row's own form or of another passing form is dropped: it holds that form's digits at $N_\delta$
+(within the digit margin), but has larger coefficients and more extra digits at $N$ than the margin.
+The remaining form with the highest $\delta$ at $N_\delta$ wins. Ties go to the smallest height, and the winner is
 replaced by its canonical member. The row changes only if this beats its own $\delta$ by more than $10^{-9}$ (float
 rounding), so a row's $\delta$ never drops. That is the user's rule of 2026-12-05 (``choice A'').
 

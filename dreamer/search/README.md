@@ -91,7 +91,9 @@ offered the forms the shard's other trajectories found (all of them by default;
 `config.search.CONSOLIDATION_MAX_FORMS` caps them to the best-δ ones). A form
 enters only if it passes every identification check on that trajectory's own
 columns, and the best of them replaces the trajectory's form only when its δ is
-higher — a δ never drops. Only trajectories with a written row take part: a
+higher — a δ never drops. A tuned copy never enters: a form that holds another
+passing form's (or the row's own) held-out digits while its digits at N are
+inflated by more than `DIGIT_MARGIN`, with larger coefficients. Only trajectories with a written row take part: a
 speculative look-ahead walk that SA drops unclaimed leaves no row and gets no
 patch line. When a shard is searched again after a completed run, its stored
 rows are reused without a walk, so they have no columns for the pass. If this

@@ -296,7 +296,7 @@ def _consolidate_row(task):
         eig = (pl.EigenInfo(top_tie=False, unit_levels=tuple(rec["unit_levels"]))
                if rec.get("unit_levels") else None)
         r = pl.choose_best_delta(cols, offered, value, rec["settings"], depth=rec["fit_depth"], eigen=eig,
-                                 dependences=rec.get("dependences"))
+                                 dependences=rec.get("dependences"), own=own)
         if (r.reason != pl.Reason.IDENTIFIED or r.delta is None or not r.delta > rec["delta"] + MIN_DELTA_GAIN
                 or _canon(r.form) == own):
             return None
