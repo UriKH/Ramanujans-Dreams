@@ -22,6 +22,7 @@ BAD = [
     ("ANNEAL_KICK_LO", 0), ("ANNEAL_KICK_LO", -0.25),
     ("ANNEAL_KICK_SCALES", ()), ("ANNEAL_KICK_SCALES", (0, 1)), ("ANNEAL_KICK_SCALES", (1.5, 2)),
     ("ANNEAL_RESERVOIR_SIZE", -1), ("ANNEAL_RESERVOIR_SIZE", 2.0),
+    ("ANNEAL_T0", 0), ("ANNEAL_T0", -1.0), ("ANNEAL_T0", float("nan")), ("ANNEAL_T0", float("inf")),
 ]
 
 
