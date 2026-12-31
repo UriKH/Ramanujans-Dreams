@@ -290,10 +290,10 @@ def _cols(source, depth=100):
 
 
 class TestConsolidationTunedCopy:
-    """R106 (B): the shard consolidation pass (:func:`pipeline.choose_best_delta`) applies the tuned-copy rule of R97's
-    step 6: an offered form that holds the row's own form's digits on the held-out column (not below own − margin) is
-    that form tuned at N, not a better form; it never replaces the row's form by δ.  A form of a genuinely slower
-    level with the higher δ still does."""
+    """R106 (B): the shard consolidation pass (:func:`pipeline.choose_best_delta`) takes the highest δ among the forms
+    that pass the checks and are not a tuned copy (user 2026-12-31: "never tuned copy, it should take the best delta
+    form that passes the checks").  A tuned copy holds another form's digits on the held-out column (within the margin)
+    while its digits at N exceed that form's by more than the margin."""
 
     def test_the_tuned_copy_is_not_offered_to_the_top_row(self, tuned):
         r = pl.choose_best_delta(_cols(tuned), [TUNED], sp.log(2), _settings(), 100, own=TOP)
@@ -340,3 +340,23 @@ class TestConsolidationTunedCopy:
         table = {"log2": ([sc._canon(SLOW), sc._canon(FAST)], sp.log(2))}
         patch = sc._consolidate_row((str(path), table, (sc._canon(FAST), float(own.delta))))
         assert patch is not None and patch["delta"] > -0.01
+
+    def test_a_tuned_copy_of_another_offered_form_is_dropped(self, tuned):
+        """No own form to compare with: TUNED and TOP both offered → TOP."""
+        r = pl.choose_best_delta(_cols(tuned), [TUNED, TOP], sp.log(2), _settings(), 100)
+        assert r.reason == pl.Reason.IDENTIFIED and r.form == TOP
+
+
+class TestIsTunedCopy:
+    """The shape the pass rejects, against another form with 100 digits at N and 125 held-out digits (margin 10)."""
+
+    @pytest.mark.parametrize("fit, held, expected", [
+        (115.0, 125.0, True),       # same held-out digits, 15 extra at N (the planted copy)
+        (101.7, 125.0, False),      # 1.7 extra: noise (the largest seen in stored runs)
+        (100.0, 125.0, False),      # a common-factor form: same digits, only its denominator differs
+        (109.6, 125.0, False),      # inflation within the margin
+        (116.0, 145.0, False),      # holds more held-out digits: a better form, not a copy
+        (60.0, 75.0, False),        # another level
+    ])
+    def test_shape(self, fit, held, expected):
+        assert pl._is_tuned_copy(fit, held, 100.0, 125.0, factor=1.25, margin=10.0) is expected
