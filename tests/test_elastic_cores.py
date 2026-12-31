@@ -173,13 +173,19 @@ class TestBudget:
 # Budget server across processes (module-level targets: spawned processes import this module)
 # ---------------------------------------------------------------------------
 
-def _hammer(proxy, key, seconds, seed, log_path):
-    """Acquire / release at random for *seconds*, logging each hold interval ``t_got t_released n``."""
+_WAIT, _GO, _STOP = 0, 1, 2     # phases of the stress test, in a RawValue: no lock a SIGKILLed client could keep
+
+
+def _hammer(proxy, key, phase, seed, log_path):
+    """Acquire / release at random while *phase* is ``_GO``, logging each hold interval ``t_got t_released n``.
+    Creating the log file tells the test this client is up."""
     r = random.Random(seed)
-    held, intervals = [], []
-    end = time.time() + seconds
+    held = []
+    end = time.time() + 150                      # never outlive a test that died
     with open(log_path, "a", buffering=1) as log:
-        while time.time() < end:
+        while phase.value == _WAIT and time.time() < end:
+            time.sleep(0.005)
+        while phase.value == _GO and time.time() < end:
             if r.random() < 0.6 or not held:
                 got = proxy.acquire(key, r.randint(1, 4))
                 if got:
@@ -212,37 +218,51 @@ def _max_overlap(intervals):
 def test_server_stress_with_sigkilled_clients(tmp_path, round_):
     """8 processes hammer the budget server with random timing; 3 are SIGKILLed mid-run (maybe inside a call).
     Σ held never exceeds the capacity (server check and the clients' hold intervals), the killed clients' tokens
-    return when their keys are closed, and the server still answers."""
+    return when their keys are closed, the survivors then borrow again, and the server still answers."""
     manager, proxy = ec.start_budget_server(slots=4, cores_per_slot=3, mb_per_core=0.0)
+    procs = {}
     try:
         ctx = mp.get_context("spawn")
+        phase = ctx.RawValue("i", _WAIT)
         keys = [f"c{i}" for i in range(8)]
         for k in keys:
             proxy.open(k)
         proxy.set_running(1)                     # 9 spare
-        procs = {k: ctx.Process(target=_hammer, args=(proxy, k, 6.0, 1000 * round_ + i, str(tmp_path / f"{k}.log")))
+        logs = {k: tmp_path / f"{k}.log" for k in keys}
+        procs = {k: ctx.Process(target=_hammer, args=(proxy, k, phase, 1000 * round_ + i, str(logs[k])))
                  for i, k in enumerate(keys)}
         for p in procs.values():
             p.start()
+        deadline = time.time() + 90
+        while not all(path.exists() for path in logs.values()):     # all up, so the kills land mid-hammering
+            assert time.time() < deadline, "clients did not start"
+            time.sleep(0.01)
+        phase.value = _GO
         rng = random.Random(round_)
         victims = rng.sample(keys, 3)
         time.sleep(1.5 + rng.random())
         for k in victims:
             os.kill(procs[k].pid, signal.SIGKILL)
             time.sleep(rng.random() * 0.3)
+        for k in victims:
+            procs[k].join(30)
+            proxy.close(k)                       # what run_shards does once a shard process died
+        # the dead clients may have held all 9 cores: only now are the survivors sure to get grants again
+        grants_at_close = proxy.snapshot()["grants"]
         samples = []
-        while any(p.is_alive() for k, p in procs.items() if k not in victims):
-            samples.append(proxy.snapshot())
+        deadline = time.time() + 30
+        while not samples or (samples[-1]["grants"] <= grants_at_close + 50 and time.time() < deadline):
             time.sleep(0.01)
+            samples.append(proxy.snapshot())
+        phase.value = _STOP
         for p in procs.values():
             p.join(30)
-        for k in victims:
-            proxy.close(k)                       # what run_shards does when a shard process died
+        assert [procs[k].exitcode for k in keys if k not in victims] == [0] * 5
+        assert samples[-1]["grants"] > grants_at_close + 50, samples[-1]
         s = proxy.snapshot()
         assert s["violations"] == 0 and s["peak_held"] <= s["capacity"] == 9
         assert all(x["held_total"] <= x["capacity"] for x in samples)
         assert s["held_total"] == 0, s           # survivors released, victims' tokens reclaimed
-        assert s["grants"] > 50
         intervals = []
         for path in glob.glob(str(tmp_path / "*.log")):
             for line in open(path):
@@ -253,6 +273,8 @@ def test_server_stress_with_sigkilled_clients(tmp_path, round_):
         proxy.open("after")
         assert proxy.acquire("after", 9) == 9    # no deadlock, nothing leaked
     finally:
+        for p in procs.values():
+            p.kill()
         manager.shutdown()
 
 
