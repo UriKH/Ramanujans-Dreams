@@ -2,9 +2,10 @@
 Envelope search — ``SPSA_MODE='envelope'`` of :class:`HybridSPSASearch` (R88 (search optimizer)).
 
 A port of the R88 research optimizer ``run_env3`` (``context/investigations/search_speed/r88_optimizer/mlsl.py``,
-final cfg ``grad=1;plateau=3;lastlook=100;lookahead=99;rows=1;min_gain=0.0001``): a multi-start search over the ray
-*angle* that needs no walk budget — it stops by convergence.  Given the same δ values it makes the same decisions as
-the research code (``tests/test_spsa_envelope.py`` checks the walk sequence against a frozen research trace).
+final cfg ``grad=1;plateau=3;lastlook=100;lookahead=99;rows=1;min_gain=0.0001;short=3``): a multi-start search over
+the ray *angle* that needs no walk budget — it stops by convergence.  Given the same δ values it makes the same
+decisions as the research code (``tests/test_spsa_envelope.py`` checks the walk sequence against a frozen research
+trace).
 
 The envelope
 ------------
@@ -34,7 +35,9 @@ The algorithm
    ``ENVELOPE_PLATEAU`` in a row); otherwise ``a *= ENVELOPE_SHRINK``.  Stop when ``a`` is below the finest
    resolution at ``c`` ('resolution'), when ``c`` enters the basin of an earlier optimum ('basin'), or after
    ``ENVELOPE_MAX_STEPS`` steps.  A search that did not end in a basin polishes the best ray near its end over the
-   1..``ENVELOPE_LOCAL_POLISH``-coordinate ±1 moves.
+   1..``ENVELOPE_LOCAL_POLISH``-coordinate ±1 moves.  The step's rays sit near the length cap, so short exact rays
+   near ``c`` would seldom be walked: each step's batch also gets up to ``ENVELOPE_SHORT_RAYS`` shortest primitive
+   rays within angle ``a`` of ``c`` (:func:`short_rays`, research ``short=K``).
 4. **Convergence.**  Stop after ``ENVELOPE_QUIET`` local searches in a row that found an optimum but raised the best
    δ by at most ``ENVELOPE_CONV_TOL``, or ``ENVELOPE_BASIN_RUN`` searches in a row that ended in known basins; before
    stopping, ``ENVELOPE_LASTLOOK`` more Sobol points are drawn and the search goes on (only while a last look still
@@ -102,6 +105,8 @@ class EnvelopeResult:
     lastlooks: int = 0
     #: Stored rows (and injected seed) walked.
     rows: int = 0
+    #: Short rays added to the local steps' batches (ENVELOPE_SHORT_RAYS; repeats across steps counted).
+    short_rays: int = 0
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,7 @@ class EnvelopeSettings:
     lookahead: int
     rows: bool
     min_gain: float
+    short: int
 
     @classmethod
     def from_config(cls, cfg, d: int) -> "EnvelopeSettings":
@@ -158,7 +164,7 @@ class EnvelopeSettings:
             polish=int(cfg.ENVELOPE_POLISH), grad=bool(cfg.ENVELOPE_GRADIENT), beta=float(cfg.ENVELOPE_MOMENTUM),
             plateau=int(cfg.ENVELOPE_PLATEAU), tie=float(cfg.ENVELOPE_TIE), lastlook=int(cfg.ENVELOPE_LASTLOOK),
             lookahead=int(cfg.ENVELOPE_LOOKAHEAD), rows=bool(cfg.ENVELOPE_STORED_ROWS),
-            min_gain=float(cfg.ENVELOPE_MIN_GAIN),
+            min_gain=float(cfg.ENVELOPE_MIN_GAIN), short=int(cfg.ENVELOPE_SHORT_RAYS),
         )
 
 
@@ -184,6 +190,35 @@ def _norm_of(v: np.ndarray, norm: str) -> float:
     if norm == "l1":
         return float(np.sum(np.abs(v)))
     return float(np.linalg.norm(v))
+
+
+def short_rays(c: np.ndarray, a: float, k: int, smax: float) -> List[np.ndarray]:
+    """
+    Up to *k* shortest primitive rays within angle *a* of the unit direction *c* (rational approximations of ``c``
+    below the snap length; R88 short-ray fix, research ``short=K``). Ladder ``s = 1, 1.08, 1.08², …`` while
+    ``s <= smax``: ``rint(c·s)`` divided by the gcd of its flatland entries, first occurrences only, kept if its angle
+    to ``c`` is at most ``a``. Not filtered by the cone or the cap here (the walk does that).
+    :param c: Unit flatland direction.
+    :param a: Largest angle to ``c`` (radians).
+    :param k: Most rays (0 = none).
+    :param smax: Largest flat scale (the length cap along ``c``).
+    :return: The rays, shortest first.
+    """
+    out, keys = [], set()
+    s = 1.0
+    ca = math.cos(a)
+    while s <= smax and len(out) < k:
+        z = np.rint(c * s).astype(np.int64)
+        if np.any(z):
+            g = int(np.gcd.reduce(np.abs(z)))
+            z = z // max(g, 1)
+            kk = tuple(int(v) for v in z)
+            if kk not in keys:
+                keys.add(kk)
+                if float(_units(z) @ c) >= ca:
+                    out.append(z)
+        s *= 1.08
+    return out
 
 
 class _Sample:
@@ -407,7 +442,12 @@ def envelope_search(*, geom: FlatlandGeometry, eval_ctx: dict, rows: List[np.nda
             cands = probes(c, a, T0)
             w = a / 2
             phase[0] = "probe"
-            walk([snap(c, resolution)] + [snap(x, resolution) for x in cands])
+            Zp = [snap(c, resolution)] + [snap(x, resolution) for x in cands]
+            if st.short:
+                Zs = short_rays(c, a, st.short, scale_max(c))
+                res.short_rays += len(Zs)
+                Zp += Zs
+            walk(Zp)
             ec, sc = env(c, w, arg=True)
             vals = [env(x, w, arg=True) for x in cands]
             kinds = ["probe"] * len(cands)

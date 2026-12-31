@@ -64,7 +64,8 @@ def validate_envelope(cfg: "SearchConfig") -> None:
     """
     s = "search"
     require_int(s, "ENVELOPE_SAMPLE", cfg.ENVELOPE_SAMPLE, minimum=2)
-    for knob in ("ENVELOPE_MORE", "ENVELOPE_PROBES", "ENVELOPE_PLATEAU", "ENVELOPE_LASTLOOK", "ENVELOPE_LOOKAHEAD"):
+    for knob in ("ENVELOPE_MORE", "ENVELOPE_PROBES", "ENVELOPE_PLATEAU", "ENVELOPE_LASTLOOK", "ENVELOPE_LOOKAHEAD",
+                 "ENVELOPE_SHORT_RAYS"):
         require_int(s, knob, getattr(cfg, knob), minimum=0)
     for knob in ("ENVELOPE_MAX_STEPS", "ENVELOPE_QUIET", "ENVELOPE_BASIN_RUN", "ENVELOPE_MAX_LOCAL"):
         require_int(s, knob, getattr(cfg, knob), minimum=1)
@@ -778,7 +779,7 @@ class SearchConfig(Configurable):
 
     # ===================== Envelope SPSA (SPSA_MODE='envelope') =====================
     # Port of the R88 (search optimizer) research run_env3; defaults = its final cfg (grad=1, plateau=3, lastlook=100,
-    # lookahead=99, rows=1, min_gain=1e-4). See dreamer/search/methods/gradient_ascent/envelope.py.
+    # lookahead=99, rows=1, min_gain=1e-4, short=3). See dreamer/search/methods/gradient_ascent/envelope.py.
     ENVELOPE_SAMPLE: int = field(
         default=300,
         metadata={"description": "Envelope SPSA (SPSA_MODE='envelope'): scrambled-Sobol directions in the cone walked first (the global sample)."},
@@ -882,6 +883,10 @@ class SearchConfig(Configurable):
     ENVELOPE_MIN_GAIN: float = field(
         default=1e-4,
         metadata={"description": "Envelope SPSA: a move that raises the envelope by at most this counts as a plateau move (ENVELOPE_PLATEAU), so the ascent does not creep by tiny gains. 0 = off."},
+    )
+    ENVELOPE_SHORT_RAYS: int = field(
+        default=3,
+        metadata={"description": "Envelope SPSA: short-ray fix (research short=K, R88): each local step also walks up to this many shortest primitive rays within its step angle of the centre (rint(c*s) on the ladder s = 1, 1.08, 1.08^2, ... up to the length cap, gcd-reduced); the step's own rays sit near the cap, so short exact rays (often the best on a hill) were otherwise missed. 0 = off."},
     )
 
     # ============================== Raycaster settings ==============================

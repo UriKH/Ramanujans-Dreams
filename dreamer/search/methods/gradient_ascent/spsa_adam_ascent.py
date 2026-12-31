@@ -514,7 +514,7 @@ class HybridSPSASearch(SearchMethod):
         ``ENVELOPE_STORED_ROWS``, the stored identified rows (best objective first) are walked with its global
         sample; its generators are seeded from ``(GLOBAL_SEED, shard, 'spsa_envelope', constant)``. Sets
         ``best_delta``, ``best_trajectory``, ``macro_steps`` (local ascent steps) and ``diagnostics`` (walks,
-        local searches, steps, stop reason, end reasons, walks per phase, optima, Boender estimate).
+        local searches, steps, stop reason, end reasons, walks per phase, optima, Boender estimate, short rays).
 
         :param eval_ctx: Evaluation context.
         :param geom: Flatland geometry.
@@ -550,7 +550,8 @@ class HybridSPSASearch(SearchMethod):
         self.diagnostics = dict(walks=result.walks, starts=result.starts, local_steps=result.local_steps,
                                 stop=result.stop, end_reasons=dict(result.end_reasons),
                                 phase_walks=dict(result.phase_walks), optima=result.optima, boender=result.boender,
-                                sample=result.sample, lastlooks=result.lastlooks, rows=result.rows)
+                                sample=result.sample, lastlooks=result.lastlooks, rows=result.rows,
+                                short_rays=result.short_rays)
         Logger(
             f"Envelope SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
             f"{result.walks} walks, {result.starts} local searches, {result.optima} optima, stop={result.stop}.",
