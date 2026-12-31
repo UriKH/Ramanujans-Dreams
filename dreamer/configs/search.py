@@ -49,6 +49,39 @@ def ga_population(dim: int) -> int:
     return 20 + 2 * dim
 
 
+#: Values of ``SPSA_MODE`` (``HybridSPSASearch``): the batched R88 default, the original loop, the envelope search.
+SPSA_MODE_CHOICES: Tuple[str, ...] = ("batched", "classic", "envelope")
+
+
+def validate_envelope(cfg: "SearchConfig") -> None:
+    """
+    Check the envelope-search settings (``ENVELOPE_*``, R88 (search optimizer); fail fast: called at the start of
+    every envelope search and by the search section's ``validate``).
+
+    :param cfg: The search section (``config.search``).
+    :raises ValueError: Naming the knob, its value and what is allowed, when an ``ENVELOPE_*`` setting is of the
+        wrong type or out of range (see each field's description).
+    """
+    s = "search"
+    require_int(s, "ENVELOPE_SAMPLE", cfg.ENVELOPE_SAMPLE, minimum=2)
+    for knob in ("ENVELOPE_MORE", "ENVELOPE_PROBES", "ENVELOPE_PLATEAU", "ENVELOPE_LASTLOOK", "ENVELOPE_LOOKAHEAD"):
+        require_int(s, knob, getattr(cfg, knob), minimum=0)
+    for knob in ("ENVELOPE_MAX_STEPS", "ENVELOPE_QUIET", "ENVELOPE_BASIN_RUN", "ENVELOPE_MAX_LOCAL"):
+        require_int(s, knob, getattr(cfg, knob), minimum=1)
+    for knob in ("ENVELOPE_LOCAL_POLISH", "ENVELOPE_POLISH"):
+        require_choice(s, knob, getattr(cfg, knob), (0, 1, 2, 3))
+    for knob in ("ENVELOPE_SAMPLE_RES_DEG", "ENVELOPE_WINDOW_DEG", "ENVELOPE_STEP_DEG", "ENVELOPE_R_MULT",
+                 "ENVELOPE_RHO"):
+        require_number(s, knob, getattr(cfg, knob), above=0, finite=True)
+    require_number(s, "ENVELOPE_GROW", cfg.ENVELOPE_GROW, minimum=1, finite=True)
+    require_number(s, "ENVELOPE_SHRINK", cfg.ENVELOPE_SHRINK, above=0, below=1)
+    require_number(s, "ENVELOPE_MOMENTUM", cfg.ENVELOPE_MOMENTUM, minimum=0, below=1)
+    for knob in ("ENVELOPE_IMPROVE", "ENVELOPE_CONV_TOL", "ENVELOPE_TIE", "ENVELOPE_MIN_GAIN"):
+        require_number(s, knob, getattr(cfg, knob), minimum=0, finite=True)
+    for knob in ("ENVELOPE_GRADIENT", "ENVELOPE_STORED_ROWS"):
+        require_choice(s, knob, getattr(cfg, knob), (True, False))
+
+
 #: Values of ``ANNEAL_SCHEDULE`` (R87 'target' default; legacy 'log' / 'linear').
 ANNEAL_SCHEDULE_CHOICES: Tuple[str, ...] = ("target", "log", "linear")
 
@@ -672,7 +705,7 @@ class SearchConfig(Configurable):
     )
     SPSA_MODE: str = field(
         default="batched",
-        metadata={"description": "Hybrid SPSA variant. 'batched' (R88): every step walks one batch of SPSA_BATCH_SIZE rays on the shard's eval pool (SPSA_PAIRS perturbation pairs for an averaged gradient + line-search points along the momentum direction), moves to the best identified ray of the batch, works at the current ray's length and doubles it when stuck, certifies each local maximum with the ±1 hill-climb and restarts from the stored rows (best first) and the reservoir until SPSA_WALK_BUDGET walks. 'classic': the original loop (one ray at a time, Adam step, one seed, ends at the first stall)."},
+        metadata={"description": "Hybrid SPSA variant. 'batched' (R88): every step walks one batch of SPSA_BATCH_SIZE rays on the shard's eval pool (SPSA_PAIRS perturbation pairs for an averaged gradient + line-search points along the momentum direction), moves to the best identified ray of the batch, works at the current ray's length and doubles it when stuck, certifies each local maximum with the ±1 hill-climb and restarts from the stored rows (best first) and the reservoir until SPSA_WALK_BUDGET walks. 'classic': the original loop (one ray at a time, Adam step, one seed, ends at the first stall). 'envelope' (R88 (search optimizer)): multi-start search on the envelope of the walked rays (Sobol sample, start choice by multi-level single linkage, gradual local ascents, ±1 polishes), stopping by convergence instead of a walk budget; knobs ENVELOPE_*, see dreamer/search/methods/gradient_ascent/envelope.py."},
     )
     SPSA_BATCH_SIZE: int = field(
         default=0,
@@ -741,6 +774,114 @@ class SearchConfig(Configurable):
     SPSA_RESTART_RESERVOIR: int = field(
         default=200,
         metadata={"description": "Batched SPSA: sampler trajectories (shortest first) queued as restart seeds after the stored rows."},
+    )
+
+    # ===================== Envelope SPSA (SPSA_MODE='envelope') =====================
+    # Port of the R88 (search optimizer) research run_env3; defaults = its final cfg (grad=1, plateau=3, lastlook=100,
+    # lookahead=99, rows=1, min_gain=1e-4). See dreamer/search/methods/gradient_ascent/envelope.py.
+    ENVELOPE_SAMPLE: int = field(
+        default=300,
+        metadata={"description": "Envelope SPSA (SPSA_MODE='envelope'): scrambled-Sobol directions in the cone walked first (the global sample)."},
+    )
+    ENVELOPE_MORE: int = field(
+        default=100,
+        metadata={"description": "Envelope SPSA: Sobol directions drawn when no start is left (and, with ENVELOPE_STORED_ROWS, while fewer than two rays identified, up to 10 times)."},
+    )
+    ENVELOPE_SAMPLE_RES_DEG: float = field(
+        default=4.0,
+        metadata={"description": "Envelope SPSA: angular resolution (degrees) of the global sample's rays: a direction is realised at flatland length 1/resolution (capped by SEARCH_MAX_TRAJ_LEN), so the sample's rays are short and cheap."},
+    )
+    ENVELOPE_WINDOW_DEG: float = field(
+        default=3.0,
+        metadata={"description": "Envelope SPSA: envelope window (degrees) of the start choice and of naming an optimum: the envelope of a direction is the best δ walked within this angle, its source ray the ray behind it."},
+    )
+    ENVELOPE_R_MULT: float = field(
+        default=1.5,
+        metadata={"description": "Envelope SPSA: critical angle of the start choice = this x the median nearest-neighbour angle of the sample; a start needs no better point and no earlier local-search end within it."},
+    )
+    ENVELOPE_STEP_DEG: float = field(
+        default=6.0,
+        metadata={"description": "Envelope SPSA: first (and largest) step angle a of a local ascent, in degrees."},
+    )
+    ENVELOPE_RHO: float = field(
+        default=3.0,
+        metadata={"description": "Envelope SPSA: a step's rays are realised at angular resolution a / ENVELOPE_RHO (finer as a shrinks, down to the finest the length cap allows)."},
+    )
+    ENVELOPE_GROW: float = field(
+        default=1.5,
+        metadata={"description": "Envelope SPSA: step angle factor after a move (capped at ENVELOPE_STEP_DEG)."},
+    )
+    ENVELOPE_SHRINK: float = field(
+        default=0.7,
+        metadata={"description": "Envelope SPSA: step angle factor after a step without a move; the ascent ends when a falls below the finest resolution at its ray."},
+    )
+    ENVELOPE_PROBES: int = field(
+        default=0,
+        metadata={"description": "Envelope SPSA: probes per step, at angle a in random tangent directions. 0 = 2*d_flat."},
+    )
+    ENVELOPE_IMPROVE: float = field(
+        default=1e-9,
+        metadata={"description": "Envelope SPSA: envelope gain needed to move (and the improvement threshold of its ±1 polishes)."},
+    )
+    ENVELOPE_MAX_STEPS: int = field(
+        default=200,
+        metadata={"description": "Envelope SPSA: safety cap on the steps of one local ascent."},
+    )
+    ENVELOPE_LOCAL_POLISH: int = field(
+        default=2,
+        metadata={"description": "Envelope SPSA: after a local ascent that did not end in a known basin, steepest-ascent polish of the best ray near its end over the moves changing 1..this many flatland coordinates by ±1 (0-3; 0 = off)."},
+    )
+    ENVELOPE_QUIET: int = field(
+        default=5,
+        metadata={"description": "Envelope SPSA: convergence: stop after this many local searches in a row that found an optimum but raised the best δ by at most ENVELOPE_CONV_TOL."},
+    )
+    ENVELOPE_BASIN_RUN: int = field(
+        default=10,
+        metadata={"description": "Envelope SPSA: convergence: stop after this many local searches in a row that ended in known basins (the starts are exhausted)."},
+    )
+    ENVELOPE_CONV_TOL: float = field(
+        default=1e-4,
+        metadata={"description": "Envelope SPSA: a local search raising the best δ by at most this counts as quiet (and a last look must raise the best by more for another one)."},
+    )
+    ENVELOPE_MAX_LOCAL: int = field(
+        default=40,
+        metadata={"description": "Envelope SPSA: safety cap on local searches per shard and constant."},
+    )
+    ENVELOPE_POLISH: int = field(
+        default=3,
+        metadata={"description": "Envelope SPSA: final steepest-ascent polish of the best ray over the moves changing 1..this many flatland coordinates by ±1 (0-3; 0 = off)."},
+    )
+    ENVELOPE_GRADIENT: bool = field(
+        default=True,
+        metadata={"description": "Envelope SPSA: fit a least-squares gradient of the envelope to a step's probes (blended with the last move, ENVELOPE_MOMENTUM) and walk three line points along it at angles a, 2a, 4a."},
+    )
+    ENVELOPE_MOMENTUM: float = field(
+        default=0.5,
+        metadata={"description": "Envelope SPSA: weight of the last move in the line direction (ENVELOPE_GRADIENT)."},
+    )
+    ENVELOPE_PLATEAU: int = field(
+        default=3,
+        metadata={"description": "Envelope SPSA: most plateau moves in a row: to a candidate whose envelope ties the current one (within ENVELOPE_TIE) but comes from another ray, or that gains at most ENVELOPE_MIN_GAIN; the step angle grows instead of shrinking. 0 = none."},
+    )
+    ENVELOPE_TIE: float = field(
+        default=1e-4,
+        metadata={"description": "Envelope SPSA: envelope difference that counts as a tie for a plateau move."},
+    )
+    ENVELOPE_LASTLOOK: int = field(
+        default=100,
+        metadata={"description": "Envelope SPSA: before stopping, draw this many more Sobol directions and go on; stop only when a last look brought no gain. 0 = off."},
+    )
+    ENVELOPE_LOOKAHEAD: int = field(
+        default=99,
+        metadata={"description": "Envelope SPSA: the line points' batch is filled up to this many rays with the predicted next step's rays (same decisions, fewer batch rounds; the next step's walks are then cache hits). 0 = off."},
+    )
+    ENVELOPE_STORED_ROWS: bool = field(
+        default=True,
+        metadata={"description": "Envelope SPSA: walk the shard's stored identified rows (and the injected seed) with the global sample, as the batched mode seeds from them."},
+    )
+    ENVELOPE_MIN_GAIN: float = field(
+        default=1e-4,
+        metadata={"description": "Envelope SPSA: a move that raises the envelope by at most this counts as a plateau move (ENVELOPE_PLATEAU), so the ascent does not creep by tiny gains. 0 = off."},
     )
 
     # ============================== Raycaster settings ==============================
@@ -850,12 +991,15 @@ class SearchConfig(Configurable):
         :raises ValueError: For ``MICRO_CLIMB_SCHEDULE`` outside :data:`MICRO_CLIMB_SCHEDULE_CHOICES`,
             ``MICRO_CLIMB_MAX_TIES`` not an int >= 0 or None, or a bad tie rule (``MICRO_CLIMB_TIE_BAND`` /
             ``MICRO_CLIMB_TIE_DECIMALS``, :func:`validate_micro_climb_ties`), or a bad deep re-walk setting
-            (``DEEP_REWALK*``, :func:`validate_deep_rewalk`, R96).
+            (``DEEP_REWALK*``, :func:`validate_deep_rewalk`, R96), ``SPSA_MODE`` outside :data:`SPSA_MODE_CHOICES`, or a
+            bad envelope-search setting (``ENVELOPE_*``, :func:`validate_envelope`, R88 (search optimizer)).
         """
         require_choice("search", "MICRO_CLIMB_SCHEDULE", self.MICRO_CLIMB_SCHEDULE, MICRO_CLIMB_SCHEDULE_CHOICES)
         require_int("search", "MICRO_CLIMB_MAX_TIES", self.MICRO_CLIMB_MAX_TIES, minimum=0, allow_none=True)
         validate_micro_climb_ties(self)
         validate_deep_rewalk(self)
+        require_choice("search", "SPSA_MODE", self.SPSA_MODE, SPSA_MODE_CHOICES)
+        validate_envelope(self)
         self._validate_anneal_schedule()
 
     def _validate_anneal_schedule(self) -> None:

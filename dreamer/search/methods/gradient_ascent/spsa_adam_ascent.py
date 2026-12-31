@@ -57,6 +57,12 @@ same routine is the local-maximum certificate used by Gradient Ascent.
 
 Output uses the shared :func:`evaluate_in_flatland` Tier-1 DTO pipeline (sink /
 walk-reuse cache), identical to the other flatland search methods.
+
+Modes (``SPSA_MODE``)
+---------------------
+The loop above is ``'classic'``.  ``'batched'`` (default, R88) walks one batch per step with restarts
+(:mod:`spsa_batched`); ``'envelope'`` (R88 (search optimizer)) runs the envelope search of :mod:`envelope` (Sobol
+sample, multi-start local ascents on the envelope of the walked rays, stops by convergence).
 """
 
 from collections import deque
@@ -75,12 +81,13 @@ from dreamer.search.methods.flatland.geometry import FlatlandGeometry
 from dreamer.search.methods.flatland.discrete_local_max import primitive_ray_key
 from dreamer.search.methods.flatland.seed import resolve_injected_seed, stored_seed_candidates
 from dreamer.search.methods.flatland.parallel_eval import evaluate_batch
+from dreamer.search.methods.gradient_ascent.envelope import envelope_search
 from dreamer.search.methods.gradient_ascent.spsa_batched import WalkClock, batch_layout, batched_spsa_ascent
 from dreamer.search.methods.gradient_ascent.lattice import snap_to_trajectory
 from dreamer.search.methods.gradient_ascent.optimizers import Adam
 from dreamer.utils.constants.constant import Constant
 from dreamer.utils.logger import Logger
-from dreamer.utils.rand import derive_rng
+from dreamer.utils.rand import derive_rng, derive_seed
 from dreamer.utils.schemes.searcher_scheme import SearchMethod
 from dreamer.utils.storage.trajectory_attributes import TrajectoryAttributesHandler
 from dreamer.utils.ui.tqdm_config import SmartTQDM
@@ -196,16 +203,18 @@ class HybridSPSASearch(SearchMethod):
         :param stats: Optional :class:`~dreamer.search.methods.flatland.evaluator.EvalStats`
             counting how evaluations were served (reused / revisited / new …);
             the calling module logs its summary.
-        :param seed_trajectories: Batched mode only: rows ``{trajectory_id: {constant: record}}`` whose identified
-            trajectories are the restart seeds (best objective first); ``None`` = the rows in *seen_trajectories*
-            when the run starts (the analysis rows).
+        :param seed_trajectories: Batched and envelope modes: rows ``{trajectory_id: {constant: record}}`` whose
+            identified trajectories are the restart seeds (batched, best objective first) or are walked with the
+            global sample (envelope); ``None`` = the rows in *seen_trajectories* when the run starts (the analysis
+            rows).
         :raises NoInitialIdentification: If no valid initial trajectory is given and no reservoir seed identifies
-            *constant*.
-        :raises ValueError: If ``SPSA_MODE`` is neither ``'batched'`` nor ``'classic'``.
+            *constant* (envelope mode: if no walked ray identifies it).
+        :raises ValueError: If ``SPSA_MODE`` is not ``'batched'``, ``'classic'`` or ``'envelope'``, or (envelope
+            mode) an ``ENVELOPE_*`` setting is out of range.
         """
         mode = search_config.SPSA_MODE
-        if mode not in ("batched", "classic"):
-            raise ValueError(f"SPSA_MODE must be 'batched' or 'classic', got {mode!r}")
+        if mode not in ("batched", "classic", "envelope"):
+            raise ValueError(f"SPSA_MODE must be 'batched', 'classic' or 'envelope', got {mode!r}")
         if handler_cache is None:
             handler_cache = make_handler_cache()
 
@@ -243,6 +252,10 @@ class HybridSPSASearch(SearchMethod):
         if mode == "batched":
             self._run_batched(eval_ctx, geom, shard, shard_id, constant, initial_trajectory, pool,
                               seed_trajectories)
+            return
+        if mode == "envelope":
+            self._run_envelope(eval_ctx, geom, shard, shard_id, constant, initial_trajectory, pool,
+                               seed_trajectories)
             return
 
         # --- Lattice "pixel size": the smallest angle that can flip a length-≤L
@@ -487,6 +500,60 @@ class HybridSPSASearch(SearchMethod):
         Logger(
             f"Batched SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
             f"{result.walks} walks, {result.steps} steps, {result.restarts} restarts, end={result.end}.",
+            Logger.Levels.info,
+        ).log()
+
+    # ------------------------------------------------------------------
+    # Envelope mode (R88 (search optimizer))
+    # ------------------------------------------------------------------
+
+    def _run_envelope(self, eval_ctx, geom, shard, shard_id, constant, initial_trajectory, pool,
+                      seed_trajectories) -> None:
+        """
+        ``SPSA_MODE='envelope'``: run :func:`envelope_search`. The injected trajectory (when valid) and, with
+        ``ENVELOPE_STORED_ROWS``, the stored identified rows (best objective first) are walked with its global
+        sample; its generators are seeded from ``(GLOBAL_SEED, shard, 'spsa_envelope', constant)``. Sets
+        ``best_delta``, ``best_trajectory``, ``macro_steps`` (local ascent steps) and ``diagnostics`` (walks,
+        local searches, steps, stop reason, end reasons, walks per phase, optima, Boender estimate).
+
+        :param eval_ctx: Evaluation context.
+        :param geom: Flatland geometry.
+        :param shard: The shard.
+        :param shard_id: Structural shard id.
+        :param constant: The constant.
+        :param initial_trajectory: Injected seed or ``None`` (the shard's ``selected_trajectory`` is used then).
+        :param pool: The shard's eval pool or ``None``.
+        :param seed_trajectories: Stored rows, or ``None`` (= *seen_trajectories* now).
+        :raises NoInitialIdentification: If no walked ray identifies *constant*.
+        :raises ValueError: If an ``ENVELOPE_*`` setting is out of range.
+        """
+        rows = eval_ctx["seen_trajectories"] if seed_trajectories is None else seed_trajectories
+        stored = (stored_seed_candidates(geom, eval_ctx, constant, rows) if search_config.ENVELOPE_STORED_ROWS
+                  else [])
+        if initial_trajectory is None:
+            initial_trajectory = getattr(shard, "selected_trajectory", None)
+        injected = resolve_injected_seed(
+            geom, initial_trajectory, shard_id, constant,
+            identify_fn=lambda z: evaluate_in_flatland(z, **eval_ctx)[1],
+        )
+        result = envelope_search(
+            geom=geom, eval_ctx=eval_ctx, rows=([injected] if injected is not None else []) + list(stored),
+            seed=derive_seed(shard_id, "spsa_envelope", constant.name), pool=pool,
+            label=f"shard {shard_id}, constant {constant.name}",
+        )
+        if result.best_z is None:
+            raise NoInitialIdentification(shard_id, constant)
+        self.best_delta = result.best_delta
+        self.best_trajectory = result.best_z
+        self.macro_steps = result.local_steps
+        self.used_discrete_fallback = False
+        self.diagnostics = dict(walks=result.walks, starts=result.starts, local_steps=result.local_steps,
+                                stop=result.stop, end_reasons=dict(result.end_reasons),
+                                phase_walks=dict(result.phase_walks), optima=result.optima, boender=result.boender,
+                                sample=result.sample, lastlooks=result.lastlooks, rows=result.rows)
+        Logger(
+            f"Envelope SPSA done — shard {shard_id}, constant {constant.name}: best δ={result.best_delta:.6g}, "
+            f"{result.walks} walks, {result.starts} local searches, {result.optima} optima, stop={result.stop}.",
             Logger.Levels.info,
         ).log()
 
