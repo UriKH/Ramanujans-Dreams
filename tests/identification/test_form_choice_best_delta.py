@@ -348,15 +348,17 @@ class TestConsolidationTunedCopy:
 
 
 class TestIsTunedCopy:
-    """The shape the pass rejects, against another form with 100 digits at N and 125 held-out digits (margin 10)."""
+    """The shape the pass rejects, against another form with 100 digits at N, 125 held-out digits and height 10^3
+    (margin 10)."""
 
-    @pytest.mark.parametrize("fit, held, expected", [
-        (115.0, 125.0, True),       # same held-out digits, 15 extra at N (the planted copy)
-        (101.7, 125.0, False),      # 1.7 extra: noise (the largest seen in stored runs)
-        (100.0, 125.0, False),      # a common-factor form: same digits, only its denominator differs
-        (109.6, 125.0, False),      # inflation within the margin
-        (116.0, 145.0, False),      # holds more held-out digits: a better form, not a copy
-        (60.0, 75.0, False),        # another level
+    @pytest.mark.parametrize("fit, held, height, expected", [
+        (115.0, 125.0, 10 ** 40, True),     # same held-out digits, 15 extra at N, larger coefficients (planted copy)
+        (101.7, 125.0, 10 ** 40, False),    # 1.7 extra: noise (the largest seen in stored runs)
+        (100.0, 125.0, 10 ** 40, False),    # same digits
+        (109.6, 125.0, 10 ** 40, False),    # inflation within the margin
+        (116.0, 145.0, 10 ** 40, False),    # holds more held-out digits: a better form, not a copy
+        (60.0, 75.0, 10 ** 40, False),      # another level
+        (115.0, 125.0, 10 ** 2, False),     # smaller coefficients: extra digits cannot come from tuning
     ])
-    def test_shape(self, fit, held, expected):
-        assert pl._is_tuned_copy(fit, held, 100.0, 125.0, factor=1.25, margin=10.0) is expected
+    def test_shape(self, fit, held, height, expected):
+        assert pl._is_tuned_copy((fit, held, height), (100.0, 125.0, 10 ** 3), factor=1.25, margin=10.0) is expected
