@@ -56,7 +56,7 @@ shard's (p, q) form cache is shared live between its eval workers, so which
 cached form a trajectory gets can depend on timing (and on the worker count),
 also without concurrency.  Seen once on an old code base; under investigation.
 
-Only simulated annealing uses this so far (GitHub issue #74 tracks the others).
+Simulated annealing and hybrid SPSA use this (GitHub issue #74 tracks the others).
 """
 
 from __future__ import annotations

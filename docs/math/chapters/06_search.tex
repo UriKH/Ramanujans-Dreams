@@ -553,7 +553,8 @@ all shards (R23) would recover about 3.5\,\% of the core time and is on hold.
 for memory), only its shard is re-queued at the front and restarted, with an eval pool that starts at one worker; after
 \code{MAX_SHARD_ATTEMPTS} $=2$ deaths it is reported as failed. The re-run seeds only from the rows the shard's file had
 \emph{before} its first attempt (the killed attempt's rows still serve as cached walks), so it performs the same search
-as an uninterrupted run; this was confirmed byte for byte on 12 shard files.
+as an uninterrupted run; this was confirmed byte for byte on 12 shard files. Concurrent SPSA shards use the same
+scheduler and the same cut (batched mode takes its stored seeds from that part of the file only).
 \impl{dreamer/search/searchers/shard_concurrency.py::run_shards}
 
 %==================================================================================================================
