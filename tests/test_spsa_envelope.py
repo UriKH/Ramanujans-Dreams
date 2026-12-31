@@ -2,7 +2,7 @@
 Tests for the envelope mode of HybridSPSASearch (``SPSA_MODE='envelope'``, R88 (search optimizer)).
 
 The envelope search is a port of the R88 research optimizer ``run_env3`` (cfg
-``grad=1;plateau=3;lastlook=100;lookahead=99;rows=1;min_gain=0.0001``, in
+``grad=1;plateau=3;lastlook=100;lookahead=99;rows=1;min_gain=0.0001;short=3``, in
 ``context/investigations/search_speed/r88_optimizer/mlsl.py``).
 
 Coverage, by category:
@@ -73,11 +73,12 @@ def synthetic_delta(key):
 ROWS = ((2, 1, 1), (1, 3, 0))
 
 #: Frozen trace of the research ``run_env3`` on :func:`synthetic_delta` (shard below, L2 cap 30, the final cfg,
+#: short=3,
 #: rows :data:`ROWS`), made by ``make_env3_parity_fixture.py`` from mlsl.py as of 2026-12-31.  ``walks``: distinct
 #: rays in the order first asked for; ``sha256``: of that sequence (one ``x,y,z`` line per ray).
 PARITY_TRACE = {
-    1: {"walks": 525, "sha256": "fb94ab0dcf949eeb1e889b03eac5bab77e50cb253ebdd18e7d485976b7ddf27f", "head": [[2, 9, 11], [14, 2, -1], [2, 0, -3], [8, 12, 1], [0, 11, 9], [7, 5, -11], [3, 14, -3], [7, 3, 12], [11, 8, -4], [8, 11, 3], [7, 12, 3], [9, 5, -10], [1, 10, -11], [13, 1, 5], [4, 4, 13], [9, 8, -7], [2, 3, -14], [13, 5, 4], [4, 10, 9], [13, 1, -5]], "best": 0.3000047860909374, "best_dir": [23, 7, 15], "starts": 22, "local_steps": 40, "stop": "starts_exhausted", "end_reasons": {"resolution": 2, "basin": 20}},  # noqa: E501
-    2: {"walks": 522, "sha256": "5720cd2e7c69e14c73657dab44498f0d1739f44d453b03e1c137fcdc1f0b582b", "head": [[4, 9, -10], [13, 4, 4], [3, 1, 14], [5, 13, -3], [11, 9, -1], [8, 7, 10], [1, 14, 0], [7, 1, -13], [5, 3, 4], [11, 7, -5], [4, 13, -4], [8, 4, 11], [3, 11, 9], [14, 1, -3], [1, 5, -14], [11, 8, 3], [2, 4, 13], [14, 4, -1], [1, 9, -11], [14, 0, 1]], "best": 0.3000047860909374, "best_dir": [23, 7, 15], "starts": 22, "local_steps": 43, "stop": "starts_exhausted", "end_reasons": {"resolution": 2, "basin": 20}},  # noqa: E501
+    1: {"walks": 527, "sha256": "13072c8710c3866414dc241a6023a3e1fc324f23e092e89b58c0ff2e92489830", "head": [[2, 9, 11], [14, 2, -1], [2, 0, -3], [8, 12, 1], [0, 11, 9], [7, 5, -11], [3, 14, -3], [7, 3, 12], [11, 8, -4], [8, 11, 3], [7, 12, 3], [9, 5, -10], [1, 10, -11], [13, 1, 5], [4, 4, 13], [9, 8, -7], [2, 3, -14], [13, 5, 4], [4, 10, 9], [13, 1, -5]], "best": 0.3000047860909374, "best_dir": [23, 7, 15], "starts": 22, "local_steps": 40, "stop": "starts_exhausted", "end_reasons": {"resolution": 2, "basin": 20}, "short_rays": 120},  # noqa: E501
+    2: {"walks": 471, "sha256": "a3b510e5e16b93055515cbeebf88f06c245c8d1b6f24834994a791a4fb71b87b", "head": [[4, 9, -10], [13, 4, 4], [3, 1, 14], [5, 13, -3], [11, 9, -1], [8, 7, 10], [1, 14, 0], [7, 1, -13], [5, 3, 4], [11, 7, -5], [4, 13, -4], [8, 4, 11], [3, 11, 9], [14, 1, -3], [1, 5, -14], [11, 8, 3], [2, 4, 13], [14, 4, -1], [1, 9, -11], [14, 0, 1]], "best": 0.3000047860909374, "best_dir": [23, 7, 15], "starts": 21, "local_steps": 30, "stop": "starts_exhausted", "end_reasons": {"resolution": 1, "basin": 20}, "short_rays": 90},  # noqa: E501
 }
 
 
@@ -182,6 +183,7 @@ class TestParity:
         assert res.local_steps == ref["local_steps"]
         assert res.stop == ref["stop"]
         assert res.end_reasons == ref["end_reasons"]
+        assert res.short_rays == ref["short_rays"] > 0
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -222,6 +224,37 @@ class TestContract:
         _install(monkeypatch, rec)
         with pytest.raises(spsa.NoInitialIdentification):
             _run_method(shard)
+
+    def test_short_rays_are_the_shortest_primitive_rays_within_the_step_angle(self):
+        """The short-ray ladder (s = 1, 1.08, 1.08², … up to the cap): rint(c·s) reduced by its gcd, first
+        occurrences, kept within angle a of c; at most k, shortest first."""
+        from dreamer.search.methods.gradient_ascent.envelope import short_rays
+        c = np.array([3.02, 1.0, 1.99])
+        c /= np.linalg.norm(c)
+        got = [tuple(int(x) for x in z) for z in short_rays(c, math.radians(6), 3, 30.0)]
+        assert got[0] == (3, 1, 2)
+        assert len(got) == 3
+        for z in got:
+            u = np.asarray(z, float) / np.linalg.norm(z)
+            assert float(u @ c) >= math.cos(math.radians(6))
+            assert math.gcd(*z) == 1
+        assert short_rays(c, math.radians(6), 0, 30.0) == []
+        assert short_rays(c, math.radians(6), 3, 0.5) == []      # cap below the first rung
+
+    def test_a_short_ray_within_the_step_angle_is_walked(self, shard, monkeypatch):
+        """A short exact ray near a local ascent's centre is walked with the step's batch (ENVELOPE_SHORT_RAYS);
+        with the fix off a run with the same seed never walks it."""
+        walked = {}
+        for k in (3, 0):
+            _cfg(monkeypatch, ENVELOPE_SHORT_RAYS=k)
+            geom = FlatlandGeometry(shard)
+            rec = Recorder(geom)
+            _install(monkeypatch, rec)
+            m = _run_method(shard)
+            walked[k] = (set(rec.order), m.diagnostics["short_rays"])
+        assert walked[3][1] > 0 and walked[0][1] == 0
+        short_only = {r for r in walked[3][0] - walked[0][0] if np.linalg.norm(r) < 6}
+        assert short_only, "no short ray walked only with the fix — test is vacuous"
 
     def test_mpmath_precision_unchanged(self, shard, monkeypatch):
         _cfg(monkeypatch)
@@ -283,7 +316,8 @@ class TestDispatch:
         assert math.isfinite(m.best_delta)
         assert m.best_delta == synthetic_delta(tuple(int(x) for x in geom.lift_primitive(m.best_trajectory)))[0]
         assert m.best_delta == max(synthetic_delta(k)[0] for k in rec.order)
-        for key in ("walks", "starts", "local_steps", "stop", "end_reasons", "phase_walks", "optima", "boender"):
+        for key in ("walks", "starts", "local_steps", "stop", "end_reasons", "phase_walks", "optima", "boender",
+                    "short_rays"):
             assert key in m.diagnostics
         assert m.macro_steps == m.diagnostics["local_steps"]
 
@@ -317,7 +351,7 @@ class TestDispatch:
 # ----------------------------------------------------------------------------------------------------------------
 class TestConfig:
     def test_defaults_are_the_final_research_version(self):
-        """grad=1; plateau=3; lastlook=100; lookahead=99; rows=1; min_gain=1e-4, and the v3 core values."""
+        """grad=1; plateau=3; lastlook=100; lookahead=99; rows=1; min_gain=1e-4; short=3, and the v3 core values."""
         from dataclasses import fields
         d = {f.name: f.default for f in fields(type(search_config))}
         assert d["SPSA_MODE"] == "batched"
@@ -327,13 +361,14 @@ class TestConfig:
                         ENVELOPE_LOCAL_POLISH=2, ENVELOPE_QUIET=5, ENVELOPE_BASIN_RUN=10, ENVELOPE_CONV_TOL=1e-4,
                         ENVELOPE_MAX_LOCAL=40, ENVELOPE_POLISH=3, ENVELOPE_GRADIENT=True, ENVELOPE_MOMENTUM=0.5,
                         ENVELOPE_PLATEAU=3, ENVELOPE_TIE=1e-4, ENVELOPE_LASTLOOK=100, ENVELOPE_LOOKAHEAD=99,
-                        ENVELOPE_STORED_ROWS=True, ENVELOPE_MIN_GAIN=1e-4)
+                        ENVELOPE_STORED_ROWS=True, ENVELOPE_MIN_GAIN=1e-4, ENVELOPE_SHORT_RAYS=3)
         assert {k: d[k] for k in expected} == expected
 
     @pytest.mark.parametrize("knob,value", [("ENVELOPE_SHRINK", 1.0), ("ENVELOPE_GROW", 0.9),
                                             ("ENVELOPE_SAMPLE", 1), ("ENVELOPE_LOOKAHEAD", -1),
                                             ("ENVELOPE_POLISH", 4), ("ENVELOPE_STEP_DEG", 0.0),
-                                            ("ENVELOPE_GRADIENT", 1), ("ENVELOPE_MAX_LOCAL", 0)])
+                                            ("ENVELOPE_GRADIENT", 1), ("ENVELOPE_MAX_LOCAL", 0),
+                                            ("ENVELOPE_SHORT_RAYS", -1), ("ENVELOPE_SHORT_RAYS", 1.5)])
     def test_bad_values_are_rejected(self, knob, value, monkeypatch):
         monkeypatch.setattr(search_config, knob, value)
         with pytest.raises(ValueError, match=knob):
