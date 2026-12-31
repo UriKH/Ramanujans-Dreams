@@ -35,6 +35,12 @@ import dreamer.search.methods.flatland.discrete_local_max as dlm
 search_config = config.search
 
 
+@pytest.fixture(autouse=True)
+def classic_mode(monkeypatch):
+    """These tests cover the original macro loop; it is SPSA_MODE='classic' since the batched mode (R88)."""
+    monkeypatch.setattr(search_config, "SPSA_MODE", "classic", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

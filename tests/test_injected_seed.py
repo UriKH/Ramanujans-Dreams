@@ -196,6 +196,7 @@ class TestSPSASeed:
         monkeypatch.setattr(ShardSamplingOrchestrator, "sample_trajectories",
                             lambda self, n: sampled.__setitem__(0, sampled[0] + 1) or {_traj(symbols, [1, 0])})
         monkeypatch.setattr(config.search, "SPSA_MAX_STEPS", 20, raising=False)
+        monkeypatch.setattr(config.search, "SPSA_MODE", "classic", raising=False)
 
         geom = FlatlandGeometry(whole_space_shard)
         traj = _traj(symbols, [2, 0])
@@ -204,6 +205,38 @@ class TestSPSASeed:
 
         assert list(evaluated[0]) == list(geom.to_flatland(traj))
         assert sampled[0] == 0
+
+    def test_batched_starts_from_the_injected_seed(self, whole_space_shard, symbols, monkeypatch):
+        """Batched mode (R88): the injected trajectory is the first evaluated ray and the first local-search start;
+        the reservoir is only drawn later, for restarts."""
+        import dreamer.search.methods.gradient_ascent.spsa_adam_ascent as spsa
+        import dreamer.search.methods.gradient_ascent.spsa_batched as sb
+        from dreamer.search.methods.gradient_ascent.spsa_adam_ascent import HybridSPSASearch
+
+        method = HybridSPSASearch(whole_space_shard, e, use_LIReC=False)
+        evaluated = []
+
+        def fake_eval(z, **kw):
+            evaluated.append(np.asarray(z).copy())
+            return 0.42, True
+
+        def fake_batch(zs, **kw):
+            return [fake_eval(z) for z in zs]
+
+        for mod in (spsa, sb):
+            monkeypatch.setattr(mod, "evaluate_in_flatland", fake_eval)
+            monkeypatch.setattr(mod, "evaluate_batch", fake_batch)
+        monkeypatch.setattr(ShardSamplingOrchestrator, "sample_trajectories", lambda self, n: [_traj(symbols, [1, 0])])
+        monkeypatch.setattr(config.search, "SPSA_MODE", "batched", raising=False)
+        monkeypatch.setattr(config.search, "SPSA_WALK_BUDGET", 20, raising=False)
+
+        geom = FlatlandGeometry(whole_space_shard)
+        traj = _traj(symbols, [2, 0])
+        method.run(constant=e, cmf_id="", shard_id="t", shard_encoding_str="",
+                   sink=lambda x: None, seen_trajectories={}, initial_trajectory=traj)
+
+        assert list(evaluated[0]) == list(geom.to_flatland(traj))
+        assert method.diagnostics["seeds"][0] == [int(x) for x in geom.lift_primitive(geom.to_flatland(traj))]
 
 
 class TestSmallAngleSeed:
