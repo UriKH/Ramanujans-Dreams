@@ -12,6 +12,13 @@ Lint·(q·a)| the true scaled error lies in [e − |q·a|, e + |q·a|].  A score
 true error is within a factor [½, 3/2] of the measured one (digits correct to log10 2 ≈ 0.3).  Otherwise the form holds
 to at least about P digits and P must be raised to measure it.
 
+**Stable scores** (R98).  The digits of a resolved score still move with P: by up to 0.3 near e = 2|q·a| (the rounding
+of Lint) and in the last float bits elsewhere (|Δ| ≤ 2.9e−11 measured, the rounding of :func:`log10_int`).  A score is
+*stable* when e ≥ 10^``STABLE_MARGIN``·|q·a| and its digits are the double nearest to P + log10|q·a| − log10 e
+(:func:`stable_digits`): the true value then moves by ≤ 10^−40 with P, far below a double's last bit (≈ 10^−11 at
+10^4–10^5 digits), so every P ≥ digits + ``STABLE_MARGIN`` gives the same double (except a value within 10^−34 of a
+rounding boundary).
+
 **Arithmetic** (R89).  The column's entries are Python ints (the public interface), mirrored as FLINT ``fmpz``; the
 products, sums, divisions and gcds on them run in FLINT (10–30× faster than Python's on numbers of 10^4–10^5 digits)
 and are converted back to Python ints — exactly the same integers as the pure-Python formulas
@@ -187,16 +194,37 @@ class FormScore:
     :ivar resolved: Whether the precision P resolved the error (see the module docstring).
     :ivar denominator: Reduced denominator Q of p·v / q·v (None when δ was not requested).
     :ivar den_abs: |q·a| (unreduced).
+    :ivar stable: Whether the digits are independent of P (only when asked for; see the module docstring).
     """
     digits: float
     delta: Optional[float]
     resolved: bool
     denominator: Optional[int]  # reduced denominator Q of p·v / q·v (None when δ was not requested)
     den_abs: int = 0            # |q·a| (unreduced)
+    stable: bool = False        # digits independent of P (asked for with ``stable``, see the module docstring)
+
+
+#: Digits beyond a form's accuracy that a stable score requires (R98): the rounding of Lint then moves the digits by
+#: ≤ 10^−40.
+STABLE_MARGIN = 40
+_STABLE_BITS = math.ceil(STABLE_MARGIN * math.log2(10))
+
+
+def stable_digits(precision: int, den_abs: int, e: int) -> float:
+    """
+    P + log10|q·a| − log10 e as the nearest double (160-bit mpmath; mpmath's precision is restored).
+    :param precision: P.
+    :param den_abs: |q·a| > 0.
+    :param e: The scaled error e > 0.
+    :return: The digits.
+    """
+    import mpmath
+    with mpmath.workprec(160):
+        return float(int(precision) + mpmath.log10(mpmath.mpf(int(den_abs))) - mpmath.log10(mpmath.mpf(int(e))))
 
 
 def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
-               with_delta: bool = True) -> Optional[FormScore]:
+               with_delta: bool = True, stable: bool = False) -> Optional[FormScore]:
     """
     Digits and δ of a form, in exact integer arithmetic.
 
@@ -206,6 +234,7 @@ def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
     :param lint: round(L·10^P) (:func:`scaled_constant`).
     :param precision: P.
     :param with_delta: Also compute δ (a gcd of the huge numerator and denominator; skip it while ranking).
+    :param stable: Give P-independent digits when e ≥ 10^STABLE_MARGIN·|q·a| (``stable`` True in the score).
     :return: The score; None when q·v = 0.  An unresolved score (``resolved`` False) is a lower bound ≈ P.
         δ is None also when Q = 1.
     """
@@ -217,11 +246,16 @@ def form_score(column: IntegerColumn, form: Form, lint: int, precision: int,
     f_num, f_den = fmpz(num), fmpz(den)
     e = int(abs(f_num * _pow10_fmpz(precision) - fmpz(lint) * f_den))
     resolved = e >= 2 * abs(den)
-    digits = float(precision) if e == 0 else precision + log10_int(abs(den)) - log10_int(e)
+    is_stable = stable and e.bit_length() > abs(den).bit_length() + _STABLE_BITS      # e > 10^40·|q·a|
+    if is_stable:
+        digits = stable_digits(precision, abs(den), e)
+    else:
+        digits = float(precision) if e == 0 else precision + log10_int(abs(den)) - log10_int(e)
     if not resolved:
         digits = min(digits, float(precision))
     if not with_delta:
-        return FormScore(digits=digits, delta=None, resolved=resolved, denominator=None, den_abs=abs(den))
+        return FormScore(digits=digits, delta=None, resolved=resolved, denominator=None, den_abs=abs(den),
+                         stable=is_stable)
     Q = int(abs(f_den // f_num.gcd(f_den)))
     delta = (-1 + digits / log10_int(Q)) if Q > 1 else None
-    return FormScore(digits=digits, delta=delta, resolved=resolved, denominator=Q, den_abs=abs(den))
+    return FormScore(digits=digits, delta=delta, resolved=resolved, denominator=Q, den_abs=abs(den), stable=is_stable)
