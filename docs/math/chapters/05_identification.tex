@@ -694,6 +694,10 @@ trajectory produces describes the approximation and not the current depth''. Thr
        candidates that hold $R$ digits (without eigen data a slower level holds $>m$ fewer digits than the top level at
        $N_\delta$; levels = clusters of $D(N_\delta)$); store the representative with the highest $\delta(N_\delta)$ (an
        exact tie: the smallest $H$)
+\State \textbf{deep prime powers} (R95): for $\ell\in\{2,3,5,7\}$ and the primes dividing an entry, the plateau
+       ends $e=v_\ell(\gcd(W\cdot a))$ of the tiny kernel vectors $W$ of $\{v: v\cdot a\equiv0 \bmod \ell^e\}$; one relation
+       LLL in the exact lattice there; a form replaces the choice only with a higher $\delta(N_\delta)$ and a reduced
+       denominator smaller by $>m$ digits
 \end{algorithmic}
 \end{algorithm}
 \impl{dreamer/utils/identification/pipeline.py::_choose_by_level}

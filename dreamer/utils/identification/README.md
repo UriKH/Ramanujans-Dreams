@@ -130,6 +130,25 @@ off by default: its stop is measured, not proved, safe; the level's weight only)
 stored rows; they keep their form until an explicit rerun (`system.REUSE_POLICY = 'recompute'`). Study and
 measurements: `context/investigations/search_speed/r95_highgcd_forms/` (arm `lampc`).
 
+**Deep prime powers** (`COMMON_FACTOR_POWERS`, default `True` with `'cells'`; R95 `lampq`). Some forms share a power
+ℓ^e of one small prime far above every entry's valuation (kite: 2^91 193 against entries ≤ 2^43 991), which the
+cells (e from the entries' valuations) do not reach. After the level choice, `common_factor.search_prime_powers` looks,
+for ℓ = 2, 3, 5, 7 and every prime ≤ N/2 dividing an entry, at Λ_e = {v : v·a ≡ 0 (mod ℓ^e)}:
+
+1. **Start** at ℓ^{e_s} ≥ 10^60 above every entry valuation: Lemma 1 keeps the tiny basis W (else nothing).
+2. **Plateau end** (`prime_power_plateaus`): W lies in Λ_e exactly for e ≤ v_ℓ(gcd(W·a)) — one valuation, no search;
+   one test just above gives the next tiny vectors (same count: a finite-index tiny sublattice, continue; fewer: the
+   end is recorded). Tests after the start run on the projected column W·a (r × r) when the start basis has a clear gap.
+3. **Call** at each end, unless the chosen form already shares ℓ^e: one relation LLL in the exact Λ (Lemma 2), every
+   form through `accept`.
+4. **Never lower:** a returned form replaces the chosen one only with a higher δ at 1.25·N and a reduced denominator
+   smaller by more than `DIGIT_MARGIN`, after the same checks (then step 5 on it).
+
+Measured (prototype, 7 sets): 3F2(½) 15/120 rows better (up to +0.18), 4F3(½) 10/100 (+0.13), 3F2(−⅓) wp 1/80, kite
+cache 9/61 (+0.67, also after shard consolidation), 0 false; cost 4.8–8.9 % of the row (15.5 % on 3F2(−⅓) type 1,
+0.5 % Meijer-G). In `KEEP_STORED_KNOBS` like the cells. Study:
+`context/investigations/search_speed/r97_form_choice/r95_prime_power/COST.md`.
+
 ## Arithmetic and LLL backend (R89)
 
 - **LLL.** Every lattice reduction goes through `lattice.lll_reduce`: fpylll (default) or python-flint
